@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Message, Contact } from '../../../shared/types'
 import { ChatHeader } from './chat/ChatHeader'
 import { ChatImageViewer } from './chat/ChatImageViewer'
+import type { ImagePreviewOptions } from './ImageBubble'
 import { ChatStatusBar } from './chat/ChatStatusBar'
 import { DataTrustBar } from './chat/DataTrustBar'
 import { EmptyConversationState } from './chat/EmptyConversationState'
@@ -54,7 +55,11 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   )
   const messageListRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const [previewImage, setPreviewImage] = useState<string | null>(null)
+  const [previewImage, setPreviewImage] = useState<{
+    url: string
+    onDownloadOriginal?: ImagePreviewOptions['onDownloadOriginal']
+  } | null>(null)
+  const [hasMacHookMediaDownload, setHasMacHookMediaDownload] = useState(false)
   const [showAvatar, setShowAvatar] = useState(true)
   const [isAtLatest, setIsAtLatest] = useState(true)
   const [isReloadingAvatars, setIsReloadingAvatars] = useState(false)
@@ -83,6 +88,31 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
     setIsAtLatest(true)
   }, [contact?.md5])
 
+  const isPreviewOpen = previewImage !== null
+
+  useEffect(() => {
+    let active = true
+    void Promise.all([
+      window.api.getPersonalWechatSendCapability?.().catch(() => null),
+      window.api.getMacSendRuntimeAvailability?.().catch(() => null)
+    ]).then(([capability, runtimeAvailability]) => {
+      if (!active) return
+      const isMacHookCapable =
+        runtimeAvailability?.state === 'available' ||
+        (capability?.senderStatus?.platform === 'darwin' &&
+          Boolean(
+            capability.ready ||
+              capability.senderStatus.runtimeReady ||
+              capability.senderStatus.attachReady ||
+              capability.senderStatus.canSend
+          ))
+      setHasMacHookMediaDownload(Boolean(isMacHookCapable))
+    })
+    return () => {
+      active = false
+    }
+  }, [isPreviewOpen])
+
   // 一次跳转 = 有精确目标或有时间目标。用统一判据，避免"只带了 messageId 但没带时间"
   // 时自动滚到底把跳转结果顶掉（那会让用户看到"跳过去了但又被弹回最新"）。
   const hasJumpTarget =
@@ -108,8 +138,11 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
     return () => observer.disconnect()
   }, [contact?.md5, isAtLatest, hasJumpTarget, scrollToBottom])
 
-  const openImagePreview = (imageUrl: string): void => {
-    setPreviewImage(imageUrl)
+  const openImagePreview = (imageUrl: string, options?: ImagePreviewOptions): void => {
+    setPreviewImage({
+      url: imageUrl,
+      onDownloadOriginal: options?.onDownloadOriginal
+    })
   }
 
   const closeImagePreview = (): void => {
@@ -168,17 +201,6 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
     setSendDialogOpen(true)
   }, [onOpenPersonalWechatSettings])
 
-  const handleSendFile = useCallback(async (): Promise<void> => {
-    try {
-      const picked = await window.api.selectPersonalWechatFile()
-      if (picked.canceled || !picked.path || !picked.name) return
-      setPendingFile({ path: picked.path, name: picked.name })
-      setSendDialogOpen(true)
-    } catch {
-      // 选择器本身失败（无窗口、无权限）时什么都不做，不要弹出一个空对话框。
-    }
-  }, [])
-
   if (!contact) return <EmptyConversationState />
 
   return (
@@ -193,7 +215,6 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
         onContentFilterChange={onContentFilterChange || (() => undefined)}
         onRefresh={onRefresh}
         onTestSend={() => void handleOpenPersonalWechatSend()}
-        onSendFile={() => void handleSendFile()}
         onOpenAiSettings={onCreateGroupReport || (() => undefined)}
         onOpenLocalIndexSettings={onOpenLocalIndexSettings}
       />
@@ -238,7 +259,16 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
         />
       )}
 
-      {previewImage && <ChatImageViewer imageUrl={previewImage} onClose={closeImagePreview} />}
+      {previewImage && (
+        <ChatImageViewer
+          imageUrl={previewImage.url}
+          onDownloadOriginal={hasMacHookMediaDownload ? previewImage.onDownloadOriginal : undefined}
+          onImageChange={(nextUrl) =>
+            setPreviewImage((prev) => (prev ? { ...prev, url: nextUrl } : prev))
+          }
+          onClose={closeImagePreview}
+        />
+      )}
     </div>
   )
 }

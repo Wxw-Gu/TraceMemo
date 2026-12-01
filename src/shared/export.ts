@@ -39,6 +39,8 @@ export interface ExportRequest {
   includeMedia: boolean
   includeVoiceTranscripts?: boolean
   preferOriginal?: boolean
+  /** Mac 具备微信发送 能力时，在导出期间主动调用微信原生下载取回原图与原视频并替换。 */
+  downloadOriginalMedia?: boolean
   fallbackThumbnail?: boolean
   keepMissing?: boolean
   includeAvatars?: boolean

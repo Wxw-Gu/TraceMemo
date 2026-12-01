@@ -35,6 +35,9 @@ type ForwardedMessageItem = {
   imageMd5?: string
   thumbMd5?: string
   imageDatName?: string
+  cdnFileId?: string
+  cdnAesKey?: string
+  rawXml?: string
   exportMediaUrl?: string
   dataSize?: number
   thumbSize?: number
@@ -739,6 +742,22 @@ function parseForwardedItems(container: string, depth = 0): ForwardedMessageItem
         !isNestedRecord && normalizedType === 2
           ? normalizeMd5(extractXmlValue(ownBody, 'thumbfullmd5'))
           : undefined
+      const cdnFileId =
+        !isNestedRecord && normalizedType === 2
+          ? extractXmlValue(ownBody, 'cdndataurl') ||
+            extractXmlValue(ownBody, 'cdnthumburl') ||
+            undefined
+          : undefined
+      const cdnAesKey =
+        !isNestedRecord && normalizedType === 2
+          ? extractXmlValue(ownBody, 'cdndatakey') ||
+            extractXmlValue(ownBody, 'cdnthumbkey') ||
+            undefined
+          : undefined
+      const rawXml =
+        !isNestedRecord && normalizedType === 2
+          ? `<dataitem${attributes ? ` ${attributes.trim()}` : ''}>${ownBody}</dataitem>`
+          : undefined
       const dataSize =
         Number.parseInt(extractXmlValue(ownBody, 'datasize') || '0', 10) || undefined
       const thumbSize =
@@ -771,6 +790,9 @@ function parseForwardedItems(container: string, depth = 0): ForwardedMessageItem
         dataIndex: index,
         imageMd5,
         thumbMd5,
+        cdnFileId,
+        cdnAesKey,
+        rawXml,
         dataSize,
         thumbSize,
         fileExt,

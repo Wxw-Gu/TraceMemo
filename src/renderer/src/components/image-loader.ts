@@ -142,6 +142,17 @@ export function getCachedLoadedImage(
   return getCachedImage(imageMd5, imageDatName, options)
 }
 
+/** 三种 mode 的缓存键互不相通；只写一种，另一条读取路径仍会回退到缩略图。 */
+export function setCachedLoadedImage(
+  imageMd5: string | undefined,
+  imageDatName: string | undefined,
+  image: LoadedImage
+): void {
+  cacheImage(imageMd5, imageDatName, { force: true }, image)
+  cacheImage(imageMd5, imageDatName, { preferThumbnail: true }, image)
+  cacheImage(imageMd5, imageDatName, {}, image)
+}
+
 export function requestImage(
   imageMd5: string | undefined,
   imageDatName: string | undefined,

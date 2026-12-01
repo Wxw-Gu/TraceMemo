@@ -110,6 +110,9 @@ export type ForwardedMessageItem = {
   imageMd5?: string
   thumbMd5?: string
   imageDatName?: string
+  cdnFileId?: string
+  cdnAesKey?: string
+  rawXml?: string
   exportMediaUrl?: string
   dataSize?: number
   thumbSize?: number

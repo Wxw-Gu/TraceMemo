@@ -2,7 +2,7 @@ import { ParsedContent, type ForwardedMessageItem } from '../../../shared/types'
 import { useCallback, useEffect, useState } from 'react'
 import type { JSX, MouseEvent } from 'react'
 import { renderWechatEmojiText } from '../utils/wechatEmojiText'
-import { ImageBubble } from './ImageBubble'
+import { ImageBubble, type ImageClickHandler } from './ImageBubble'
 import { ForwardBundleModalStack, type ForwardBundleWindowLayer } from './ForwardBundleModal'
 
 const stickerDataUrlCache = new Map<string, string>()
@@ -10,12 +10,18 @@ const stickerDataUrlCache = new Map<string, string>()
 interface RichMessageBubbleProps {
   contentData: ParsedContent
   sessionId?: string
-  onImageClick?: (imageUrl: string) => void
+  localId?: number
+  serverId?: string
+  createTime?: number
+  onImageClick?: ImageClickHandler
 }
 
 export function RichMessageBubble({
   contentData,
   sessionId,
+  localId,
+  serverId,
+  createTime,
   onImageClick
 }: RichMessageBubbleProps): JSX.Element {
   switch (contentData.type) {
@@ -44,7 +50,16 @@ export function RichMessageBubble({
     case 'sticker':
       return <StickerBubble data={contentData} />
     case 'quote':
-      return <QuoteBubble data={contentData} sessionId={sessionId} onImageClick={onImageClick} />
+      return (
+        <QuoteBubble
+          data={contentData}
+          sessionId={sessionId}
+          localId={localId}
+          serverId={serverId}
+          createTime={createTime}
+          onImageClick={onImageClick}
+        />
+      )
     case 'system':
       return <SystemBubble data={contentData} />
     case 'unknown':
@@ -68,7 +83,7 @@ function ForwardBundleBubble({
 }: {
   data: Extract<ParsedContent, { type: 'forwardBundle' }>
   sessionId?: string
-  onImageClick?: (imageUrl: string) => void
+  onImageClick?: ImageClickHandler
 }): JSX.Element {
   const [modalLayers, setModalLayers] = useState<ForwardBundleWindowLayer[]>([])
   const previewItems = data.items.slice(0, 4)
@@ -261,7 +276,7 @@ function MiniProgramBubble({
 }: {
   data: Extract<ParsedContent, { type: 'miniProgram' }>
   sessionId?: string
-  onImageClick?: (imageUrl: string) => void
+  onImageClick?: ImageClickHandler
 }): JSX.Element {
   return (
     <div className="mini-program-message">
@@ -426,11 +441,17 @@ function StickerBubble({
 function QuoteBubble({
   data,
   sessionId,
+  localId,
+  serverId,
+  createTime,
   onImageClick
 }: {
   data: Extract<ParsedContent, { type: 'quote' }>
   sessionId?: string
-  onImageClick?: (imageUrl: string) => void
+  localId?: number
+  serverId?: string
+  createTime?: number
+  onImageClick?: ImageClickHandler
 }): JSX.Element {
   const quotedText = data.quotedContent || data.content || '[引用消息]'
   const replyText = data.content || data.title || ''
@@ -452,6 +473,9 @@ function QuoteBubble({
             imageMd5={data.quotedImageMd5}
             imageDatName={data.quotedImageDatName}
             sessionId={sessionId}
+            localId={localId}
+            serverId={serverId}
+            createTime={createTime}
             isThumb
             onImageClick={onImageClick}
           />

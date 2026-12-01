@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { JSX, MouseEvent } from 'react'
 import type { ForwardedMessageItem } from '../../../shared/types'
 import { renderWechatEmojiText } from '../utils/wechatEmojiText'
-import { ImageBubble } from './ImageBubble'
+import { ImageBubble, type ImageClickHandler } from './ImageBubble'
 
 export interface ForwardBundleWindowLayer {
   id: string
@@ -16,7 +16,7 @@ interface ForwardBundleModalStackProps {
   sessionId?: string
   onOpenNested: (title: string, items: ForwardedMessageItem[]) => void
   onCloseFromIndex: (index: number) => void
-  onImageClick?: (imageUrl: string) => void
+  onImageClick?: ImageClickHandler
 }
 
 function formatSentAt(value?: string): string {
@@ -67,7 +67,7 @@ function ForwardModalItemRow({
   item: ForwardedMessageItem
   sessionId?: string
   onOpenNested: (title: string, items: ForwardedMessageItem[]) => void
-  onImageClick?: (imageUrl: string) => void
+  onImageClick?: ImageClickHandler
 }): JSX.Element {
   const isNested = item.messageType === 17 || Boolean(item.nested?.length)
   const isImage =
@@ -96,6 +96,9 @@ function ForwardModalItemRow({
               <ImageBubble
                 imageMd5={item.imageMd5 || item.thumbMd5}
                 imageDatName={item.imageDatName}
+                fileId={item.cdnFileId}
+                aesKey={item.cdnAesKey}
+                rawXml={item.rawXml}
                 sessionId={sessionId}
                 onImageClick={onImageClick}
               />

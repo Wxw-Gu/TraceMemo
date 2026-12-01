@@ -34,6 +34,7 @@ export class VideoAssetService {
   private readonly fileHashes = new Map<string, Promise<string | undefined>>()
   private readonly videoDurations = new Map<string, number | undefined>()
   private readonly imageDimensions = new Map<string, ImageDimensions | undefined>()
+  private readonly posterIndex = new Map<string, string>()
   private index: Map<string, VideoAsset> | null = null
 
   constructor(private readonly client: Wcdb4Client) {}
@@ -97,7 +98,56 @@ export class VideoAssetService {
         poster: fallback.posterPath ? this.createLocalMediaUrl(fallback.posterPath) : undefined
       }
     }
-    return { success: false, error: '本地未找到该视频文件' }
+    let posterOnlyPath: string | undefined
+    for (const key of lookupKeys) {
+      posterOnlyPath = this.posterIndex.get(`${key}_raw`) || this.posterIndex.get(key)
+      if (posterOnlyPath) break
+    }
+    return {
+      success: false,
+      ...(posterOnlyPath ? { poster: this.createLocalMediaUrl(posterOnlyPath) } : {}),
+      error: '本地未找到该视频文件'
+    }
+  }
+
+  /** raw 版本写入 `_raw` 键；同时补齐空着的普通键，否则只有原视频的消息仍会被判为无视频。 */
+  registerDownloadedVideo(
+    hashes: string[],
+    filePath: string,
+    isRaw = false
+  ): { url: string; poster?: string } {
+    const index = this.getIndex()
+    const normalizedHashes = Array.from(
+      new Set(
+        hashes
+          .map((value) =>
+            String(value || '')
+              .trim()
+              .toLowerCase()
+          )
+          .filter((value) => /^[a-f0-9]{32}$/.test(value))
+      )
+    )
+    let posterPath: string | undefined
+    for (const hash of normalizedHashes) {
+      posterPath =
+        index.get(`${hash}_raw`)?.posterPath ||
+        index.get(hash)?.posterPath ||
+        this.posterIndex.get(`${hash}_raw`) ||
+        this.posterIndex.get(hash)
+      if (posterPath) break
+    }
+    const asset: VideoAsset = { filePath, ...(posterPath ? { posterPath } : {}) }
+    for (const hash of normalizedHashes) {
+      index.set(isRaw ? `${hash}_raw` : hash, asset)
+      if (!index.has(hash)) {
+        index.set(hash, asset)
+      }
+    }
+    return {
+      url: this.createLocalMediaUrl(filePath),
+      ...(posterPath ? { poster: this.createLocalMediaUrl(posterPath) } : {})
+    }
   }
 
   pathForToken(token: string): string | undefined {
@@ -165,6 +215,9 @@ export class VideoAssetService {
 
       const assets: VideoAsset[] = []
       for (const [key, asset] of monthly) {
+        if (asset.posterPath) {
+          this.posterIndex.set(key, asset.posterPath)
+        }
         if (!asset.filePath) continue
         result.set(key, asset)
         assets.push(asset)

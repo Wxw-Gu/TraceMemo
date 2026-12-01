@@ -2,6 +2,7 @@ import React from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Contact, Message } from '../../../../shared/types'
 import { MessageGroup } from './MessageGroup'
+import type { ImageClickHandler } from '../ImageBubble'
 import { buildMessageGroups } from './messageGrouping'
 import { resolveMessageJumpTarget } from './messageJump'
 
@@ -17,7 +18,7 @@ interface MessageListProps {
   bottomRef: React.RefObject<HTMLDivElement | null>
   onScroll: (event: React.UIEvent<HTMLDivElement>) => void
   onReachTop?: () => Promise<void>
-  onImageClick: (imageUrl: string) => void
+  onImageClick: ImageClickHandler
   jumpToTime?: number | null
   /**
    * 精确跳转目标（规范化消息 id，即去掉 `local:` 前缀后的 WCDB 本地 id）。

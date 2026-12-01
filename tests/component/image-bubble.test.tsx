@@ -3,9 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const requestImage = vi.fn()
+const setCachedLoadedImage = vi.fn()
 vi.mock('../../src/renderer/src/components/image-loader', () => ({
   getCachedLoadedImage: vi.fn(() => undefined),
-  requestImage: (...args: unknown[]) => requestImage(...args)
+  requestImage: (...args: unknown[]) => requestImage(...args),
+  setCachedLoadedImage: (...args: unknown[]) => setCachedLoadedImage(...args)
 }))
 
 import { ImageBubble } from '../../src/renderer/src/components/ImageBubble'
@@ -18,6 +20,7 @@ const original = `${thumbnail}original`
 describe('ImageBubble', () => {
   beforeEach(() => {
     requestImage.mockReset()
+    setCachedLoadedImage.mockReset()
     window.api = { copyImage: vi.fn().mockResolvedValue({ success: true }) } as typeof window.api
   })
 
@@ -59,7 +62,7 @@ describe('ImageBubble', () => {
     expect(await screen.findByAltText('图片')).toBeVisible()
   })
 
-  it('copies the raw message xml when right clicked', async () => {
+  it('opens a context menu on right click and copies the raw message xml when selected', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -87,6 +90,11 @@ describe('ImageBubble', () => {
     const image = await screen.findByAltText('图片')
     fireEvent.contextMenu(image)
 
+    expect(screen.getByRole('menuitem', { name: '下载原图' })).toBeVisible()
+    const copyXmlButton = screen.getByRole('menuitem', { name: '复制 XML' })
+    expect(copyXmlButton).toBeVisible()
+    await userEvent.click(copyXmlButton)
+
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith('<msg><img aeskey="fixture" /></msg>')
     )
@@ -98,6 +106,55 @@ describe('ImageBubble', () => {
     })
     expect(alertSpy).toHaveBeenCalledWith('图片消息 XML 已复制')
     alertSpy.mockRestore()
+  })
+
+  it('downloads the original image from the right-click context menu and updates the bubble', async () => {
+    const downloadOriginalImage = vi.fn().mockResolvedValue({
+      success: true,
+      data: original,
+      md5: 'fixture-image',
+      isOriginal: true
+    })
+    window.api = {
+      copyImage: vi.fn(),
+      downloadOriginalImage
+    } as unknown as typeof window.api
+
+    requestImage.mockResolvedValueOnce({ data: thumbnail, isThumbnail: true })
+    render(
+      <ImageBubble
+        imageMd5="fixture-image"
+        imageDatName="fixture.dat"
+        sessionId="fixture-session"
+        localId={99}
+        createTime={1700000100}
+      />
+    )
+
+    const image = await screen.findByAltText('图片')
+    expect(image).toHaveAttribute('src', thumbnail)
+    fireEvent.contextMenu(image)
+
+    const downloadBtn = screen.getByRole('menuitem', { name: '下载原图' })
+    await userEvent.click(downloadBtn)
+
+    await waitFor(() => expect(downloadOriginalImage).toHaveBeenCalledTimes(1))
+    expect(downloadOriginalImage).toHaveBeenCalledWith({
+      sessionId: 'fixture-session',
+      localId: 99,
+      serverId: undefined,
+      createTime: 1700000100,
+      imageMd5: 'fixture-image',
+      imageDatName: 'fixture.dat',
+      fileId: undefined,
+      aesKey: undefined,
+      rawXml: undefined
+    })
+    await waitFor(() => expect(image).toHaveAttribute('src', original))
+    expect(setCachedLoadedImage).toHaveBeenCalledWith('fixture-image', 'fixture.dat', {
+      data: original,
+      isThumbnail: false
+    })
   })
 
   it('surfaces a failure instead of copying anything when the xml is unavailable', async () => {
@@ -116,6 +173,7 @@ describe('ImageBubble', () => {
     render(<ImageBubble imageMd5="fixture-image" sessionId="fixture-session" localId={7} />)
 
     fireEvent.contextMenu(await screen.findByAltText('图片'))
+    await userEvent.click(screen.getByRole('menuitem', { name: '复制 XML' }))
 
     await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('XML 获取失败：数据库尚未连接'))
     expect(writeText).not.toHaveBeenCalled()

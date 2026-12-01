@@ -35,6 +35,7 @@ export interface ExportWorkspaceProps {
   dbReady: boolean
   loadPreviewMessages: (contact: Contact) => Promise<Message[]>
   onOpenSettings: () => void
+  onOpenSendSettings?: () => void
   exportTasks: ExportTaskRecord[]
   onStartExport: (request: ExportRequest) => Promise<ExportResult>
   onCancelExport: (jobId: string) => Promise<void>

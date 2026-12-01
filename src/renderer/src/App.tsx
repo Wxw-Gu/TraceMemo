@@ -2205,6 +2205,7 @@ function App(): React.ReactElement {
             dbReady={isDatabaseConnected}
             loadPreviewMessages={loadExportPreviewMessages}
             onOpenSettings={openSettings}
+            onOpenSendSettings={openWechatSendSettings}
             exportTasks={exportTasks}
             onStartExport={handleStartExport}
             onCancelExport={handleCancelExport}

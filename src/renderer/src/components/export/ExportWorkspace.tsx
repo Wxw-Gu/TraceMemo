@@ -40,6 +40,7 @@ export function ExportWorkspace({
   dbReady,
   loadPreviewMessages,
   onOpenSettings,
+  onOpenSendSettings,
   exportTasks,
   onStartExport,
   onCancelExport
@@ -79,6 +80,7 @@ export function ExportWorkspace({
     () => savedPreferences.includeVoiceTranscripts
   )
   const [voiceModelStatus, setVoiceModelStatus] = useState<VoiceModelStatus | null>(null)
+  const [hasMacHookMediaDownload, setHasMacHookMediaDownload] = useState(false)
   const [includeAvatars, setIncludeAvatars] = useState(() => savedPreferences.includeAvatars)
   const [preferOriginal, setPreferOriginal] = useState(() => savedPreferences.preferOriginal)
   const [fallbackThumbnail, setFallbackThumbnail] = useState(
@@ -300,6 +302,22 @@ export function ExportWorkspace({
       .getVoiceModelStatus()
       .then((next) => active && setVoiceModelStatus(next))
       .catch(() => undefined)
+    void Promise.all([
+      window.api.getPersonalWechatSendCapability?.().catch(() => null),
+      window.api.getMacSendRuntimeAvailability?.().catch(() => null)
+    ]).then(([capability, runtimeAvailability]) => {
+      if (!active) return
+      const isMacHookCapable =
+        runtimeAvailability?.state === 'available' ||
+        (capability?.senderStatus?.platform === 'darwin' &&
+          Boolean(
+            capability.ready ||
+              capability.senderStatus.runtimeReady ||
+              capability.senderStatus.attachReady ||
+              capability.senderStatus.canSend
+          ))
+      setHasMacHookMediaDownload(Boolean(isMacHookCapable))
+    })
     return () => {
       active = false
     }
@@ -396,6 +414,7 @@ export function ExportWorkspace({
       includeMedia,
       includeVoiceTranscripts: shouldIncludeVoiceTranscripts,
       preferOriginal,
+      ...(preferOriginal && hasMacHookMediaDownload ? { downloadOriginalMedia: true } : {}),
       fallbackThumbnail,
       keepMissing,
       includeAvatars,
@@ -547,6 +566,8 @@ export function ExportWorkspace({
         includeVoiceTranscripts={includeVoiceTranscripts}
         includeAvatars={includeAvatars}
         preferOriginal={preferOriginal}
+        hasMacHookMediaDownload={hasMacHookMediaDownload}
+        onOpenSendSettings={onOpenSendSettings || onOpenSettings}
         fallbackThumbnail={fallbackThumbnail}
         keepMissing={keepMissing}
         voiceModelStatus={voiceModelStatus}

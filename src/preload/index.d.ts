@@ -56,7 +56,14 @@ import type {
   TestImageDecryptionRequest
 } from '../shared/image-decryption'
 import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/image-debug-info'
-import type { ImageMessageXmlRequest, ImageMessageXmlResult } from '../shared/image-message-xml'
+import type {
+  DownloadOriginalImageRequest,
+  DownloadOriginalImageResult,
+  DownloadVideoRequest,
+  DownloadVideoResult,
+  ImageMessageXmlRequest,
+  ImageMessageXmlResult
+} from '../shared/image-message-xml'
 import type {
   AIChatRequestOptions,
   AiSearchExternalAuthorizationRequest,
@@ -502,6 +509,10 @@ declare global {
       }>
       getImageDebugInfo: (request: ImageDebugInfoRequest) => Promise<ImageDebugInfoResult>
       getImageMessageXml: (request: ImageMessageXmlRequest) => Promise<ImageMessageXmlResult>
+      downloadOriginalImage: (
+        request: DownloadOriginalImageRequest
+      ) => Promise<DownloadOriginalImageResult>
+      downloadVideo: (request: DownloadVideoRequest) => Promise<DownloadVideoResult>
       getVideo: (
         hashes: string[],
         options?: {
