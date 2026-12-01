@@ -17,6 +17,10 @@
       "sha256": "eb672f076710619dc363756d854319a8ded9b8f6a4833c258c1493c57bb89629",
       "bytes": 25231
     },
+    "group-chat-bot@1.1.0": {
+      "sha256": "be1fb28a2b8a20c95fccd19f6e2229f7166abfffefcf120309febcf3c882f437",
+      "bytes": 25947
+    },
     "keyword-bot@1.0.0": {
       "sha256": "3d8e5453e7ae6de7e29c16eb3c9e718a98bae27e9ed2edfd10399fb158e1c87d",
       "bytes": 19121
@@ -24,6 +28,10 @@
     "keyword-bot@1.0.1": {
       "sha256": "ae379a10dac553b60cc8c823186734d917b604b6dff27e2e7d2d62f5cf5e4d41",
       "bytes": 19517
+    },
+    "morning-digest@1.0.0": {
+      "sha256": "3336d3c7739aad0d40919546ca7884581aaaf7e3487db5428041d6bc0f6bd992",
+      "bytes": 14556
     }
   }
 }

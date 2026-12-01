@@ -1,4 +1,9 @@
-import type { ExtensionCompatibility } from './manifest'
+import type {
+  ExtensionCompatibility,
+  ExtensionNavigationContribution,
+  ExtensionNavigationIcon
+} from './manifest'
+import type { ExtensionNotificationLevel } from './rpc'
 import type { ExtensionPermission } from './permissions'
 import type { ExtensionErrorPayload } from './errors'
 import type { ExtensionSource } from './source'
@@ -58,10 +63,43 @@ export interface InstalledExtension {
   pendingPermissions: ExtensionPermission[]
   runtime: ExtensionRuntimeSnapshot
   pages: Array<{ id: string; title: string }>
+  navigation?: ExtensionNavigationContribution
+  pinnedToNav?: boolean
   automationActions: ExtensionAutomationActionSummary[]
   /** 扩展目录是否仍然存在；false 时 UI 必须显示为「文件缺失」而不是可启动。 */
   filesPresent: boolean
   storage: ExtensionStorageHealthSummary
+}
+
+export interface PinnedExtensionNavItem {
+  extensionId: string
+  extensionName: string
+  label: string
+  icon: ExtensionNavigationIcon
+  pageId?: string
+  order: number
+  enabled: boolean
+}
+
+export interface ExtensionNotificationItem {
+  id: string
+  extensionId: string
+  extensionName: string
+  title: string
+  body?: string
+  level: ExtensionNotificationLevel
+  dedupeKey?: string
+  pageId?: string
+  read: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ExtensionNotificationSummary {
+  totalUnread: number
+  /** 未固定到一级导航的扩展未读总数，聚合展示在扩展中心入口。 */
+  unpinnedUnread: number
+  unreadByExtension: Record<string, number>
 }
 
 /** 从其它页面跳到扩展中心时的定位目标。 */

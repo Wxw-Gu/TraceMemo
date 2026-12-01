@@ -53,6 +53,27 @@ export interface ExtensionAutomationActionContribution {
   description?: string
 }
 
+export const EXTENSION_NAVIGATION_ICONS = [
+  'spark',
+  'bot',
+  'digest',
+  'bell',
+  'media',
+  'puzzle',
+  'compass',
+  'message'
+] as const
+
+export type ExtensionNavigationIcon = (typeof EXTENSION_NAVIGATION_ICONS)[number]
+
+export interface ExtensionNavigationContribution {
+  label: string
+  icon?: ExtensionNavigationIcon
+  /** 点击固定入口后打开的页面 id；省略时默认打开第一个页面。 */
+  pageId?: string
+  order?: number
+}
+
 export interface ExtensionSubscriptions {
   messageTypes: ExtensionMessageType[]
   /** 空数组 = 不按会话过滤。非空时只投递这些会话。 */
@@ -81,6 +102,7 @@ export interface ExtensionManifest {
   contributions: {
     pages: ExtensionPageContribution[]
     automationActions: ExtensionAutomationActionContribution[]
+    navigation?: ExtensionNavigationContribution
   }
 }
 
@@ -281,6 +303,42 @@ function parseAutomationActions(input: unknown): ExtensionAutomationActionContri
   return actions
 }
 
+function parseNavigation(
+  input: unknown,
+  pages: readonly ExtensionPageContribution[]
+): ExtensionNavigationContribution | undefined | null {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const raw = input as Record<string, unknown>
+  const label = asTrimmedString(raw.label, 24)
+  if (!label) return null
+  let icon: ExtensionNavigationIcon | undefined
+  if (raw.icon !== undefined) {
+    const candidate = String(raw.icon).trim()
+    if (!(EXTENSION_NAVIGATION_ICONS as readonly string[]).includes(candidate)) return null
+    icon = candidate as ExtensionNavigationIcon
+  }
+  let pageId: string | undefined
+  if (raw.pageId !== undefined) {
+    const candidate = asTrimmedString(raw.pageId, 32)
+    if (!PAGE_ID_PATTERN.test(candidate)) return null
+    if (pages.length > 0 && !pages.some((page) => page.id === candidate)) return null
+    pageId = candidate
+  }
+  let order: number | undefined
+  if (raw.order !== undefined) {
+    const num = Number(raw.order)
+    if (!Number.isFinite(num) || num < -1000 || num > 1000) return null
+    order = Math.round(num)
+  }
+  return {
+    label,
+    ...(icon ? { icon } : {}),
+    ...(pageId ? { pageId } : {}),
+    ...(order !== undefined ? { order } : {})
+  }
+}
+
 function fail(
   message: string,
   code: ManifestParseResult['code'] = 'EXTENSION_INVALID_MANIFEST'
@@ -359,9 +417,11 @@ export function parseExtensionManifest(
   if (pages === null) return fail('contributions.pages 不合法')
   const automationActions = parseAutomationActions(contributionsObject.automationActions)
   if (automationActions === null) return fail('contributions.automationActions 不合法')
+  const navigation = parseNavigation(contributionsObject.navigation, pages)
+  if (navigation === null) return fail('contributions.navigation 不合法')
 
-  if (pages.length > 0 && !entrypoints.page) {
-    return fail('注册了页面但缺少 entrypoints.page')
+  if ((pages.length > 0 || navigation !== undefined) && !entrypoints.page) {
+    return fail('注册了页面或导航入口但缺少 entrypoints.page')
   }
   if ((subscriptions !== null || automationActions.length > 0) && !entrypoints.background) {
     return fail('声明了消息订阅或自动化动作，必须提供 entrypoints.background')
@@ -391,7 +451,11 @@ export function parseExtensionManifest(
     permissions,
     entrypoints,
     ...(subscriptions ? { subscriptions } : {}),
-    contributions: { pages, automationActions }
+    contributions: {
+      pages,
+      automationActions,
+      ...(navigation ? { navigation } : {})
+    }
   }
 
   if (options.appVersion) {

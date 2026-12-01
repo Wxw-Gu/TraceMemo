@@ -1737,6 +1737,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   createWindow()
   void initExtensionSystem({
     appVersion: app.getVersion(),
+    getImageDecryptService: () => ensureImageDecryptService(),
+    voiceTranscriptionGateway,
     onChange: (extensionId, reason) => {
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) {

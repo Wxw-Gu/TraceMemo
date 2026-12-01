@@ -1,11 +1,12 @@
 # 扩展示例
 
-三个可直接安装的官方模板示例，用来验证扩展中心从安装到发送的完整链路。
+四个可直接安装的官方模板示例，覆盖扩展中心从安装、媒体解析、离线渲染、通知中心到受控发送的完整链路。
 
 | 目录 | 用途 | 申请权限 |
 | --- | --- | --- |
 | `keyword-bot/` | 消息事件、关键词匹配、Gateway 发送、自动化动作 | `messages.subscribe`、`contacts.list`、`wechat.send.text`、`storage`、`automation.action` |
-| `group-chat-bot/` | 多套群聊人格、单群长期与短期记忆、结合 TraceMemo 音色随机回复文字或发送语音 | `messages.subscribe`、`messages.query`、`contacts.list`、`wechat.send.text`、`wechat.send.voice`、`ai.chat`、`storage` |
+| `group-chat-bot/` | 多套群聊人格、单群长期与短期记忆、按需解析图片与语音、随机回复文字或语音 | `messages.subscribe`、`messages.query`、`media.ocr`、`media.transcribe`、`ai.vision`、`contacts.list`、`wechat.send.text`、`wechat.send.voice`、`ai.chat`、`notifications.create`、`storage` |
+| `morning-digest/` | AI 晨报：分页查询消息、批量媒体解析、AI 总结、离线 HTML 长图渲染、扩展通知与可选微信发送 | `messages.query`、`media.ocr`、`media.transcribe`、`ai.chat`、`ai.vision`、`render.html`、`notifications.create`、`contacts.list`、`wechat.send.image`、`automation.action`、`storage` |
 | `douyin-sender/` | @我 发抖音链接 → 解析 → 下载 → 发回视频；配置页可测试发送 | `messages.subscribe`、`contacts.list`、`wechat.send.video`、`wechat.send.text`、`storage` |
 
 ## 安装

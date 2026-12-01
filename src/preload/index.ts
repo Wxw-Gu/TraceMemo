@@ -147,6 +147,8 @@ import type { ExtensionChangedEvent } from '../shared/extensions/ipc'
 import type {
   ExtensionInstallResult,
   ExtensionLogEntry,
+  ExtensionNotificationItem,
+  ExtensionNotificationSummary,
   ExtensionOperationResult,
   ExtensionPageDescriptor,
   ExtensionPageRequest,
@@ -154,7 +156,8 @@ import type {
   ExtensionActionInfo,
   ExtensionProjectResult,
   ExtensionSystemHealth,
-  InstalledExtension
+  InstalledExtension,
+  PinnedExtensionNavItem
 } from '../shared/extensions/types'
 import type { ExtensionTemplateStatus } from '../shared/extensions/templates'
 
@@ -375,6 +378,25 @@ const api = {
     ipcRenderer.invoke('extension:pageRequest', request),
   openExtensionDataDir: (extensionId: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('extension:openDataDir', extensionId),
+  listPinnedExtensionNav: (): Promise<PinnedExtensionNavItem[]> =>
+    ipcRenderer.invoke('extension:pinnedNavigation'),
+  pinExtensionNav: (extensionId: string, pageId?: string): Promise<ExtensionOperationResult> =>
+    ipcRenderer.invoke('extension:pinNavigation', { id: extensionId, pageId }),
+  unpinExtensionNav: (extensionId: string): Promise<ExtensionOperationResult> =>
+    ipcRenderer.invoke('extension:unpinNavigation', extensionId),
+  reorderPinnedExtensionNav: (extensionIds: string[]): Promise<ExtensionOperationResult> =>
+    ipcRenderer.invoke('extension:reorderNavigation', extensionIds),
+  listExtensionNotifications: (extensionId?: string): Promise<ExtensionNotificationItem[]> =>
+    ipcRenderer.invoke('extension:notificationsList', extensionId),
+  getExtensionNotificationSummary: (): Promise<ExtensionNotificationSummary> =>
+    ipcRenderer.invoke('extension:notificationsSummary'),
+  markExtensionNotificationsRead: (payload: {
+    id?: string
+    extensionId?: string
+    all?: boolean
+  }): Promise<{ changed: number }> => ipcRenderer.invoke('extension:notificationsMarkRead', payload),
+  clearExtensionNotifications: (extensionId?: string): Promise<{ removed: number }> =>
+    ipcRenderer.invoke('extension:notificationsClear', extensionId),
   onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: ExtensionChangedEvent): void =>
       callback(payload)

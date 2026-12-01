@@ -4,7 +4,6 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { killProcessTree, type ProcessTreeKillResult } from '../process-tree'
 import { ExtensionError, toExtensionErrorPayload } from '../../shared/extensions/errors'
-import type { ExtensionRuntimeSnapshot } from '../../shared/extensions/types'
 import {
   sortPermissionsByRisk,
   type ExtensionPermission
@@ -18,15 +17,42 @@ import {
   type ExtensionHostInboundMessage,
   type ExtensionHostOutboundMessage,
   type ExtensionMessagesQueryRequest,
+  type ExtensionMessagesQueryResult,
+  type ExtensionNotificationCreateRequest,
+  type ExtensionNotificationCreateResult,
+  type ExtensionNotificationMarkReadRequest,
+  type ExtensionNotificationMarkReadResult,
   type ExtensionQueriedMessage,
+  type ExtensionRenderHtmlToImageRequest,
+  type ExtensionRenderHtmlToImageResult,
   type ExtensionSendImageRequest,
   type ExtensionSendTextRequest,
   type ExtensionSendTextResult,
   type ExtensionSendVideoRequest,
   type ExtensionSendVoiceRequest
 } from '../../shared/extensions/rpc'
+import type {
+  ExtensionMediaAnalyzeImageRequest,
+  ExtensionMediaAnalyzeImageResult,
+  ExtensionMediaBatchRequest,
+  ExtensionMediaBatchResult,
+  ExtensionMediaOcrImageRequest,
+  ExtensionMediaOcrImageResult,
+  ExtensionMediaReadImageRequest,
+  ExtensionMediaReadImageResult,
+  ExtensionMediaReadVideoRequest,
+  ExtensionMediaReadVideoResult,
+  ExtensionMediaReadVoiceRequest,
+  ExtensionMediaReadVoiceResult,
+  ExtensionMediaTranscribeVoiceRequest,
+  ExtensionMediaTranscribeVoiceResult
+} from '../../shared/extensions/media'
 import type { ExtensionEventEnvelope } from '../../shared/extensions/events'
-import type { ExtensionCapabilitySnapshot } from '../../shared/extensions/types'
+import type {
+  ExtensionCapabilitySnapshot,
+  ExtensionNotificationItem,
+  ExtensionRuntimeSnapshot
+} from '../../shared/extensions/types'
 import {
   parseActionInputSchema,
   type ExtensionActionInputSchema
@@ -95,6 +121,8 @@ export interface ExtensionHostDependencies {
   /** 扩展私有数据目录；媒体文件只允许从这里或临时目录发送。 */
   dataDir: string
   permissions: ExtensionPermission[]
+  /** 实时权限检查（回查主进程最新状态），未提供时回退到启动快照 permissions。 */
+  hasPermission?: (permission: ExtensionPermission) => boolean
   storage: ExtensionStorage
   secrets?: ExtensionSecretStore
   spawn: (options: ExtensionHostSpawnOptions) => ExtensionHostChild
@@ -104,7 +132,48 @@ export interface ExtensionHostDependencies {
   queryMessages?: (
     extensionId: string,
     request: ExtensionMessagesQueryRequest
-  ) => Promise<ExtensionQueriedMessage[]>
+  ) => Promise<ExtensionQueriedMessage[] | ExtensionMessagesQueryResult>
+  mediaReadImage?: (
+    extensionId: string,
+    request: ExtensionMediaReadImageRequest
+  ) => Promise<ExtensionMediaReadImageResult>
+  mediaReadVoice?: (
+    extensionId: string,
+    request: ExtensionMediaReadVoiceRequest
+  ) => Promise<ExtensionMediaReadVoiceResult>
+  mediaReadVideo?: (
+    extensionId: string,
+    request: ExtensionMediaReadVideoRequest
+  ) => Promise<ExtensionMediaReadVideoResult>
+  mediaOcrImage?: (
+    extensionId: string,
+    request: ExtensionMediaOcrImageRequest
+  ) => Promise<ExtensionMediaOcrImageResult>
+  mediaTranscribeVoice?: (
+    extensionId: string,
+    request: ExtensionMediaTranscribeVoiceRequest
+  ) => Promise<ExtensionMediaTranscribeVoiceResult>
+  mediaAnalyzeImage?: (
+    extensionId: string,
+    request: ExtensionMediaAnalyzeImageRequest
+  ) => Promise<ExtensionMediaAnalyzeImageResult>
+  mediaBatch?: (
+    extensionId: string,
+    request: ExtensionMediaBatchRequest
+  ) => Promise<ExtensionMediaBatchResult>
+  renderHtmlToImage?: (
+    extensionId: string,
+    request: ExtensionRenderHtmlToImageRequest
+  ) => Promise<ExtensionRenderHtmlToImageResult>
+  createNotification?: (
+    extensionId: string,
+    request: ExtensionNotificationCreateRequest
+  ) => Promise<ExtensionNotificationCreateResult> | ExtensionNotificationCreateResult
+  listNotifications?: (extensionId: string) => Promise<ExtensionNotificationItem[]> | ExtensionNotificationItem[]
+  markNotificationsRead?: (
+    extensionId: string,
+    request: ExtensionNotificationMarkReadRequest
+  ) => Promise<ExtensionNotificationMarkReadResult> | ExtensionNotificationMarkReadResult
   sendText?: (
     extensionId: string,
     request: ExtensionSendTextRequest
@@ -311,6 +380,7 @@ export class ExtensionHost {
     this.settleActivation(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
     this.failPendingActions(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
     this.failPendingTests(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
+    this.failPendingPageRequests(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
     this.actions.clear()
     if (!child) {
       this.setState('inactive')
@@ -592,6 +662,9 @@ export class ExtensionHost {
       new ExtensionError('EXTENSION_HOST_UNAVAILABLE', `扩展进程已退出（${code ?? 'unknown'}）`)
     )
     this.failPendingTests(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展进程已退出'))
+    this.failPendingPageRequests(
+      new ExtensionError('EXTENSION_HOST_UNAVAILABLE', `扩展进程已退出（${code ?? 'unknown'}）`)
+    )
     if (this.stopping) {
       this.setState('inactive')
       return
@@ -775,12 +848,108 @@ export class ExtensionHost {
       case 'messages.query': {
         this.requirePermission('messages.query')
         if (!this.dependencies.queryMessages) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
-        return {
-          messages: await this.dependencies.queryMessages(
-            extensionId,
-            params as unknown as ExtensionMessagesQueryRequest
-          )
+        const queried = await this.dependencies.queryMessages(
+          extensionId,
+          params as unknown as ExtensionMessagesQueryRequest
+        )
+        if (Array.isArray(queried)) {
+          return { messages: queried, hasMore: false }
         }
+        return queried
+      }
+      case 'media.readImage': {
+        this.requirePermission('media.read')
+        if (!this.dependencies.mediaReadImage) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaReadImage(
+          extensionId,
+          params as unknown as ExtensionMediaReadImageRequest
+        )
+      }
+      case 'media.readVoice': {
+        this.requirePermission('media.read')
+        if (!this.dependencies.mediaReadVoice) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaReadVoice(
+          extensionId,
+          params as unknown as ExtensionMediaReadVoiceRequest
+        )
+      }
+      case 'media.readVideo': {
+        this.requirePermission('media.read')
+        if (!this.dependencies.mediaReadVideo) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaReadVideo(
+          extensionId,
+          params as unknown as ExtensionMediaReadVideoRequest
+        )
+      }
+      case 'media.ocrImage': {
+        this.requirePermission('media.ocr')
+        if (!this.dependencies.mediaOcrImage) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaOcrImage(
+          extensionId,
+          params as unknown as ExtensionMediaOcrImageRequest
+        )
+      }
+      case 'media.transcribeVoice': {
+        this.requirePermission('media.transcribe')
+        if (!this.dependencies.mediaTranscribeVoice) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.mediaTranscribeVoice(
+          extensionId,
+          params as unknown as ExtensionMediaTranscribeVoiceRequest
+        )
+      }
+      case 'media.analyzeImage': {
+        this.requirePermission('ai.vision')
+        if (!this.dependencies.mediaAnalyzeImage) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaAnalyzeImage(
+          extensionId,
+          params as unknown as ExtensionMediaAnalyzeImageRequest
+        )
+      }
+      case 'media.batch': {
+        if (!this.dependencies.mediaBatch) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaBatch(
+          extensionId,
+          params as unknown as ExtensionMediaBatchRequest
+        )
+      }
+      case 'render.htmlToImage': {
+        this.requirePermission('render.html')
+        if (!this.dependencies.renderHtmlToImage) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.renderHtmlToImage(
+          extensionId,
+          params as unknown as ExtensionRenderHtmlToImageRequest
+        )
+      }
+      case 'notifications.create': {
+        this.requirePermission('notifications.create')
+        if (!this.dependencies.createNotification) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.createNotification(
+          extensionId,
+          params as unknown as ExtensionNotificationCreateRequest
+        )
+      }
+      case 'notifications.list': {
+        this.requirePermission('notifications.create')
+        if (!this.dependencies.listNotifications) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return { items: await this.dependencies.listNotifications(extensionId) }
+      }
+      case 'notifications.markRead': {
+        this.requirePermission('notifications.create')
+        if (!this.dependencies.markNotificationsRead) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.markNotificationsRead(
+          extensionId,
+          params as unknown as ExtensionNotificationMarkReadRequest
+        )
       }
       case 'wechat.send.text': {
         this.requirePermission('wechat.send.text')
@@ -838,7 +1007,10 @@ export class ExtensionHost {
   }
 
   private requirePermission(permission: ExtensionPermission): void {
-    if (!this.dependencies.permissions.includes(permission)) {
+    const allowed = this.dependencies.hasPermission
+      ? this.dependencies.hasPermission(permission)
+      : this.dependencies.permissions.includes(permission)
+    if (!allowed) {
       throw new ExtensionError('PERMISSION_DENIED', `扩展没有 ${permission} 权限`)
     }
   }
@@ -863,6 +1035,14 @@ export class ExtensionHost {
     for (const [requestId, pending] of this.testHandlers) {
       clearTimeout(pending.timer)
       this.testHandlers.delete(requestId)
+      pending.reject(error)
+    }
+  }
+
+  private failPendingPageRequests(error: Error): void {
+    for (const [requestId, pending] of this.pendingPageRequests) {
+      clearTimeout(pending.timer)
+      this.pendingPageRequests.delete(requestId)
       pending.reject(error)
     }
   }

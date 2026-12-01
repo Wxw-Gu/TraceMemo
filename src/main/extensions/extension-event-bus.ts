@@ -6,6 +6,7 @@ import {
   shouldDeliverExtensionEvent,
   type ExtensionMessageEvent
 } from '../../shared/extensions/events'
+import type { ExtensionMessageRef } from '../../shared/extensions/media'
 import type { ExtensionSubscriptions } from '../../shared/extensions/manifest'
 import type { NormalizedIncomingMessage } from '../services/message-listener-service'
 
@@ -22,6 +23,7 @@ export interface ExtensionEventBusDependencies {
   listSubscribers: () => ExtensionEventSubscriber[]
   getAccountId: () => string
   getSelfUsernames: () => string[]
+  encodeMessageRef?: (ref: ExtensionMessageRef) => string
   now?: () => number
   onDelivered?: (extensionId: string, event: ExtensionMessageEvent) => void
 }
@@ -71,21 +73,25 @@ export class ExtensionEventBus {
         return
       }
       const selfUsernames = new Set(this.dependencies.getSelfUsernames())
-      const event = buildExtensionMessageEvent({
-        eventId,
-        accountId: this.accountId,
-        conversationId: message.sessionId,
-        messageId: message.serverId || message.localId,
-        ...(message.senderId ? { senderId: message.senderId } : {}),
-        ...(message.senderNickname ? { senderName: message.senderNickname } : {}),
-        isGroup: message.isGroup,
-        isSelf: message.isSelf,
-        messageType: message.messageType,
-        ...(message.content !== undefined ? { content: message.content } : {}),
-        // 只有 source 里真实出现当前账号 username 才算 @我；拿不到自身身份时一律 false。
-        mentionsMe: message.mentionTargets.some((target) => selfUsernames.has(target)),
-        createTimeSeconds: message.createTime
-      })
+      const event = buildExtensionMessageEvent(
+        {
+          eventId,
+          accountId: this.accountId,
+          conversationId: message.sessionId,
+          messageId: message.serverId || message.localId,
+          localId: message.localId,
+          ...(message.senderId ? { senderId: message.senderId } : {}),
+          ...(message.senderNickname ? { senderName: message.senderNickname } : {}),
+          isGroup: message.isGroup,
+          isSelf: message.isSelf,
+          messageType: message.messageType,
+          ...(message.content !== undefined ? { content: message.content } : {}),
+          // 只有 source 里真实出现当前账号 username 才算 @我；拿不到自身身份时一律 false。
+          mentionsMe: message.mentionTargets.some((target) => selfUsernames.has(target)),
+          createTimeSeconds: message.createTime
+        },
+        this.dependencies.encodeMessageRef
+      )
       const envelope: ExtensionEventEnvelope = {
         version: EXTENSION_EVENT_PROTOCOL_VERSION,
         kind: 'message.received',

@@ -1,4 +1,5 @@
 import { app, safeStorage } from 'electron'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { AIProviderService } from '../services/ai-provider-service'
 import {
@@ -7,18 +8,37 @@ import {
   isReady,
   listContacts,
   listMessagesAsync,
-  resolveMd5
+  resolveMd5,
+  type FormattedMessage
 } from '../services/chat-service'
+import { imageInsightService } from '../services/image-insight-service'
+import { ImageKeyConfigService } from '../services/image-key-config-service'
+import { imageTextIndexService } from '../services/image-text-index-service'
 import { personalWechatCapabilityService } from '../services/personal-wechat-capability-service'
+import { htmlRenderService } from '../services/html-render-service'
+import { loadSettings } from '../services/settings-store'
+import { systemOcrService } from '../services/system-ocr-service'
 import { TextToSpeechSettingsService } from '../services/text-to-speech-settings-service'
 import { wechatActionGateway } from '../services/wechat-action-gateway'
+import { ImageDecryptService } from '../image-decrypt-service'
+import { VideoAssetService } from '../video-asset-service'
+import { VoiceService } from '../voice-service'
+import type { VoiceTranscriptionGateway } from '../voice-pipeline/voice-transcription-gateway'
 import { ExtensionError } from '../../shared/extensions/errors'
+import type { ExtensionMessageRef } from '../../shared/extensions/media'
 import type {
   ExtensionMessagesQueryRequest,
+  ExtensionMessagesQueryResult,
   ExtensionQueriedMessage
 } from '../../shared/extensions/rpc'
 import { checkExtensionSendEntitlement } from './extension-entitlement'
 import { ExtensionManager } from './extension-manager'
+import {
+  ExtensionMediaGateway,
+  paginateQueriedMessages,
+  type ResolvedExtensionMediaMessage
+} from './extension-media-gateway'
+import { ExtensionMessageRefSigner } from './extension-message-ref-signer'
 import { getExtensionPaths } from './extension-paths'
 
 let manager: ExtensionManager | null = null
@@ -34,19 +54,281 @@ function resolveTemplateRoot(): string {
 export interface ExtensionSystemOptions {
   appVersion: string
   onChange: (extensionId: string, reason: string) => void
+  getImageDecryptService?: () => ImageDecryptService | null
+  voiceTranscriptionGateway?: Pick<VoiceTranscriptionGateway, 'transcribe' | 'snapshot'>
+}
+
+function decodeBase64DataUrl(value: string): { buffer: Buffer; mimeType: string } | null {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(value)
+  if (!match) return null
+  return { mimeType: match[1].toLowerCase(), buffer: Buffer.from(match[2], 'base64') }
 }
 
 /** 扩展系统的主进程接线。 */
 export async function initExtensionSystem(options: ExtensionSystemOptions): Promise<void> {
   if (manager) return
   const ttsService = new TextToSpeechSettingsService()
+
+  let fallbackImageService: ImageDecryptService | null = null
+  let fallbackImageKey = ''
+  let fallbackImageClient: ReturnType<
+    NonNullable<ReturnType<typeof getChatDb>>['getWcdb4Client']
+  > | null = null
+  let cachedVoiceService: {
+    client: ReturnType<NonNullable<ReturnType<typeof getChatDb>>['getWcdb4Client']>
+    service: VoiceService
+  } | null = null
+  let cachedVideoService: {
+    client: ReturnType<NonNullable<ReturnType<typeof getChatDb>>['getWcdb4Client']>
+    service: VideoAssetService
+  } | null = null
+
+  const resolveImageDecryptService = (): ImageDecryptService | null => {
+    const injected = options.getImageDecryptService?.()
+    if (injected) return injected
+    const imageConfig = new ImageKeyConfigService().getConfig()
+    const aesKey = imageConfig.aesKey || ''
+    const xorKey = imageConfig.xorKey || '0x40'
+    if (!aesKey) return null
+    const client = getChatDb()?.getWcdb4Client() || null
+    const key = `${xorKey}:${aesKey}`
+    if (
+      !fallbackImageService ||
+      fallbackImageKey !== key ||
+      fallbackImageClient !== client
+    ) {
+      fallbackImageService = new ImageDecryptService(xorKey, aesKey, client, loadSettings().dbRoot)
+      fallbackImageKey = key
+      fallbackImageClient = client
+    }
+    return fallbackImageService
+  }
+
+  const resolveVoiceService = (): VoiceService | null => {
+    const client = getChatDb()?.getWcdb4Client()
+    if (!client) return null
+    if (!cachedVoiceService || cachedVoiceService.client !== client) {
+      cachedVoiceService = { client, service: new VoiceService(client) }
+    }
+    return cachedVoiceService.service
+  }
+
+  const resolveVideoService = (): VideoAssetService | null => {
+    const client = getChatDb()?.getWcdb4Client()
+    if (!client) return null
+    if (!cachedVideoService || cachedVideoService.client !== client) {
+      cachedVideoService = { client, service: new VideoAssetService(client) }
+    }
+    return cachedVideoService.service
+  }
+
+  const getAccountId = (): string => String(getSelfAccountInfo()?.wxid || '')
+  const messageRefSigner = new ExtensionMessageRefSigner()
+
   manager = new ExtensionManager({
     paths: getExtensionPaths(),
     appVersion: options.appVersion,
     getCapability: () => personalWechatCapabilityService.getPersonalWechatSendCapability(),
     checkEntitlement: () => checkExtensionSendEntitlement(),
     executeAction: (request) => wechatActionGateway.execute(request),
-    queryMessages: queryConversationMessages,
+    encodeMessageRef: (ref) => messageRefSigner.sign(ref),
+    onAccountChanged: (accountId) => messageRefSigner.syncAccount(accountId),
+    queryMessages: (request) =>
+      queryConversationMessages(request, getAccountId(), (ref) => messageRefSigner.sign(ref)),
+    createMediaGateway: ({ hasPermission, isConversationAllowed, getExtensionDataRoot }) =>
+      new ExtensionMediaGateway({
+        isDatabaseReady: () => {
+          try {
+            return isReady()
+          } catch {
+            return false
+          }
+        },
+        getAccountId,
+        getExtensionDataRoot,
+        hasPermission,
+        isConversationAllowed,
+        verifySignedRef: (rawRef, expectedAccountId) =>
+          messageRefSigner.verify(rawRef, expectedAccountId),
+        resolveMessage: resolveMediaMessageByRef,
+        readImageData: async (message, quality) => {
+          const service = resolveImageDecryptService()
+          if (!service) {
+            throw new ExtensionError('CAPABILITY_UNAVAILABLE', '尚未配置图片解密密钥')
+          }
+          const primaryPath = await service.findImageFileAsync(
+            message.image?.md5,
+            message.image?.datName,
+            {
+              allowThumbnail: quality === 'thumbnail',
+              sessionId: message.conversationId,
+              createTime: message.createTimeSeconds
+            }
+          )
+          const resolvedQuality: 'original' | 'thumbnail' = primaryPath
+            ? quality
+            : 'thumbnail'
+          const filePath =
+            primaryPath ||
+            (quality === 'original'
+              ? await service.findImageFileAsync(message.image?.md5, message.image?.datName, {
+                  allowThumbnail: true,
+                  sessionId: message.conversationId,
+                  createTime: message.createTimeSeconds
+                })
+              : null)
+          if (!filePath) return null
+          const decoded = await service.decryptImageToBase64WithFallbackAsync(filePath, true)
+          if (!decoded?.data) return null
+          const parsed = decodeBase64DataUrl(decoded.data)
+          if (!parsed) return null
+          return {
+            buffer: parsed.buffer,
+            mimeType: parsed.mimeType,
+            ...(message.image?.md5 ? { imageHash: message.image.md5.toLowerCase() } : {}),
+            quality: resolvedQuality
+          }
+        },
+        readVoiceData: async (message) => {
+          const service = resolveVoiceService()
+          if (!service) {
+            throw new ExtensionError('DATABASE_NOT_READY', '微信数据库尚未连接')
+          }
+          const resolved = await service.resolveVoice(
+            message.conversationId,
+            message.localId ?? 0,
+            message.createTimeSeconds,
+            message.serverId
+          )
+          if (!resolved.success || !resolved.data) return null
+          return {
+            wavBuffer: Buffer.from(resolved.data, 'base64'),
+            ...(message.voice?.durationSeconds
+              ? { durationMs: Math.round(message.voice.durationSeconds * 1000) }
+              : {})
+          }
+        },
+        readVideoAsset: async (message) => {
+          const service = resolveVideoService()
+          if (!service) {
+            throw new ExtensionError('DATABASE_NOT_READY', '微信数据库尚未连接')
+          }
+          const resolved = await service.resolve(message.video?.hashes ?? [], {
+            createTime: message.createTimeSeconds,
+            byteLength: message.video?.byteLength,
+            duration: message.video?.duration,
+            width: message.video?.width,
+            height: message.video?.height
+          })
+          if (!resolved.success || !resolved.url) return null
+          const filePath = service.pathForUrl(resolved.url)
+          if (!filePath) return null
+          const posterPath = resolved.poster ? service.pathForUrl(resolved.poster) : undefined
+          return {
+            filePath,
+            ...(posterPath ? { posterPath } : {}),
+            ...(message.video?.duration
+              ? { durationMs: Math.round(message.video.duration * 1000) }
+              : {}),
+            ...(message.video?.width ? { width: message.video.width } : {}),
+            ...(message.video?.height ? { height: message.video.height } : {})
+          }
+        },
+        getCachedOcr: (conversationId, messageId) => {
+          const entry = imageTextIndexService.getConversationOcr(conversationId).get(messageId)
+          if (!entry) return null
+          return { text: entry.text, language: null, engine: 'system-ocr' }
+        },
+        recognizeOcr: async (imageDataUrl, language) => {
+          const result = await systemOcrService.recognize({
+            imageDataUrl,
+            ...(language ? { language } : {})
+          })
+          return {
+            success: result.success,
+            text: result.text,
+            language: result.language,
+            engine: result.engine,
+            ...(result.error ? { error: result.error } : {})
+          }
+        },
+        transcribeVoice: async (reference, opts) => {
+          if (!options.voiceTranscriptionGateway) {
+            throw new ExtensionError('CAPABILITY_UNAVAILABLE', '语音转写服务尚未初始化')
+          }
+          const outcomes = await options.voiceTranscriptionGateway.transcribe([reference], opts)
+          if (!outcomes) return null
+          return outcomes[0] ?? null
+        },
+        analyzeImage: async (input) => {
+          const accountScope = createHash('sha256')
+            .update(getAccountId() || 'unknown')
+            .digest('hex')
+            .slice(0, 12)
+          if (!input.prompt) {
+            const response = await imageInsightService.analyze({
+              messageId: input.messageId,
+              imageHash: `${accountScope}:${input.imageHash}`,
+              imageDataUrl: input.imageDataUrl,
+              sender: input.senderName,
+              sentAt: input.sentAt,
+              sessionId: input.conversationId,
+              force: input.force
+            })
+            if (!response.success || !response.insight) {
+              throw new ExtensionError(
+                'CAPABILITY_UNAVAILABLE',
+                response.error || 'AI 图片理解调用失败'
+              )
+            }
+            return {
+              description: response.insight.description,
+              ...(response.insight.ocrText ? { ocrText: response.insight.ocrText } : {}),
+              ...(response.insight.tags?.length ? { tags: response.insight.tags } : {}),
+              ...(response.insight.category ? { category: response.insight.category } : {}),
+              ...(response.insight.model ? { model: response.insight.model } : {}),
+              cached: response.fromCache === true
+            }
+          }
+          const provider = new AIProviderService()
+          const runtime = provider.getVisionRuntimeConfig()
+          if (!runtime.configured || !runtime.providerId || !runtime.model) {
+            throw new ExtensionError('CAPABILITY_UNAVAILABLE', '尚未配置支持图片理解的 AI 模型')
+          }
+          const result = await provider.analyzeImage(
+            [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: input.prompt },
+                  { type: 'image', dataUrl: input.imageDataUrl }
+                ]
+              }
+            ],
+            { providerId: runtime.providerId, modelId: runtime.model }
+          )
+          if (!result.success || !result.data) {
+            throw new ExtensionError('CAPABILITY_UNAVAILABLE', result.error || 'AI 图片理解调用失败')
+          }
+          return {
+            description: result.data.trim(),
+            model: runtime.modelName || runtime.model,
+            cached: false
+          }
+        }
+      }),
+    renderHtmlToImage: (extensionId, extensionDataRoot, request) =>
+      htmlRenderService.renderExtensionHtmlToPng({
+        extensionId,
+        html: request.html,
+        css: request.css,
+        extensionDataRoot,
+        fileName: request.fileName,
+        width: request.width,
+        maxHeight: request.maxHeight,
+        backgroundColor: request.backgroundColor,
+        timeoutMs: request.timeoutMs
+      }),
     listGroups: async () => {
       try {
         return listContacts()
@@ -109,7 +391,7 @@ export async function initExtensionSystem(options: ExtensionSystemOptions): Prom
     cleanupVoice: (filePath) => {
       ttsService.removeGeneratedAudio(filePath)
     },
-    getAccountId: () => String(getSelfAccountInfo()?.wxid || ''),
+    getAccountId,
     getSelfUsernames: () => {
       try {
         return (getChatDb()?.getWcdb4Client()?.getMyUsernameCandidates?.() ?? []).filter(Boolean)
@@ -169,24 +451,114 @@ function normalizeQueriedMessageType(rawType: string | undefined): {
   return { type: value || 'other', isTextLike: false }
 }
 
+function toResolvedMediaMessage(
+  conversationId: string,
+  message: FormattedMessage
+): ResolvedExtensionMediaMessage {
+  const normalized = normalizeQueriedMessageType(message.type)
+  const contentData = message.contentData
+  const mediaType: ResolvedExtensionMediaMessage['type'] =
+    normalized.type === 'image' || contentData?.type === 'image'
+      ? 'image'
+      : normalized.type === 'voice' || contentData?.type === 'voice'
+        ? 'voice'
+        : normalized.type === 'video' || contentData?.type === 'video'
+          ? 'video'
+          : 'other'
+
+  const videoHashes =
+    contentData?.type === 'video'
+      ? [contentData.md5, contentData.newMd5, contentData.rawMd5]
+          .map((item) => String(item || '').trim())
+          .filter(Boolean)
+      : []
+
+  return {
+    messageId: message.serverId || String(message.localId ?? message.id),
+    ...(message.localId !== undefined ? { localId: message.localId } : {}),
+    ...(message.serverId ? { serverId: message.serverId } : {}),
+    conversationId,
+    ...(message.name ? { senderName: message.name } : {}),
+    type: mediaType,
+    createTimeSeconds: message.createTime ?? 0,
+    ...(contentData?.type === 'image'
+      ? { image: { md5: contentData.md5, datName: contentData.datName } }
+      : {}),
+    ...(mediaType === 'voice'
+      ? {
+          voice: {
+            durationSeconds:
+              message.voiceDuration ??
+              (contentData?.type === 'voice' ? contentData.duration : undefined)
+          }
+        }
+      : {}),
+    ...(contentData?.type === 'video'
+      ? {
+          video: {
+            hashes: videoHashes,
+            byteLength: contentData.byteLength,
+            duration: contentData.duration,
+            width: contentData.width,
+            height: contentData.height
+          }
+        }
+      : {})
+  }
+}
+
+function matchesRef(message: FormattedMessage, ref: ExtensionMessageRef): boolean {
+  const canonicalId = message.serverId || String(message.localId ?? message.id)
+  if (canonicalId === ref.messageId) return true
+  if (message.serverId && message.serverId === ref.messageId) return true
+  if (ref.localId && message.localId !== undefined && String(message.localId) === ref.localId) {
+    return true
+  }
+  if (message.localId !== undefined && String(message.localId) === ref.messageId) return true
+  return message.id === ref.messageId
+}
+
+/** 结合 messageRef 的时间戳先查窄窗口，未命中再回退宽窗口，避免扫描整个会话。 */
+async function resolveMediaMessageByRef(
+  ref: ExtensionMessageRef
+): Promise<ResolvedExtensionMediaMessage | null> {
+  const contact = resolveMd5(ref.conversationId)
+  if (!contact?.md5) return null
+  const nowSec = Math.floor(Date.now() / 1000)
+  const centerSec = ref.timestamp ? Math.floor(ref.timestamp / 1000) : nowSec
+  const windows: Array<[number, number]> = ref.timestamp
+    ? [
+        [Math.max(0, centerSec - 15), centerSec + 15],
+        [Math.max(0, centerSec - 300), centerSec + 300]
+      ]
+    : [[Math.max(0, nowSec - 86_400), nowSec + 60]]
+
+  for (const [startSec, endSec] of windows) {
+    const rows = await listMessagesAsync(contact.md5, startSec, endSec, undefined, '', 'unknown')
+    const matched = rows.find((item) => matchesRef(item, ref))
+    if (matched) return toResolvedMediaMessage(ref.conversationId, matched)
+  }
+  return null
+}
+
 async function queryConversationMessages(
-  request: ExtensionMessagesQueryRequest
-): Promise<ExtensionQueriedMessage[]> {
+  request: ExtensionMessagesQueryRequest,
+  accountId: string,
+  encodeRef: (ref: ExtensionMessageRef) => string
+): Promise<ExtensionMessagesQueryResult> {
   const contact = resolveMd5(request.conversationId)
   if (!contact?.md5) throw new ExtensionError('DATABASE_NOT_READY', '找不到该会话或数据库未连接')
-  const limit = Math.max(1, Math.min(Number(request.limit) || 50, 500))
+  const startMs = request.startTime ?? Date.now() - 86_400_000
+  const endMs = request.endTime ?? Date.now()
   const rawMessages = await listMessagesAsync(
     contact.md5,
-    Math.floor((request.startTime ?? Date.now() - 86_400_000) / 1000),
-    Math.floor((request.endTime ?? Date.now()) / 1000),
+    Math.floor(startMs / 1000),
+    Math.ceil(endMs / 1000),
     undefined,
     '',
     'unknown'
   )
-  const sorted = [...rawMessages]
-    .sort((left, right) => (left.createTime ?? 0) - (right.createTime ?? 0))
-    .slice(-limit)
-  return sorted.map((message) => {
+  const mapped: ExtensionQueriedMessage[] = rawMessages.map((message) => {
     const normalizedType = normalizeQueriedMessageType(message.type)
     const quoteText =
       message.contentData &&
@@ -196,17 +568,28 @@ async function queryConversationMessages(
         ? message.contentData.content
         : ''
     const resolvedText = String(message.content || quoteText || '').trim()
+    const messageId = message.serverId || String(message.localId ?? message.id)
+    const timestamp = Math.round((message.createTime ?? 0) * 1000)
+    const messageRef = encodeRef({
+      accountId,
+      conversationId: request.conversationId,
+      messageId,
+      ...(message.localId !== undefined ? { localId: String(message.localId) } : {}),
+      timestamp
+    })
     return {
-      messageId: message.serverId || String(message.localId ?? message.id),
+      messageId,
+      messageRef,
       conversationId: request.conversationId,
       ...(message.senderId ? { senderId: message.senderId } : {}),
       ...(message.name ? { senderName: message.name } : {}),
       isSelf: message.isSender === true,
       type: normalizedType.type,
       ...(normalizedType.isTextLike && resolvedText ? { text: resolvedText } : {}),
-      timestamp: Math.round((message.createTime ?? 0) * 1000)
+      timestamp
     }
   })
+  return paginateQueriedMessages(mapped, request)
 }
 
 async function chatWithConfiguredProvider(

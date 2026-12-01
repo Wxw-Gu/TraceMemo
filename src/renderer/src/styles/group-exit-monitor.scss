@@ -20,6 +20,15 @@
   text-align: center;
 }
 
+.primary-nav-badge-notification {
+  background: var(--wxex-accent, #2563eb);
+}
+
+.primary-nav-badge-bottom {
+  top: auto;
+  bottom: -6px;
+}
+
 .exit-monitor-page,
 .exit-monitor-manage-page {
   box-sizing: border-box;

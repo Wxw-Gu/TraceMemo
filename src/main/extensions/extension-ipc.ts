@@ -7,11 +7,14 @@ import type {
   ExtensionInstallResult,
   ExtensionProjectResult,
   ExtensionLogEntry,
+  ExtensionNotificationItem,
+  ExtensionNotificationSummary,
   ExtensionOperationResult,
   ExtensionPageDescriptor,
   ExtensionPageRequest,
   ExtensionPageResponse,
-  InstalledExtension
+  InstalledExtension,
+  PinnedExtensionNavItem
 } from '../../shared/extensions/types'
 import type { ExtensionManager } from './extension-manager'
 import type { ExtensionPaths } from './extension-paths'
@@ -366,6 +369,80 @@ export function registerExtensionIpc(options: ExtensionIpcOptions): void {
       fs.ensureDirSync(directory)
       const error = await shell.openPath(directory)
       return error ? { success: false, error } : { success: true }
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.pinnedNavigation,
+    guard((): PinnedExtensionNavItem[] => manager().listPinnedNavigation())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.pinNavigation,
+    guard((payload: unknown): ExtensionOperationResult => {
+      const input = (payload ?? {}) as { id?: unknown; pageId?: unknown }
+      const pageId =
+        typeof input.pageId === 'string' && input.pageId.trim() ? input.pageId.trim() : undefined
+      return manager().pinNavigation(requireId(input.id), pageId)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.unpinNavigation,
+    guard((extensionId: unknown): ExtensionOperationResult =>
+      manager().unpinNavigation(requireId(extensionId))
+    )
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.reorderNavigation,
+    guard((extensionIds: unknown): ExtensionOperationResult => {
+      const ids = Array.isArray(extensionIds)
+        ? extensionIds.filter((item): item is string => typeof item === 'string')
+        : []
+      return manager().reorderPinnedNavigation(ids)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsList,
+    guard((extensionId?: unknown): ExtensionNotificationItem[] => {
+      const id =
+        typeof extensionId === 'string' && extensionId.trim() ? requireId(extensionId) : undefined
+      return manager().listNotifications(id)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsSummary,
+    guard((): ExtensionNotificationSummary => manager().getNotificationSummary())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsMarkRead,
+    guard((payload: unknown): { changed: number } => {
+      const input = (payload ?? {}) as { id?: unknown; extensionId?: unknown; all?: unknown }
+      const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined
+      const extensionId =
+        typeof input.extensionId === 'string' && input.extensionId.trim()
+          ? requireId(input.extensionId)
+          : undefined
+      return {
+        changed: manager().markNotificationsRead({
+          ...(id ? { id } : {}),
+          ...(extensionId ? { extensionId } : {}),
+          all: input.all === true
+        })
+      }
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsClear,
+    guard((extensionId?: unknown): { removed: number } => {
+      const id =
+        typeof extensionId === 'string' && extensionId.trim() ? requireId(extensionId) : undefined
+      return { removed: manager().clearNotifications(id) }
     })
   )
 }

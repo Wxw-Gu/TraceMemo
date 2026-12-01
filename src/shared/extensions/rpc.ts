@@ -10,6 +10,17 @@ export type ExtensionHostCallMethod =
   | 'storage.remove'
   | 'storage.list'
   | 'messages.query'
+  | 'media.readImage'
+  | 'media.readVoice'
+  | 'media.readVideo'
+  | 'media.ocrImage'
+  | 'media.transcribeVoice'
+  | 'media.analyzeImage'
+  | 'media.batch'
+  | 'render.htmlToImage'
+  | 'notifications.create'
+  | 'notifications.list'
+  | 'notifications.markRead'
   | 'wechat.send.text'
   | 'wechat.send.image'
   | 'wechat.send.video'
@@ -187,10 +198,16 @@ export interface ExtensionMessagesQueryRequest {
   /** epoch **毫秒**。 */
   endTime?: number
   limit?: number
+  /** 上一页返回的 opaque 游标；与 order 配合保证同时间戳消息不漏不重。 */
+  cursor?: string
+  order?: 'asc' | 'desc'
+  types?: string[]
 }
 
 export interface ExtensionQueriedMessage {
   messageId: string
+  /** 跨实时事件与历史查询统一的消息引用，可直接传给 tm.media.* 接口。 */
+  messageRef?: string
   conversationId: string
   senderId?: string
   senderName?: string
@@ -199,6 +216,12 @@ export interface ExtensionQueriedMessage {
   text?: string
   /** epoch 毫秒。 */
   timestamp: number
+}
+
+export interface ExtensionMessagesQueryResult {
+  messages: ExtensionQueriedMessage[]
+  nextCursor?: string
+  hasMore: boolean
 }
 
 export interface ExtensionSendTextRequest {
@@ -238,4 +261,54 @@ export interface ExtensionSendVoiceRequest {
 export interface ExtensionSendTextResult {
   actionId: string
   status: 'sent'
+}
+
+export interface ExtensionRenderHtmlToImageRequest {
+  html: string
+  css?: string
+  /** 可选相对文件名（自动落盘至扩展私有目录的 rendered/ 下）。 */
+  fileName?: string
+  width?: number
+  maxHeight?: number
+  backgroundColor?: string
+  timeoutMs?: number
+}
+
+export interface ExtensionRenderHtmlToImageResult {
+  path: string
+  /** 扩展沙箱页面可直接加载的受控只读预览地址（tm-extension://）。 */
+  previewUrl?: string
+  width: number
+  height: number
+  pixelWidth?: number
+  pixelHeight?: number
+  deviceScaleFactor?: number
+  bytes: number
+  mimeType: 'image/png'
+  sha256: string
+}
+
+export type ExtensionNotificationLevel = 'info' | 'success' | 'warning' | 'error'
+
+export interface ExtensionNotificationCreateRequest {
+  title: string
+  body?: string
+  level?: ExtensionNotificationLevel
+  dedupeKey?: string
+  pageId?: string
+}
+
+export interface ExtensionNotificationCreateResult {
+  id: string
+  deduped: boolean
+  createdAt: number
+}
+
+export interface ExtensionNotificationMarkReadRequest {
+  id?: string
+  all?: boolean
+}
+
+export interface ExtensionNotificationMarkReadResult {
+  changed: number
 }

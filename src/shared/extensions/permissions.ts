@@ -3,12 +3,18 @@
 export const EXTENSION_PERMISSIONS = [
   'messages.subscribe',
   'messages.query',
+  'media.read',
+  'media.ocr',
+  'media.transcribe',
   'contacts.list',
   'wechat.send.text',
   'wechat.send.image',
   'wechat.send.video',
   'wechat.send.voice',
   'ai.chat',
+  'ai.vision',
+  'render.html',
+  'notifications.create',
   'storage',
   'automation.action',
   'secrets'
@@ -42,6 +48,22 @@ export const EXTENSION_PERMISSION_INFO: Record<ExtensionPermission, ExtensionPer
     description: '按会话与时间窗口读取有上限的历史消息，不能遍历全部会话。',
     risk: 'high'
   },
+  'media.read': {
+    label: '按需读取消息媒体',
+    description:
+      '通过 messageRef 按需读取指定消息关联的图片、语音或视频副本；原始数据库路径与密钥不会暴露给扩展。',
+    risk: 'high'
+  },
+  'media.ocr': {
+    label: '本地图片文字识别',
+    description: '对指定图片消息执行本机系统 OCR 识别，仅在本地运行，不上传原图。',
+    risk: 'medium'
+  },
+  'media.transcribe': {
+    label: '本地语音转文字',
+    description: '对指定语音消息执行本机语音识别并复用已有转写缓存。',
+    risk: 'medium'
+  },
   'contacts.list': {
     label: '读取群列表',
     description: '读取本机通讯录中的群名称与会话 id，用于配置页选择发送目标；不包含聊天内容。',
@@ -73,6 +95,21 @@ export const EXTENSION_PERMISSION_INFO: Record<ExtensionPermission, ExtensionPer
   'ai.chat': {
     label: '调用 AI 模型',
     description: '使用 TraceMemo 已配置的 AI Provider 发起对话；扩展拿不到 API Key 明文。',
+    risk: 'medium'
+  },
+  'ai.vision': {
+    label: '调用 AI 图片理解',
+    description: '使用 TraceMemo 已配置的视觉模型理解指定图片消息；扩展拿不到 API Key 明文。',
+    risk: 'medium'
+  },
+  'render.html': {
+    label: '渲染静态 HTML 长图',
+    description: '在隔离离线窗口中将静态 HTML/CSS 渲染为 PNG 长图，仅输出到该扩展自己的私有目录。',
+    risk: 'low'
+  },
+  'notifications.create': {
+    label: '发送应用内通知',
+    description: '向 TraceMemo 扩展通知中心写入带级别的通知，支持未读角标与跳转到本扩展页面。',
     risk: 'medium'
   },
   storage: {

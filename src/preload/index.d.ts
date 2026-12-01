@@ -7,13 +7,16 @@ import type {
 import type {
   ExtensionInstallResult,
   ExtensionLogEntry,
+  ExtensionNotificationItem,
+  ExtensionNotificationSummary,
   ExtensionOperationResult,
   ExtensionPageDescriptor,
   ExtensionPageResponse,
   ExtensionActionInfo,
   ExtensionProjectResult,
   ExtensionSystemHealth,
-  InstalledExtension
+  InstalledExtension,
+  PinnedExtensionNavItem
 } from '../shared/extensions/types'
 import type { ExtensionTemplateStatus } from '../shared/extensions/templates'
 import {
@@ -924,6 +927,18 @@ declare global {
       ) => Promise<ExtensionPageDescriptor>
       extensionPageRequest: (request: ExtensionPageRequest) => Promise<ExtensionPageResponse>
       openExtensionDataDir: (extensionId: string) => Promise<{ success: boolean; error?: string }>
+      listPinnedExtensionNav: () => Promise<PinnedExtensionNavItem[]>
+      pinExtensionNav: (extensionId: string, pageId?: string) => Promise<ExtensionOperationResult>
+      unpinExtensionNav: (extensionId: string) => Promise<ExtensionOperationResult>
+      reorderPinnedExtensionNav: (extensionIds: string[]) => Promise<ExtensionOperationResult>
+      listExtensionNotifications: (extensionId?: string) => Promise<ExtensionNotificationItem[]>
+      getExtensionNotificationSummary: () => Promise<ExtensionNotificationSummary>
+      markExtensionNotificationsRead: (payload: {
+        id?: string
+        extensionId?: string
+        all?: boolean
+      }) => Promise<{ changed: number }>
+      clearExtensionNotifications: (extensionId?: string) => Promise<{ removed: number }>
       onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => () => void
     }
   }

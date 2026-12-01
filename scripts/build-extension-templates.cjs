@@ -34,6 +34,16 @@ const TEMPLATE_SPECS = [
     platforms: ['darwin', 'win32']
   },
   {
+    id: 'morning-digest',
+    dir: 'morning-digest',
+    requires: {
+      python: false,
+      chrome: false,
+      externalScript: false
+    },
+    platforms: ['darwin', 'win32']
+  },
+  {
     id: 'douyin-sender',
     dir: 'douyin-sender',
     requires: {

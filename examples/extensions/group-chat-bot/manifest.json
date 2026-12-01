@@ -2,18 +2,22 @@
   "manifestVersion": 1,
   "id": "com.example.group-chat-bot",
   "name": "群聊机器人 - 模板(如需使用请找授权你的人",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": "1",
-  "minAppVersion": "2.6.0",
-  "description": "支持多套群聊人格设定、群聊长期与短期记忆、自然接话节奏，并可结合 TraceMemo 音色随机回复文字或发送语音。",
+  "minAppVersion": "2.7.0",
+  "description": "支持多套群聊人格设定、群聊长期与短期记忆、按需解析图片与语音内容，并可结合 TraceMemo 音色随机回复文字或发送语音。",
   "author": "TraceMemo Examples",
   "permissions": [
     "messages.subscribe",
     "messages.query",
+    "media.ocr",
+    "media.transcribe",
     "contacts.list",
     "wechat.send.text",
     "wechat.send.voice",
     "ai.chat",
+    "ai.vision",
+    "notifications.create",
     "storage"
   ],
   "entrypoints": {
@@ -22,7 +26,9 @@
   },
   "subscriptions": {
     "messageTypes": [
-      "text"
+      "text",
+      "image",
+      "voice"
     ],
     "conversationIds": [],
     "requireMentionMe": false,
@@ -34,6 +40,11 @@
         "id": "settings",
         "title": "群聊机器人设置"
       }
-    ]
+    ],
+    "navigation": {
+      "label": "群聊机器人",
+      "icon": "bot",
+      "pageId": "settings"
+    }
   }
 }

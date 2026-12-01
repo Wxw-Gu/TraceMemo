@@ -53,7 +53,12 @@ import {
   type AutomationOpenRuleRequest
 } from './features/automation/AutomationWorkspace'
 import { ExtensionWorkspace } from './features/extensions/ExtensionWorkspace'
-import type { ExtensionDeepLink } from '../../shared/extensions/types'
+import { ExtensionPageHost } from './features/extensions/ExtensionPageHost'
+import type {
+  ExtensionDeepLink,
+  ExtensionPageDescriptor,
+  PinnedExtensionNavItem
+} from '../../shared/extensions/types'
 import { selectContactAvatarRefreshUsernames } from './utils/contact-avatar'
 import {
   buildContactSearchIndex,
@@ -267,6 +272,10 @@ function App(): React.ReactElement {
   const [activePage, setActivePage] = useState<AppPage>('archive')
   /** 从其它页面跳到扩展中心时的定位目标；扩展中心消费后清空。 */
   const [extensionDeepLink, setExtensionDeepLink] = useState<ExtensionDeepLink | null>(null)
+  /** 通过一级导航固定入口直接打开的扩展页面，复用同一个 ExtensionPageHost 容器。 */
+  const [pinnedExtensionPage, setPinnedExtensionPage] = useState<ExtensionPageDescriptor | null>(
+    null
+  )
   /** 「退群监控 ⇄ 自动化」之间的跨页深链。 */
   const [automationOpenRuleRequest, setAutomationOpenRuleRequest] =
     React.useState<AutomationOpenRuleRequest | null>(null)
@@ -1604,11 +1613,36 @@ function App(): React.ReactElement {
 
   /** 跳到扩展中心并带上定位目标（模板 / 扩展）。 */
   const openExtensionDeepLink = (target: ExtensionDeepLink): void => {
+    setPinnedExtensionPage(null)
     setExtensionDeepLink(target)
     handlePageChange('extensions')
   }
 
+  const openPinnedExtensionNav = (item: PinnedExtensionNavItem): void => {
+    void window.api.markExtensionNotificationsRead?.({ extensionId: item.extensionId }).catch(() => undefined)
+    void window.api
+      .getExtensionPageUrl(item.extensionId, item.pageId)
+      .then((descriptor) => {
+        setPinnedExtensionPage(descriptor)
+      })
+      .catch(() => {
+        setPinnedExtensionPage(null)
+        openExtensionDeepLink({ extensionId: item.extensionId })
+      })
+  }
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.api?.onExtensionChanged !== 'function') return
+    return window.api.onExtensionChanged((event) => {
+      if (event.reason !== 'uninstalled') return
+      setPinnedExtensionPage((current) =>
+        current && current.extensionId === event.extensionId ? null : current
+      )
+    })
+  }, [])
+
   const handlePageChange = (page: AppPage): void => {
+    setPinnedExtensionPage(null)
     setActivePage(page)
     if (page === 'archive' && selectedContact) void handleSelectContact(selectedContact)
     if (page === 'settings') setSettingsCategory('account-database')
@@ -2085,6 +2119,19 @@ function App(): React.ReactElement {
   )
 
   const renderCurrentWorkspace = (): React.ReactElement => {
+    if (pinnedExtensionPage) {
+      return (
+        <div className="extension-page-wrapper">
+          <ExtensionPageHost
+            descriptor={pinnedExtensionPage}
+            onBack={() => {
+              setPinnedExtensionPage(null)
+              setActivePage('extensions')
+            }}
+          />
+        </div>
+      )
+    }
     switch (activePage) {
       case 'archive':
         return renderArchiveWorkspace()
@@ -2382,6 +2429,8 @@ function App(): React.ReactElement {
       dbReady={isDatabaseConnected}
       dbConnecting={isDatabaseConnecting}
       onPageChange={handlePageChange}
+      activePinnedExtensionId={pinnedExtensionPage?.extensionId ?? null}
+      onOpenPinnedExtension={openPinnedExtensionNav}
       onOpenSettings={openSettings}
       onOpenGuide={openFirstUseGuide}
       appearanceTheme={appearanceSettings.theme}

@@ -1,86 +1,44 @@
-# 扩展安全模型（v1）
+# 扩展安全模型
 
-## 信任分级
+## 信任分级与进程边界
 
-| 类型 | 说明 | 本版支持 |
+| 类型 | 说明 | 支持状态 |
 | --- | --- | --- |
-| 声明式 UI 扩展 | 只有页面，使用白名单存储 / 能力查询 | 是 |
-| 受信任本地代码扩展 | 后台是任意 Node 代码，可读写本机文件 | 是（安装即视为信任） |
+| 声明式 UI 扩展 | 仅页面，经 `postMessage` 白名单访问存储与能力查询 | 支持 |
+| 受信任本地代码扩展 | 后台为独立 Node 子进程（`ELECTRON_RUN_AS_NODE`），具备当前系统用户的 Node 权限 | 支持（安装即视为受信任本地代码） |
 
-**独立进程不等于强沙箱。** 后台子进程（`ELECTRON_RUN_AS_NODE`）拥有运行用户的全部
-Node 能力，因此扩展作者可以读写本机文件、发起网络请求。本版不声称限制了这些——
-它限制的是**TraceMemo 内部能力**：
+**明确边界：独立 Node 子进程属于受信任本地代码，不构成强安全沙箱。** 我们不夸大进程隔离的安全性——子进程未受操作系统级 sandbox（如 seatbelt / AppContainer）约束。宿主边界保护的是 **TraceMemo 内部敏感资产与受控网关**：
 
-- 拿不到数据库句柄、数据库密钥、授权凭据、Native Runtime 句柄；
-- 不能直接调用原生发送接口（dylib / 底层端口）；
-- 不能 `require` 官方主进程模块；
-- 不能伪造宿主可信元数据（`origin` / `purpose` / `triggerType` / 幂等键）。
+- 扩展无法获取微信数据库句柄、数据库解密密钥、图片 AES/XOR 密钥、AI/TTS API Key 明文或原生发送 Runtime 句柄；
+- 扩展不能 `require` 主进程模块，也不能伪造宿主可信字段（`origin` / `purpose` / `triggerType` / 幂等键）；
+- 扩展的后台代码崩溃、死循环或挂死不会拖垮主进程（具备启动超时、调用超时、退避重启与连续崩溃熔断）。
 
-## 进程与权限
+## 主进程独立权限校验
 
-```text
-主进程 ── fork ──▶ 扩展子进程（每扩展一个）
-                     │ 只注入 tm
-                     ▼
-              白名单 RPC（method + params）
-                     │
-               宿主再次校验权限
-```
+子进程 SDK 侧的 `requirePermission` 仅用于提前给出可读错误提示；**所有 RPC 方法在主进程 `ExtensionHost`、`ExtensionManager`、`ExtensionMediaGateway` 与 `ExtensionSendGateway` 均独立校验权限、启用状态与暂停状态**，绝不信任子进程上报的数据。
 
-两侧都检查权限：子进程提前失败给出明确错误码，宿主侧才是权威判定。
-子进程崩溃 / 挂死不影响主进程：宿主有启动超时、调用超时、退避重启与熔断。
+## 媒体 Gateway 安全与隔离
 
-## 发送安全
+- **账号身份与签名防伪造**：实时事件与历史查询签发的 `messageRef` 均由主进程附加运行期 HMAC-SHA256 签名与账号世代标识；未签名伪造、篡改、跨账号（`ACCOUNT_MISMATCH`）或账号切换前的旧引用一律拒绝；若扩展声明了 `subscriptions.conversationIds`，查询与媒体读取同样强制校验会话范围（`PERMISSION_DENIED`）。
+- **跨扩展与跨账号缓存隔离**：图片、语音、视频副本严格落盘到 `<extensions-data>/<extensionId>/media-cache/<accountHash>/`，写入前经 `isPathInside` 与 `realpath` 双重校验，绝不返回微信原始目录或数据库路径。
+- **错误脱敏**：底层异常中的本地绝对路径与密钥键名在返回扩展前自动脱敏。
+- **资源保护**：全局并发上限、单扩展并发上限、单次批量项数上限（≤ 20）及单项超时（`ACTION_TIMEOUT`）防止扩展拖垮本地 OCR、语音转写队列或主进程 I/O。
 
-```text
-扩展声明「发什么」
-   ↓
-宿主填 origin=extension / purpose=extension_send / recipient 类型 / 幂等键
-   ↓
-ExtensionSendGateway：权限 → 会话范围 → 频率 → 本机能力 → 授权校验
-   ↓
-WechatActionGateway：用途白名单 + `extension_*` 必须来自 origin=extension
-   ↓
-WechatSendGateway：真实发送 + Send Log
-```
+## 离线 HTML 渲染安全
 
-- 扩展不能在请求里指定 `purpose`，因此无法借用 `manual_*` / `api_*` 等用途绕过白名单。
-- 自动化草稿里的 `extensionAction` 只保存扩展 id、动作 id 与静态输入；
-  发送内容由扩展返回，发送动作由 runner 发起，幂等键由 `executionId` 派生。
-- 授权只在主进程判定：macOS 读 Native license（要求 `authorized === true`），
-  Windows 探测 `/license/status` 只接受 `LICENSE_OK`。UI 上的 `ready` 不作为授权依据。
+- 扩展调用 `tm.render.htmlToImage` 仅允许静态 HTML/CSS：入口即拒绝 `<script>`、`<iframe>`、`<object>`、`<embed>`、`<meta http-equiv="refresh">`、内联事件（`on*=`）、`javascript:` 协议及任何 `http(s)/ws/ftp/file` 外链。
+- 渲染窗口强制 `sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`、独立随机 `partition`、`will-navigate` 拦截、弹窗拒绝、严格响应头 CSP（`default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'`）与 `webRequest.onBeforeRequest` 单文件白名单。
+- 强制限制 HTML 体积、输出宽高、PNG 体积、渲染并发数与执行超时；无论成功或失败都在 `finally` 中销毁窗口、注销过滤器并删除临时 HTML 文件。
+- 输出文件名经 `isSafeRelativeEntryPath`、`isPathInside` 与 `realpath` 校验，杜绝 `../` 路径穿越与符号链接逃逸。
 
-## 页面安全
+## 发送与授权安全
 
-- 自定义协议 `tm-extension://<id>/<path>`，每次请求 realpath 复核目录归属；
-- iframe `sandbox="allow-scripts"`：无 same-origin、无 Node、无 preload、无 `window.api`；
-- 响应头 CSP：`default-src 'self'`、`script-src 'self'`、`connect-src 'none'`、
-  `object-src 'none'`、`base-uri 'none'`、`form-action 'none'`；
-- 页面只能调用 `storage.*` / `capabilities.get` / `contacts.listGroups` / `extension.info`；
-  `contacts.listGroups` 只返回群名称与会话 id，且要求 manifest 声明 `contacts.list`。
+- 所有扩展发送（文本、图片、视频、语音）均经 `ExtensionSendGateway` → `WechatActionGateway` → `WechatSendGateway`，不可绕过 Pro entitlement、频率限制、会话范围与 Action Audit。
+- 真实微信测试默认禁止自动发送；官方模板（如「AI 晨报」）默认关闭自动发送微信开关，仅在用户人工确认并显式开启或点击测试发送时才调用发送链路。
 
-## 安装安全
+## 页面、导航与通知安全
 
-ZIP 安装校验：
-
-1. 包大小 ≤ 100MB、文件数 ≤ 2000、单文件 ≤ 20MB、解压总量 ≤ 50MB；
-2. 条目路径规范化后判重（大小写不敏感），拒绝 `..`、绝对路径、盘符、保留名；
-3. 拒绝 `SymbolicLink` 与非常规条目；
-4. 先解压到 `extensions-staging`，校验 manifest 与入口存在后才原子改名；
-5. 目标已存在时先改名备份，替换失败自动回滚。
-
-目录安装同样拒绝符号链接与非普通文件，并遵守同样的体积 / 数量上限。
-
-## 隐私
-
-- 宿主日志只记录生命周期、错误摘要与数量，不写聊天正文、昵称、wxid、群名、路径；
-- `message.received` 只在扩展声明 `messages.subscribe` 且用户启用后才投递；
-- 扩展自己写 `tm.log.*` 的内容会落盘并展示，作者需自行遵守隐私约定；
-- 扩展存储按 id 隔离，路径来自已校验的 id，不接受任意目录。
-
-## 已知边界（v1 未解决）
-
-- 后台代码的文件 / 网络权限未做系统级限制（无 seatbelt / AppContainer）；
-- 页面与后台共享 `storage`，因此页面能读到后台写入的任何配置；
-- 没有签名校验与来源可信度分级，安装来源完全依赖用户选择；
-- 事件投递是「至多一次」：进程重启或过载时可能丢事件，扩展需要用 `eventId` 自行幂等。
+- 扩展页面运行在 `tm-extension://<id>/<path>` 自定义协议与 `sandbox="allow-scripts"` iframe 中，固定到一级导航后仍复用同一个 `ExtensionPageHost`，不暴露 `window.api` 或 Node。
+- 扩展私有媒体预览仅开放 `tm-extension://<id>/_data/{rendered,media-cache}/` 白名单媒体扩展名（图片/音频/视频），禁止访问 `storage.json`、其他目录、符号链接与脚本/HTML 类型，不向扩展页面开放本地文件系统。
+- `contributions.navigation.icon` 仅允许预定义安全图标枚举，不加载扩展提供的原始 SVG 到主进程/主界面 DOM。
+- 停用扩展拒绝写入新通知；单扩展通知受滑动窗口限频保护防刷屏；卸载扩展自动清理固定导航项与通知持久化状态。

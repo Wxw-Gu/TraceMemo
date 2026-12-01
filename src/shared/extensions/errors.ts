@@ -33,7 +33,12 @@ export const EXTENSION_ERROR_CODES = [
   /** 目标目录已有文件 / 目标不可写；创建项目被拒绝。 */
   'EXTENSION_PROJECT_EXISTS',
   /** 检测到安装副本被用户修改，拒绝自动覆盖。 */
-  'EXTENSION_MODIFIED_LOCALLY'
+  'EXTENSION_MODIFIED_LOCALLY',
+  'MEDIA_NOT_FOUND',
+  'MEDIA_UNSUPPORTED',
+  'ACCOUNT_MISMATCH',
+  'CONCURRENCY_LIMITED',
+  'RENDER_FAILED'
 ] as const
 
 export type ExtensionErrorCode = (typeof EXTENSION_ERROR_CODES)[number]
@@ -61,7 +66,12 @@ export const EXTENSION_ERROR_MESSAGES: Record<ExtensionErrorCode, string> = {
   EXTENSION_STORAGE_CORRUPTED: '扩展配置已损坏',
   EXTENSION_SOURCE_MISSING: '开发源码目录不可用',
   EXTENSION_PROJECT_EXISTS: '目标项目目录不可用',
-  EXTENSION_MODIFIED_LOCALLY: '扩展代码已被本地修改'
+  EXTENSION_MODIFIED_LOCALLY: '扩展代码已被本地修改',
+  MEDIA_NOT_FOUND: '找不到该消息对应的媒体资源',
+  MEDIA_UNSUPPORTED: '该消息类型不支持当前媒体操作',
+  ACCOUNT_MISMATCH: '消息引用不属于当前已连接账号',
+  CONCURRENCY_LIMITED: '并发任务已达上限，请稍后再试',
+  RENDER_FAILED: '页面渲染失败'
 }
 
 export interface ExtensionErrorPayload {

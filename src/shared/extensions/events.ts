@@ -1,4 +1,5 @@
 import type { ExtensionMessageType, ExtensionSubscriptions } from './manifest'
+import { encodeExtensionMessageRef, type ExtensionMessageRef } from './media'
 
 /**
  * 投递给扩展的规范化消息事件。
@@ -11,6 +12,8 @@ import type { ExtensionMessageType, ExtensionSubscriptions } from './manifest'
  */
 export interface ExtensionMessageEvent {
   eventId: string
+  /** 跨实时事件与历史查询统一的消息引用，用于按需读取媒体与解析接口。 */
+  messageRef?: string
   accountId: string
   conversationId: string
   messageId: string
@@ -67,6 +70,7 @@ export interface BuildExtensionMessageEventInput {
   accountId: string
   conversationId: string
   messageId: string
+  localId?: string
   senderId?: string
   senderName?: string
   isGroup: boolean
@@ -79,12 +83,22 @@ export interface BuildExtensionMessageEventInput {
 }
 
 export function buildExtensionMessageEvent(
-  input: BuildExtensionMessageEventInput
+  input: BuildExtensionMessageEventInput,
+  encodeRef: (ref: ExtensionMessageRef) => string = encodeExtensionMessageRef
 ): ExtensionMessageEvent {
   const type = mapWechatMessageType(input.messageType)
   const text = type === 'text' ? String(input.content ?? '') : ''
+  const timestamp = Math.round(input.createTimeSeconds * 1000)
+  const messageRef = encodeRef({
+    accountId: input.accountId,
+    conversationId: input.conversationId,
+    messageId: input.messageId,
+    ...(input.localId ? { localId: input.localId } : {}),
+    timestamp
+  })
   return {
     eventId: input.eventId,
+    messageRef,
     accountId: input.accountId,
     conversationId: input.conversationId,
     messageId: input.messageId,
@@ -95,7 +109,7 @@ export function buildExtensionMessageEvent(
     type,
     ...(text ? { text } : {}),
     mentionsMe: input.mentionsMe,
-    timestamp: Math.round(input.createTimeSeconds * 1000)
+    timestamp
   }
 }
 

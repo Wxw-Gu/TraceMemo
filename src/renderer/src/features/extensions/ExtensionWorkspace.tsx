@@ -6,9 +6,12 @@ import {
 } from '../../../../shared/extensions/permissions'
 import type {
   ExtensionLogEntry,
+  ExtensionNotificationItem,
+  ExtensionNotificationSummary,
   ExtensionPageDescriptor,
   ExtensionSystemHealth,
-  InstalledExtension
+  InstalledExtension,
+  PinnedExtensionNavItem
 } from '../../../../shared/extensions/types'
 import type {
   ExtensionTemplateEntry,
@@ -78,8 +81,10 @@ export function ExtensionWorkspace({
   const [templates, setTemplates] = React.useState<ExtensionTemplateStatus[]>([])
   const [templatesLoading, setTemplatesLoading] = React.useState(true)
   const [installingTemplate, setInstallingTemplate] = React.useState<string | null>(null)
-  /** 右侧主区域：扩展列表 or 官方模板画廊。 */
-  const [view, setView] = React.useState<'extensions' | 'templates' | 'guide'>('extensions')
+  /** 右侧主区域：扩展列表、官方模板画廊、二次开发引导或通知中心。 */
+  const [view, setView] = React.useState<'extensions' | 'templates' | 'guide' | 'notifications'>(
+    'extensions'
+  )
   /** 深链定位的模板：进入画廊时自动展开它。 */
   const [focusedTemplateId, setFocusedTemplateId] = React.useState<string | null>(null)
   /** 正在创建项目的模板；非空时显示创建对话框。 */
@@ -98,20 +103,51 @@ export function ExtensionWorkspace({
     message?: string
   } | null>(null)
   const [sendMaskDismissed, setSendMaskDismissed] = React.useState(false)
+  const [pinnedNavItems, setPinnedNavItems] = React.useState<PinnedExtensionNavItem[]>([])
+  const [notifications, setNotifications] = React.useState<ExtensionNotificationItem[]>([])
+  const [notificationSummary, setNotificationSummary] =
+    React.useState<ExtensionNotificationSummary>({
+      totalUnread: 0,
+      unpinnedUnread: 0,
+      unreadByExtension: {}
+    })
 
   const refresh = React.useCallback(async (): Promise<void> => {
     const loadSendCap =
       typeof window.api?.getPersonalWechatSendCapability === 'function'
         ? window.api.getPersonalWechatSendCapability().catch(() => null)
         : Promise.resolve(null)
-    const [list, systemHealth, templateList, nextSendCap] = await Promise.all([
-      window.api.listExtensions(),
-      window.api.getExtensionHealth().catch(() => null),
-      window.api.listExtensionTemplates().catch(() => []),
-      loadSendCap
-    ])
+    const loadPinnedNav =
+      typeof window.api?.listPinnedExtensionNav === 'function'
+        ? window.api.listPinnedExtensionNav().catch(() => [])
+        : Promise.resolve([])
+    const loadNotifications =
+      typeof window.api?.listExtensionNotifications === 'function'
+        ? window.api.listExtensionNotifications().catch(() => [])
+        : Promise.resolve([])
+    const loadNotificationSummary =
+      typeof window.api?.getExtensionNotificationSummary === 'function'
+        ? window.api.getExtensionNotificationSummary().catch(() => ({
+            totalUnread: 0,
+            unpinnedUnread: 0,
+            unreadByExtension: {}
+          }))
+        : Promise.resolve({ totalUnread: 0, unpinnedUnread: 0, unreadByExtension: {} })
+    const [list, systemHealth, templateList, nextSendCap, nextPinnedNav, nextNotifications, nextSummary] =
+      await Promise.all([
+        window.api.listExtensions(),
+        window.api.getExtensionHealth().catch(() => null),
+        window.api.listExtensionTemplates().catch(() => []),
+        loadSendCap,
+        loadPinnedNav,
+        loadNotifications,
+        loadNotificationSummary
+      ])
     setExtensions(list)
     setHealth(systemHealth)
+    setPinnedNavItems(nextPinnedNav)
+    setNotifications(nextNotifications)
+    setNotificationSummary(nextSummary)
     setTemplates(templateList)
     setSendCapability(nextSendCap)
     setTemplatesLoading(false)
@@ -556,6 +592,86 @@ export function ExtensionWorkspace({
     }
   }
 
+  const togglePinNavigation = async (extension: InstalledExtension): Promise<void> => {
+    setBusy(true)
+    try {
+      const result = extension.pinnedToNav
+        ? await window.api.unpinExtensionNav(extension.id)
+        : await window.api.pinExtensionNav(
+            extension.id,
+            extension.navigation?.pageId || extension.pages[0]?.id
+          )
+      if (!result.success) {
+        toast({
+          title: extension.pinnedToNav ? '取消固定失败' : '固定到一级菜单失败',
+          description: result.error?.message || '操作失败',
+          variant: 'destructive'
+        })
+      } else {
+        toast({
+          title: extension.pinnedToNav ? '已从一级菜单移除' : '已固定到一级菜单',
+          description: extension.pinnedToNav
+            ? `${extension.name} 已取消固定`
+            : `${extension.name} 已显示在设置上方`
+        })
+      }
+      await refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const movePinnedNavigation = async (extensionId: string, delta: -1 | 1): Promise<void> => {
+    const ids = pinnedNavItems.map((item) => item.extensionId)
+    const index = ids.indexOf(extensionId)
+    const target = index + delta
+    if (index < 0 || target < 0 || target >= ids.length) return
+    const next = [...ids]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    setBusy(true)
+    try {
+      await window.api.reorderPinnedExtensionNav(next)
+      await refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const openNotificationTarget = async (item: ExtensionNotificationItem): Promise<void> => {
+    await window.api.markExtensionNotificationsRead?.({ id: item.id }).catch(() => undefined)
+    const targetExtension = extensions.find((ext) => ext.id === item.extensionId)
+    if (targetExtension && targetExtension.pages.length > 0) {
+      try {
+        const descriptor = await window.api.getExtensionPageUrl(
+          item.extensionId,
+          item.pageId || targetExtension.pages[0]?.id
+        )
+        setPage(descriptor)
+        void refresh().catch(() => undefined)
+        return
+      } catch {
+        // 页面不可用时退回该扩展详情。
+      }
+    }
+    setSelectedId(item.extensionId)
+    setView('extensions')
+    void refresh().catch(() => undefined)
+  }
+
+  const markAllNotificationsRead = async (): Promise<void> => {
+    await window.api.markExtensionNotificationsRead?.({ all: true }).catch(() => undefined)
+    await refresh()
+  }
+
+  const clearAllNotifications = async (): Promise<void> => {
+    await window.api.clearExtensionNotifications?.().catch(() => undefined)
+    await refresh()
+  }
+
+  const selectedPinnedIndex = selected
+    ? pinnedNavItems.findIndex((item) => item.extensionId === selected.id)
+    : -1
+
   if (page) {
     return (
       <div className="extension-page-wrapper">
@@ -656,6 +772,15 @@ export function ExtensionWorkspace({
           onClick={() => setView(view === 'guide' ? 'extensions' : 'guide')}
         >
           二次开发
+        </Button>
+        <Button
+          size="sm"
+          variant={view === 'notifications' ? 'default' : 'outline'}
+          className="extension-template-entry"
+          onClick={() => setView(view === 'notifications' ? 'extensions' : 'notifications')}
+        >
+          扩展通知
+          {notificationSummary.totalUnread > 0 ? ` (${notificationSummary.totalUnread})` : ''}
         </Button>
         <Button
           size="sm"
@@ -784,7 +909,94 @@ export function ExtensionWorkspace({
             </div>
           </div>
         )}
-        {view === 'guide' ? (
+        {view === 'notifications' ? (
+          <section className="extension-notifications-panel" aria-label="扩展通知中心">
+            <header className="extension-detail-header">
+              <div>
+                <h3>扩展通知中心</h3>
+                <p className="extension-detail-description">
+                  汇总扩展主动发出的提醒；未固定到一级菜单的扩展未读数会自动聚合到左侧「扩展」角标。
+                </p>
+              </div>
+              <div className="extension-detail-actions">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={notificationSummary.totalUnread === 0}
+                  onClick={() => void markAllNotificationsRead()}
+                >
+                  全部标为已读
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={notifications.length === 0}
+                  onClick={() => void clearAllNotifications()}
+                >
+                  清空通知
+                </Button>
+              </div>
+            </header>
+            {notifications.length === 0 ? (
+              <div className="extension-detail-empty">
+                <h3>暂无扩展通知</h3>
+                <p>扩展调用通知能力后，提醒会显示在这里并支持一键跳转到对应扩展页面。</p>
+              </div>
+            ) : (
+              <ul className="extension-notification-list">
+                {notifications.map((item) => {
+                  const levelLabel =
+                    item.level === 'success'
+                      ? '成功'
+                      : item.level === 'warning'
+                        ? '提醒'
+                        : item.level === 'error'
+                          ? '异常'
+                          : '信息'
+                  return (
+                    <li
+                      key={item.id}
+                      className={`extension-notification-item level-${item.level} ${item.read ? 'is-read' : 'is-unread'}`}
+                    >
+                      <div className="extension-notification-meta">
+                        <span className={`extension-badge tone-${item.level === 'error' ? 'danger' : item.level === 'warning' ? 'warn' : item.level === 'success' ? 'ok' : 'neutral'}`}>
+                          {levelLabel}
+                        </span>
+                        <strong>{item.title}</strong>
+                        <span className="extension-muted">{item.extensionName}</span>
+                        {!item.read && <span className="extension-notification-dot">未读</span>}
+                      </div>
+                      {item.body && <p className="extension-notification-body">{item.body}</p>}
+                      <div className="extension-notification-actions">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void openNotificationTarget(item)}
+                        >
+                          查看页面
+                        </Button>
+                        {!item.read && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              void window.api
+                                .markExtensionNotificationsRead?.({ id: item.id })
+                                .then(() => refresh())
+                                .catch(() => undefined)
+                            }}
+                          >
+                            标记已读
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </section>
+        ) : view === 'guide' ? (
           <DevelopmentGuide
             onBack={() => setView('extensions')}
             onCreateProject={() => setView('templates')}
@@ -896,18 +1108,52 @@ export function ExtensionWorkspace({
                   {selected.enabled ? '停用' : '启用'}
                 </Button>
                 {selected.pages.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      void window.api
-                        .getExtensionPageUrl(selected.id, selected.pages[0]?.id)
-                        .then(setPage)
-                        .catch(() => undefined)
-                    }}
-                  >
-                    打开页面
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        void window.api
+                          .getExtensionPageUrl(selected.id, selected.pages[0]?.id)
+                          .then(setPage)
+                          .catch(() => undefined)
+                      }}
+                    >
+                      打开页面
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={selected.pinnedToNav ? 'outline' : 'ghost'}
+                      disabled={busy}
+                      onClick={() => void togglePinNavigation(selected)}
+                    >
+                      {selected.pinnedToNav ? '取消固定' : '固定到一级菜单'}
+                    </Button>
+                    {selected.pinnedToNav && pinnedNavItems.length > 1 && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || selectedPinnedIndex <= 0}
+                          onClick={() => void movePinnedNavigation(selected.id, -1)}
+                        >
+                          上移
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={
+                            busy ||
+                            selectedPinnedIndex < 0 ||
+                            selectedPinnedIndex >= pinnedNavItems.length - 1
+                          }
+                          onClick={() => void movePinnedNavigation(selected.id, 1)}
+                        >
+                          下移
+                        </Button>
+                      </>
+                    )}
+                  </>
                 )}
                 <Button
                   size="sm"

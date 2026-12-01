@@ -1,10 +1,8 @@
 import { app, BrowserWindow } from 'electron'
-import crypto from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import fs from 'fs-extra'
 import os from 'os'
 import path from 'path'
-import { fileURLToPath } from 'node:url'
 import {
   GroupReportExportRequest,
   GroupReportExportResult,
@@ -23,6 +21,7 @@ import { getReportTemplate } from '../shared/report-templates'
 import type { ReportTemplateRef } from '../shared/report-template-package'
 import { injectReportTemplateFragmentContract } from '../shared/report-template-fragment-contract'
 import { reportTemplateService, validateReportTemplateHtml } from './report-template-service'
+import { htmlRenderService } from './services/html-render-service'
 
 const LEGACY_TEMPLATE_FILES: Record<string, string> = {
   v1: 'mobile_daily_report_v1.html',
@@ -1017,95 +1016,21 @@ const captureFullPage = async (
   const maxCaptureWidth = LEGACY_TEMPLATE_FILES[templateId || ''] ? 1200 : template.maxCaptureWidth
   const maxCaptureHeight = templateOverride?.maxCaptureHeight || 20000
   console.log(`[GroupReport] capture begin html=${htmlPath}`)
-  const reportSessionPartition = `report-template-${crypto.randomUUID()}`
-  const reportWindow = new BrowserWindow({
-    show: false,
-    opacity: 0,
-    skipTaskbar: true,
+  const result = await htmlRenderService.renderFileToPng({
+    htmlPath,
+    pngPath,
     width: captureWidth,
-    height: 800,
-    frame: false,
+    maxWidth: maxCaptureWidth,
+    minHeight: 800,
+    maxHeight: maxCaptureHeight,
     backgroundColor: '#f3f5f7',
-    webPreferences: {
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      partition: reportSessionPartition
+    minPngBytes: 1000,
+    onBlockedRequest: (details, reason) => {
+      recordBlockedTemplateRequest(details as Electron.OnBeforeRequestListenerDetails, reason)
     }
   })
-  const allowedDocumentPath = path.resolve(htmlPath)
-  const requestHandler = (
-    details: Electron.OnBeforeRequestListenerDetails,
-    callback: (response: { cancel: boolean }) => void
-  ): void => {
-    if (details.url.startsWith('file:')) {
-      try {
-        const requestedPath = path.resolve(fileURLToPath(details.url))
-        if (requestedPath === allowedDocumentPath) {
-          callback({ cancel: false })
-        } else {
-          recordBlockedTemplateRequest(details, 'file-path-not-allowed')
-          callback({ cancel: true })
-        }
-      } catch {
-        recordBlockedTemplateRequest(details, 'invalid-file-url')
-        callback({ cancel: true })
-      }
-      return
-    }
-    recordBlockedTemplateRequest(details, 'scheme-not-allowed')
-    callback({ cancel: true })
-  }
-  reportWindow.webContents.session.webRequest.onBeforeRequest(
-    { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file://*/*'] },
-    requestHandler
-  )
-  reportWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  reportWindow.webContents.on('will-navigate', (event) => event.preventDefault())
-
-  try {
-    const readyToShow = new Promise<void>((resolve) => reportWindow.once('ready-to-show', resolve))
-    await reportWindow.loadFile(htmlPath)
-    await readyToShow
-    console.log('[GroupReport] capture loaded html')
-    await reportWindow.webContents.executeJavaScript(`Promise.all([
-      document.fonts.ready,
-      ...Array.from(document.images).map((img) => img.complete ? Promise.resolve() : new Promise((resolve) => {
-        img.addEventListener('load', resolve, { once: true });
-        img.addEventListener('error', resolve, { once: true });
-      }))
-    ])`)
-    console.log('[GroupReport] capture assets ready')
-    const metrics = (await reportWindow.webContents.executeJavaScript(`({
-      width: Math.ceil(Math.max(document.documentElement.scrollWidth, document.body.scrollWidth, ${captureWidth})),
-      height: Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, 800))
-    })`)) as { width: number; height: number }
-    const width = Math.max(captureWidth, Math.min(maxCaptureWidth, Math.ceil(metrics.width)))
-    const height = Math.max(800, Math.min(maxCaptureHeight, Math.ceil(metrics.height)))
-    const [currentWidth, currentHeight] = reportWindow.getContentSize()
-    if (currentWidth !== width || currentHeight !== height) {
-      const resized = new Promise<void>((resolve) => reportWindow.once('resize', resolve))
-      reportWindow.setContentSize(width, height)
-      await resized
-    }
-    await reportWindow.webContents.executeJavaScript(
-      'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
-    )
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    console.log(`[GroupReport] capture native page width=${width} height=${height}`)
-    const image = await reportWindow.webContents.capturePage(
-      { x: 0, y: 0, width, height },
-      { stayHidden: true }
-    )
-    const png = image.toPNG()
-    if (png.length < 1000) throw new Error('生成的日报图片为空')
-    await fs.writeFile(pngPath, png)
-    console.log(`[GroupReport] capture ok bytes=${png.length} png=${pngPath}`)
-    return `data:image/png;base64,${png.toString('base64')}`
-  } finally {
-    reportWindow.webContents.session.webRequest.onBeforeRequest(null)
-    reportWindow.destroy()
-  }
+  console.log(`[GroupReport] capture ok bytes=${result.bytes} png=${pngPath}`)
+  return result.imageDataUrl
 }
 
 export const exportGroupReport = async (

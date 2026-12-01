@@ -1164,3 +1164,61 @@
   border-color: color-mix(in srgb, currentColor 26%, transparent);
   background: color-mix(in srgb, currentColor 6%, transparent);
 }
+
+.extension-notifications-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.extension-notification-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.extension-notification-item {
+  padding: 12px 14px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px solid var(--wxex-border);
+  background: var(--wxex-bg-elevated, var(--wxex-bg-card));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.extension-notification-item.is-unread {
+  border-color: color-mix(in srgb, var(--wxex-accent, #2563eb) 45%, var(--wxex-border));
+}
+
+.extension-notification-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.extension-notification-dot {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wxex-accent, #2563eb) 14%, transparent);
+  color: var(--wxex-accent, #2563eb);
+  font-weight: 600;
+}
+
+.extension-notification-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--wxex-text-secondary);
+}
+
+.extension-notification-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

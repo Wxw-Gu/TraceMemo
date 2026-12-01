@@ -146,12 +146,84 @@ const tm = {
       startTime?: number
       endTime?: number
       limit?: number
-    }): Promise<{ messages: unknown[] }> {
+      cursor?: string
+      order?: 'asc' | 'desc'
+      types?: string[]
+    }): Promise<{ messages: unknown[]; nextCursor?: string; hasMore?: boolean }> {
       requirePermission('messages.query')
       const result = (await callHost('messages.query', { ...request }, 25_000)) as {
         messages: unknown[]
+        nextCursor?: string
+        hasMore?: boolean
       }
       return result
+    }
+  },
+  media: {
+    async readImage(request: { messageRef: string; quality?: 'original' | 'thumbnail' }) {
+      requirePermission('media.read')
+      return callHost('media.readImage', { ...request }, 20_000)
+    },
+    async readVoice(request: { messageRef: string }) {
+      requirePermission('media.read')
+      return callHost('media.readVoice', { ...request }, 25_000)
+    },
+    async readVideo(request: { messageRef: string }) {
+      requirePermission('media.read')
+      return callHost('media.readVideo', { ...request }, 35_000)
+    },
+    async ocrImage(request: { messageRef: string; language?: string; force?: boolean }) {
+      requirePermission('media.ocr')
+      return callHost('media.ocrImage', { ...request }, 30_000)
+    },
+    async transcribeVoice(request: { messageRef: string; force?: boolean; waitMs?: number }) {
+      requirePermission('media.transcribe')
+      return callHost('media.transcribeVoice', { ...request }, 35_000)
+    },
+    async analyzeImage(request: { messageRef: string; prompt?: string; force?: boolean }) {
+      requirePermission('ai.vision')
+      return callHost('media.analyzeImage', { ...request }, 65_000)
+    },
+    async batch(request: {
+      items: Array<{ op: string; messageRef: string; options?: Record<string, unknown> }>
+      concurrency?: number
+    }) {
+      return callHost('media.batch', { ...request }, 120_000)
+    }
+  },
+  render: {
+    async htmlToImage(request: {
+      html: string
+      css?: string
+      fileName?: string
+      width?: number
+      maxHeight?: number
+      backgroundColor?: string
+      timeoutMs?: number
+    }) {
+      requirePermission('render.html')
+      return callHost('render.htmlToImage', { ...request }, 50_000)
+    }
+  },
+  notifications: {
+    async create(request: {
+      title: string
+      body?: string
+      level?: 'info' | 'success' | 'warning' | 'error'
+      dedupeKey?: string
+      pageId?: string
+    }) {
+      requirePermission('notifications.create')
+      return callHost('notifications.create', { ...request }, 8_000)
+    },
+    async list() {
+      requirePermission('notifications.create')
+      const result = (await callHost('notifications.list', {}, 8_000)) as { items?: unknown[] }
+      return Array.isArray(result?.items) ? result.items : []
+    },
+    async markRead(request: { id?: string; all?: boolean } = {}) {
+      requirePermission('notifications.create')
+      return callHost('notifications.markRead', { ...request }, 8_000)
     }
   },
   wechat: {
@@ -222,6 +294,10 @@ const tm = {
     async chat(messages: Array<{ role: string; content: string }>) {
       requirePermission('ai.chat')
       return (await callHost('ai.chat', { messages }, 60_000)) as { text: string }
+    },
+    async analyzeImage(request: { messageRef: string; prompt?: string; force?: boolean }) {
+      requirePermission('ai.vision')
+      return callHost('media.analyzeImage', { ...request }, 65_000)
     }
   },
   storage: {
