@@ -10,7 +10,9 @@
 | --- | --- |
 | `keyword-bot` | 消息事件订阅、关键词回复、Gateway 发送、自动化动作 |
 | `group-chat-bot` | 多套群聊人格、长短期记忆、文字/语音回复、按需图片 OCR/视觉与语音转写 |
-| `morning-digest` | 分页消息查询、批量媒体解析、AI 总结、离线 HTML 长图渲染、扩展通知、一级导航固定与可选微信发送 |
+| `morning-digest` | 多任务多群、cursor 分页读全时段、多模态处理、分块 AI 总结、三套模板与自定义模板长图渲染、历史与运行记录、扩展通知、一级导航固定与确认后发送（宿主缺口见 [morning-digest-sdk-gaps](./morning-digest-sdk-gaps.md)） |
+| `smart-monitor` | 只读的重要消息监控：指定群聊范围、关键词 / AI / 混合三种识别、图片 OCR 与语音转写、应用内通知与一级导航角标、规则测试与历史试运行；不申请发送权限（宿主缺口见 [smart-monitor-sdk-gaps](./smart-monitor-sdk-gaps.md)） |
+| `video-api-bot` | 群内 @我 发送分类指令取回视频并回发；视频服务适配层、来源审核、待确认队列、限流与缓存清理 |
 | `douyin-sender` | 外部 Python 脚本协作、视频下载与发送 |
 
 ## 2. 最小扩展与固定到一级菜单

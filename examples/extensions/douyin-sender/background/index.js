@@ -833,9 +833,18 @@ module.exports = function activate(api) {
     void handleEvent(event)
   })
   void cleanupDownloads()
+  // 页面只能经 extension.request 转发；下载与发送可能超过页面请求时限，这里只入队不等待，
+  // 结果写 storage 由页面轮询。
+  if (tm.page && typeof tm.page.onRequest === 'function') {
+    tm.page.onRequest('testSend', async (request) => {
+      pendingTestRequest = request
+      void pollTestRequest()
+      return { accepted: true }
+    })
+  }
   globalThis.__tmTestSend = async (request) => {
     pendingTestRequest = request
-    await pollTestRequest()
+    void pollTestRequest()
     return { accepted: true }
   }
   tm.log.info('抖音搬运已加载')

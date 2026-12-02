@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>趣味视频机器人</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1>趣味视频机器人</h1>
+          <p>群友 @我 并发送分类指令时，取回视频并发回原会话。发送走 TraceMemo Gateway。</p>
+        </div>
+        <button id="theme-toggle" class="ghost small" type="button">主题：跟随系统</button>
+      </header>
+
+      <nav class="tabs" role="tablist" aria-label="趣味视频机器人页面">
+        <button class="tab" type="button" role="tab" data-tab="overview" aria-selected="true">
+          基础配置
+        </button>
+        <button class="tab" type="button" role="tab" data-tab="records" aria-selected="false">
+          运行记录
+        </button>
+      </nav>
+
+      <main class="content">
+        <section id="tab-overview" class="tab-panel" role="tabpanel"></section>
+        <section id="tab-records" class="tab-panel" role="tabpanel" hidden></section>
+      </main>
+
+      <footer class="footer">
+        <p id="status" class="status" role="status"></p>
+      </footer>
+    </div>
+
+    <div id="modal" class="modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title"></h2>
+        <div id="modal-body" class="modal-body"></div>
+        <div class="modal-actions">
+          <button id="modal-cancel" class="ghost" type="button">取消</button>
+          <button id="modal-confirm" class="primary" type="button">确认</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

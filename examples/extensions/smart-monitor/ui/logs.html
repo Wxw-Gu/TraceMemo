@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>运行记录 · 重要消息监控</title>
+    <link rel="stylesheet" href="./theme.css" />
+  </head>
+  <body data-page="logs">
+    <div class="layout">
+      <div data-topbar></div>
+      <main class="page">
+        <header class="page-header">
+          <div>
+            <p class="eyebrow">TraceMemo 扩展 · 重要消息监控</p>
+            <h1>运行记录</h1>
+            <p>只记录事件与原因码，不记录聊天正文；最多保留最近 500 条。</p>
+          </div>
+          <div class="btn-row">
+            <select class="select" id="level-filter" aria-label="按级别筛选">
+              <option value="">全部级别</option>
+              <option value="info">信息</option>
+              <option value="warn">警告</option>
+              <option value="error">错误</option>
+            </select>
+            <button type="button" class="btn" id="refresh-btn">刷新</button>
+          </div>
+        </header>
+        <div id="banners"></div>
+        <div id="content"></div>
+      </main>
+    </div>
+    <script src="../lib/rules.js"></script>
+    <script src="../lib/ai-judge.js"></script>
+    <script src="./bridge.js"></script>
+    <script src="./common.js"></script>
+    <script src="./logs.js"></script>
+  </body>
+</html>

@@ -39,7 +39,7 @@ function stageExamples(): { sourceRoot: string; lockFile: string } {
 }
 
 describe('官方模板构建', () => {
-  it('产出四个模板与索引，索引指向真实文件', () => {
+  it('产出全部官方模板与索引，索引指向真实文件', () => {
     const { sourceRoot, lockFile } = stageExamples()
     const outputDir = path.join(tempRoot(), 'out')
     const result = buildTemplates({ sourceRoot, outputDir, lockFile })
@@ -48,11 +48,13 @@ describe('官方模板构建', () => {
       'douyin-sender',
       'group-chat-bot',
       'keyword-bot',
-      'morning-digest'
+      'morning-digest',
+      'smart-monitor',
+      'video-api-bot'
     ])
     const index = fs.readJsonSync(path.join(outputDir, 'index.json'))
     expect(index.version).toBe(1)
-    expect(index.templates).toHaveLength(4)
+    expect(index.templates).toHaveLength(result.templates.length)
     for (const template of index.templates) {
       expect(fs.existsSync(path.join(outputDir, template.file))).toBe(true)
       expect(template.sha256).toMatch(/^[a-f0-9]{64}$/)
@@ -79,14 +81,18 @@ describe('官方模板构建', () => {
     fs.writeFileSync(path.join(sourceRoot, 'keyword-bot/.DS_Store'), 'x')
 
     const outputDir = path.join(tempRoot(), 'out')
-    buildTemplates({ sourceRoot, outputDir, lockFile })
-    const zipPath = path.join(outputDir, 'douyin-sender-1.0.5.zip')
+    const result = buildTemplates({ sourceRoot, outputDir, lockFile })
+    const zipPath = path.join(
+      outputDir,
+      result.templates.find((item) => item.templateId === 'douyin-sender')!.file
+    )
     const archive = await Open.file(zipPath)
     const names = archive.files.map((file) => file.path)
     expect(names).not.toContain('scripts/douyin.py')
     expect(names.some((name) => name.includes('__pycache__'))).toBe(false)
 
-    const keyword = await Open.file(path.join(outputDir, 'keyword-bot-1.0.1.zip'))
+    const keywordFile = result.templates.find((item) => item.templateId === 'keyword-bot')!.file
+    const keyword = await Open.file(path.join(outputDir, keywordFile))
     expect(keyword.files.map((file) => file.path)).not.toContain('.DS_Store')
   })
 

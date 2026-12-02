@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>监控概览 · 重要消息监控</title>
+    <link rel="stylesheet" href="./theme.css" />
+  </head>
+  <body data-page="overview">
+    <div class="layout">
+      <div data-topbar></div>
+      <main class="page">
+        <header class="page-header">
+          <div>
+            <p class="eyebrow">TraceMemo 扩展 · 重要消息监控</p>
+            <h1>监控概览</h1>
+            <p>实时统计来自真实处理结果，不包含模拟数据。</p>
+          </div>
+          <div class="btn-row">
+            <a class="btn ghost" href="./rules.html">调整规则</a>
+            <a class="btn primary" href="./inbox.html">打开收件箱</a>
+          </div>
+        </header>
+        <div id="banners"></div>
+        <div id="content"></div>
+      </main>
+    </div>
+    <script src="../lib/rules.js"></script>
+    <script src="../lib/ai-judge.js"></script>
+    <script src="./bridge.js"></script>
+    <script src="./common.js"></script>
+    <script src="./overview.js"></script>
+  </body>
+</html>
