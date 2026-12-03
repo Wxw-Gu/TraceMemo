@@ -130,6 +130,46 @@ describe('HtmlRenderService 通用渲染与安全隔离', () => {
     expect(doc).toContain(STATIC_RENDER_CSP)
   })
 
+  it('内容未超上限时 truncated=false，contentHeight 等于实际高度', async () => {
+    const root = makeTempDir()
+    const mockWin = createMockWindow({ width: 430, height: 3200 })
+    const service = new HtmlRenderService({
+      tempDir: path.join(root, 'tmp'),
+      createWindow: () => mockWin.adapter
+    })
+
+    const result = await service.renderExtensionHtmlToPng({
+      html: '<div>日报</div>',
+      extensionDataRoot: path.join(root, 'extdata'),
+      extensionId: 'demo.ext'
+    })
+
+    expect(result.height).toBe(3200)
+    expect(result.contentHeight).toBe(3200)
+    expect(result.truncated).toBe(false)
+  })
+
+  it('内容高于上限时返回 truncated=true 并保留真实内容高度（避免半张图被当成成功）', async () => {
+    const root = makeTempDir()
+    // 模拟超过高度上限的超长页面
+    const mockWin = createMockWindow({ width: 430, height: 30_000 })
+    const service = new HtmlRenderService({
+      tempDir: path.join(root, 'tmp'),
+      createWindow: () => mockWin.adapter
+    })
+
+    const result = await service.renderExtensionHtmlToPng({
+      html: '<div>超长清单</div>',
+      extensionDataRoot: path.join(root, 'extdata'),
+      extensionId: 'demo.ext',
+      maxHeight: 20_000
+    })
+
+    expect(result.height).toBe(20_000)
+    expect(result.contentHeight).toBe(30_000)
+    expect(result.truncated).toBe(true)
+  })
+
   it('拒绝脚本、内联事件、iframe、meta refresh 与外部网络资源等恶意 HTML', () => {
     const maliciousCases = [
       '<script>alert(1)</script>',

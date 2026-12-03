@@ -43,5 +43,14 @@ export default defineConfig(
       '@typescript-eslint/no-require-imports': 'off'
     }
   },
+  {
+    // Windows 验收探针是独立工具脚本，不进应用构建产物：
+    // 在 Electron 主进程里只能 require，也没有类型标注可用。
+    files: ['scripts/win-accept/**/*.{cjs,mjs}'],
+    rules: {
+      '@typescript-eslint/explicit-function-return-type': 'off',
+      '@typescript-eslint/no-require-imports': 'off'
+    }
+  },
   eslintConfigPrettier
 )

@@ -54,3 +54,8 @@ debug-originals
 /database-keys/
 
 .dev-verify/
+
+# Windows 验收产物（截图/PNG/探针中间产物），不入库
+artifacts/
+scripts/win-accept/.build/
+scripts/win-accept/fixtures/

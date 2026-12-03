@@ -13,7 +13,14 @@ const DEFAULT_WIDTH = 430
 const MIN_WIDTH = 240
 const DEFAULT_MAX_WIDTH = 1600
 const DEFAULT_MIN_HEIGHT = 120
-const DEFAULT_MAX_HEIGHT = 16_000
+/**
+ * 单张长图的高度上限（CSS 像素）。
+ *
+ * 24000 是 Windows 实机能稳定渲染的高度；超出部分不报错、只被裁掉，
+ * 因此必须同时回报 truncated，让调用方能区分完整长图与半张图。
+ */
+const DEFAULT_MAX_HEIGHT = 24_000
+const HARD_MAX_HEIGHT = 25_000
 const DEFAULT_MAX_HTML_BYTES = 1024 * 1024
 const DEFAULT_MAX_PNG_BYTES = 20 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 20_000
@@ -85,6 +92,10 @@ export interface RenderFileToPngResult {
   pixelWidth?: number
   pixelHeight?: number
   deviceScaleFactor?: number
+  /** 页面真实内容高度（CSS 像素），可能大于 height。 */
+  contentHeight: number
+  /** 内容超过高度上限被裁切时为 true；调用方应据此提示或拆图。 */
+  truncated: boolean
   bytes: number
   sha256: string
   imageDataUrl: string
@@ -112,6 +123,10 @@ export interface RenderExtensionHtmlResult {
   pixelWidth?: number
   pixelHeight?: number
   deviceScaleFactor?: number
+  /** 页面真实内容高度（CSS 像素），可能大于 height。 */
+  contentHeight: number
+  /** 内容超过高度上限被裁掉时为 true。 */
+  truncated: boolean
   bytes: number
   mimeType: 'image/png'
   sha256: string
@@ -377,7 +392,7 @@ export class HtmlRenderService {
     const minCaptureHeight = clampInt(options.minHeight, DEFAULT_MIN_HEIGHT, 64, 4000)
     const maxCaptureHeight = Math.max(
       minCaptureHeight,
-      clampInt(options.maxHeight, DEFAULT_MAX_HEIGHT, minCaptureHeight, 25_000)
+      clampInt(options.maxHeight, DEFAULT_MAX_HEIGHT, minCaptureHeight, HARD_MAX_HEIGHT)
     )
     const timeoutMs = clampInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 200, 60_000)
     const maxPngBytes = Math.max(1024, options.maxPngBytes ?? this.maxPngBytes)
@@ -425,10 +440,11 @@ export class HtmlRenderService {
           captureWidth,
           Math.min(maxCaptureWidth, Math.ceil(Number(metrics?.width) || captureWidth))
         )
-        const height = Math.max(
-          minCaptureHeight,
-          Math.min(maxCaptureHeight, Math.ceil(Number(metrics?.height) || minCaptureHeight))
-        )
+        // 真实内容高度单独留一份：height 会被上限裁掉，contentHeight 不会，
+        // 两者不等即表示图片被截断。
+        const contentHeight = Math.ceil(Number(metrics?.height) || minCaptureHeight)
+        const height = Math.max(minCaptureHeight, Math.min(maxCaptureHeight, contentHeight))
+        const truncated = contentHeight > height
 
         const [currentWidth, currentHeight] = currentWin.getContentSize()
         if (currentWidth !== width || currentHeight !== height) {
@@ -481,6 +497,8 @@ export class HtmlRenderService {
           pngPath: options.pngPath,
           width,
           height,
+          contentHeight,
+          truncated,
           ...(pixelDims ? { pixelWidth: pixelDims.pixelWidth, pixelHeight: pixelDims.pixelHeight } : {}),
           ...(deviceScaleFactor ? { deviceScaleFactor } : {}),
           bytes: png.length,
@@ -549,7 +567,7 @@ export class HtmlRenderService {
         width: clampInt(options.width, DEFAULT_WIDTH, MIN_WIDTH, DEFAULT_MAX_WIDTH),
         maxWidth: DEFAULT_MAX_WIDTH,
         minHeight: DEFAULT_MIN_HEIGHT,
-        maxHeight: clampInt(options.maxHeight, DEFAULT_MAX_HEIGHT, DEFAULT_MIN_HEIGHT, DEFAULT_MAX_HEIGHT),
+        maxHeight: clampInt(options.maxHeight, DEFAULT_MAX_HEIGHT, DEFAULT_MIN_HEIGHT, HARD_MAX_HEIGHT),
         backgroundColor: options.backgroundColor ?? '#ffffff',
         timeoutMs: clampInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 500, 45_000),
         maxPngBytes: this.maxPngBytes,
@@ -563,6 +581,8 @@ export class HtmlRenderService {
         ...(previewUrl ? { previewUrl } : {}),
         width: rendered.width,
         height: rendered.height,
+        contentHeight: rendered.contentHeight,
+        truncated: rendered.truncated,
         ...(rendered.pixelWidth !== undefined ? { pixelWidth: rendered.pixelWidth } : {}),
         ...(rendered.pixelHeight !== undefined ? { pixelHeight: rendered.pixelHeight } : {}),
         ...(rendered.deviceScaleFactor !== undefined

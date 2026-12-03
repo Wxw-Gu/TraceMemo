@@ -280,6 +280,10 @@ export interface ExtensionRenderHtmlToImageResult {
   previewUrl?: string
   width: number
   height: number
+  /** 页面真实内容高度；height < contentHeight 时说明图被高度上限裁掉了。 */
+  contentHeight?: number
+  /** 内容超过高度上限被截断时为 true，扩展应自行提示用户或拆图。 */
+  truncated?: boolean
   pixelWidth?: number
   pixelHeight?: number
   deviceScaleFactor?: number
