@@ -3,6 +3,7 @@ import path from 'path'
 import os from 'os'
 import crypto from 'crypto'
 import { createRequire } from 'module'
+import { app } from 'electron'
 import { createConnection, Socket } from 'net'
 import { getResourceRoots } from './resource-paths'
 import { resolveWcdbLibrary } from './native-runtime-paths'
@@ -624,7 +625,11 @@ const LEGACY_RECALL_JOURNAL_PREFIX = '_wxe_recall_journal_'
 const LEGACY_RECALL_TRIGGER_MARKERS = ['_wxe_source_table', '_wxe_captured_at'] as const
 
 export class Wcdb4Client {
-  static readonly defaultRoot = Wcdb4Client.findExistingDefaultRoot()
+  // 惰性求值：不能在类定义期调用 app.getPath('documents')——模块加载时
+  // Electron app 尚未就绪（vitest 下 electron 甚至只是占位模块），直接调用会崩。
+  static get defaultRoot(): string {
+    return Wcdb4Client.findExistingDefaultRoot()
+  }
 
   private readonly key: string
   private readonly accountRoot: string
@@ -834,7 +839,10 @@ export class Wcdb4Client {
     const home = os.homedir()
     if (process.platform === 'win32') {
       // 仅支持 WeChat 4.0：只认 xwechat_files，V3 时代的 "WeChat Files" 不再加入候选
+      // 文档目录可能被用户移走（如 Windows 设置里改到 D 盘）：app.getPath('documents')
+      // 跟随 Shell 重定向，是微信 4.0 实际写入的位置；保留 %USERPROFILE%\Documents 兜底。
       const candidates = [
+        path.join(app.getPath('documents'), 'xwechat_files'),
         path.join(home, 'Documents', 'xwechat_files'),
         path.join(home, 'AppData', 'Roaming', 'Tencent', 'xwechat_files')
       ]

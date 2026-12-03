@@ -1,7 +1,6 @@
 import { app, BrowserWindow } from 'electron'
 import { appendFileSync } from 'node:fs'
 import fs from 'fs-extra'
-import os from 'os'
 import path from 'path'
 import {
   GroupReportExportRequest,
@@ -1041,8 +1040,7 @@ export const exportGroupReport = async (
     await enrichAvatarsFromGroup(request.metadata)
 
     const outputDir =
-      process.env.TRACEMEMO_REPORT_OUTPUT_DIR ||
-      path.join(os.homedir(), 'Documents', '微信聊天记录')
+      process.env.TRACEMEMO_REPORT_OUTPUT_DIR || path.join(app.getPath('documents'), '微信聊天记录')
     await fs.ensureDir(outputDir)
     const resolvedTemplate = await resolveTemplate(request)
     const templateLabel = request.templateRef
@@ -1095,8 +1093,7 @@ export const exportGroupReportSnapshot = async (
 ): Promise<GroupReportExportResult> => {
   try {
     const outputDir =
-      process.env.TRACEMEMO_REPORT_OUTPUT_DIR ||
-      path.join(os.homedir(), 'Documents', '微信聊天记录')
+      process.env.TRACEMEMO_REPORT_OUTPUT_DIR || path.join(app.getPath('documents'), '微信聊天记录')
     await fs.ensureDir(outputDir)
     const resolvedTemplate = await resolveTemplateSelection(request.templateId, request.templateRef)
     const templateLabel = resolvedTemplate.definition.fileLabel
