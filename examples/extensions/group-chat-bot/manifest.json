@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "com.example.group-chat-bot",
   "name": "群聊机器人 - 模板(如需使用请找授权你的人",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "apiVersion": "1",
   "minAppVersion": "2.7.0",
   "description": "支持多套群聊人格设定、群聊长期与短期记忆、按需解析图片与语音内容，并可结合 TraceMemo 音色随机回复文字或发送语音。",
@@ -45,6 +45,9 @@
       "label": "群聊机器人",
       "icon": "bot",
       "pageId": "settings"
+    },
+    "routing": {
+      "recommendedMode": "fallback"
     }
   }
 }

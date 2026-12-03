@@ -172,3 +172,42 @@ test('配置缺失时不触发', () => {
   const verdict = evaluateTrigger({ event: makeEvent(), config: null, now: 1, duplicate: false, queueSize: 0 })
   assert.equal(verdict.reason, 'DISABLED')
 })
+
+test('模拟路由忽略监听群范围时不再报会话不在监听列表', () => {
+  const cooldowns = createCooldownTracker()
+  const now = 1_000_000
+  cooldowns.mark(
+    { conversationId: '12345678@chatroom', senderId: SENDER },
+    { groupCooldownSec: 30, senderCooldownSec: 60 },
+    now
+  )
+  const verdict = evaluateTrigger({
+    event: makeEvent({
+      conversationId: '12345678@chatroom',
+      text: '@小助手 来点美女视频',
+      simulated: true,
+      ignoreConversationScope: true
+    }),
+    config: makeConfig({ groups: [] }),
+    now,
+    duplicate: true,
+    cooldowns,
+    queueSize: 99
+  })
+  assert.equal(verdict.trigger, true)
+  assert.equal(verdict.keyword, '来点美女')
+})
+
+test('群消息带发送者前缀与 U+2005 提及空格时仍能正确解析指令', () => {
+  const prefixed = evaluate({ text: 'wxid_member:\n@测试成员\u2005汉服视频' })
+  assert.equal(prefixed.trigger, true)
+  assert.equal(prefixed.keyword, '汉服')
+
+  const spaceName = evaluate({ text: '@测试 成员\u2005穿搭视频' })
+  assert.equal(spaceName.trigger, true)
+  assert.equal(spaceName.keyword, '穿搭')
+
+  const multiMention = evaluate({ text: '@张三 @李四 变装视频' })
+  assert.equal(multiMention.trigger, true)
+  assert.equal(multiMention.keyword, '变装')
+})

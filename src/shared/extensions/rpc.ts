@@ -60,12 +60,22 @@ export interface ExtensionHostShutdown {
   version: number
 }
 
+export type ExtensionHostInvocationSource =
+  | 'route'
+  | 'event'
+  | 'page'
+  | 'test'
+  | 'action'
+  | 'background'
+
 export interface ExtensionHostCall {
   type: 'call'
   version: number
   callId: string
   method: ExtensionHostCallMethod
   params: Record<string, unknown>
+  /** 由受信任的 host-runtime 标记本次调用来源，供宿主区分实时路由与页面手动触发。 */
+  invocationSource?: ExtensionHostInvocationSource
 }
 
 export interface ExtensionHostCallResult {
@@ -157,6 +167,50 @@ export interface ExtensionHostPageResult {
   error?: { code: string; message: string }
 }
 
+/** 宿主 → 扩展：阶段一匹配。必须无副作用，宿主强制超时。 */
+export interface ExtensionHostRoutingRegistered {
+  type: 'routing-registered'
+  version: number
+  id: string
+  modes: string[]
+}
+
+export interface ExtensionHostRoutingMatch {
+  type: 'routing-match'
+  version: number
+  requestId: string
+  event: import('./events').ExtensionMessageEvent
+  timeoutMs: number
+}
+
+/** 宿主 → 扩展：阶段二执行。只有认领者会收到，context 由宿主签发。 */
+export interface ExtensionHostRoutingExecute {
+  type: 'routing-execute'
+  version: number
+  requestId: string
+  event: import('./events').ExtensionMessageEvent
+  context: import('./routing').ExtensionRouteContext
+  timeoutMs: number
+}
+
+export interface ExtensionHostRoutingMatchResult {
+  type: 'routing-match-result'
+  version: number
+  requestId: string
+  ok: boolean
+  claim?: boolean
+  reason?: string
+  error?: ExtensionErrorPayload
+}
+
+export interface ExtensionHostRoutingExecuteResult {
+  type: 'routing-execute-result'
+  version: number
+  requestId: string
+  ok: boolean
+  error?: ExtensionErrorPayload
+}
+
 export type ExtensionHostOutboundMessage =
   | ExtensionHostReady
   | ExtensionHostActivated
@@ -166,6 +220,9 @@ export type ExtensionHostOutboundMessage =
   | ExtensionHostActionResult
   | ExtensionHostTestResult
   | ExtensionHostPageResult
+  | ExtensionHostRoutingMatchResult
+  | ExtensionHostRoutingExecuteResult
+  | ExtensionHostRoutingRegistered
 
 export type ExtensionHostInboundMessage =
   | ExtensionHostActivate
@@ -176,6 +233,8 @@ export type ExtensionHostInboundMessage =
   | ExtensionHostTestSend
   | ExtensionHostTestResult
   | ExtensionHostPageRequest
+  | ExtensionHostRoutingMatch
+  | ExtensionHostRoutingExecute
 
 /** 自动化动作的返回值。 */
 export interface ExtensionAutomationActionOutput {
@@ -231,6 +290,13 @@ export interface ExtensionSendTextRequest {
   at?: Record<string, string>
   /** 扩展自定义去重键；相同键的重复请求会被 Gateway 审计短路。 */
   dedupeKey?: string
+  /**
+   * 宿主在 routing handler 执行期间签发的认领令牌。
+   *
+   * 独占路由开启且本扩展注册了 routing handler 时，向会话发送必须携带令牌，
+   * 否则宿主拒绝发送——否则未被认领的扩展仍能借广播路径抢发。
+   */
+  routeClaimToken?: string
 }
 
 /** 图片发送；图片与视频是两条独立通道：视频必须显式用 `type: 'video'`， 由原生 Host 的 `/SendMsg` 以 video 类型提交。 */
@@ -239,6 +305,8 @@ export interface ExtensionSendImageRequest {
   /** 绝对路径；必须位于扩展数据目录或系统临时目录。 */
   path: string
   dedupeKey?: string
+  /** 认领令牌；语义与 `ExtensionSendTextRequest.routeClaimToken` 相同。 */
+  routeClaimToken?: string
 }
 
 export interface ExtensionSendVideoRequest {
@@ -246,6 +314,8 @@ export interface ExtensionSendVideoRequest {
   /** 绝对路径；必须位于扩展数据目录或系统临时目录。 */
   path: string
   dedupeKey?: string
+  /** 认领令牌；语义与 `ExtensionSendTextRequest.routeClaimToken` 相同。 */
+  routeClaimToken?: string
 }
 
 /** 语音发送。 */
@@ -256,6 +326,8 @@ export interface ExtensionSendVoiceRequest {
   /** 可选音色 ID；省略时使用 TraceMemo 设置页当前选定的音色。 */
   voiceId?: string
   dedupeKey?: string
+  /** 认领令牌；语义与 `ExtensionSendTextRequest.routeClaimToken` 相同。 */
+  routeClaimToken?: string
 }
 
 export interface ExtensionSendTextResult {

@@ -28,6 +28,7 @@ TraceMemo → 左侧「扩展」→「官方模板」一键安装，或点「安
 - 关键词机器人默认监听全部群聊 + 私聊；想只对某个群生效，在「监听范围」里搜索并多选群聊。
 - 冷却时间按「会话 + 规则」计算，避免同一句话连续刷屏。
 - 扩展的发送走 `tm.wechat.send`，最终仍由 TraceMemo Gateway 做权限、授权校验、限流与审计。
+- 多个扩展可能抢同一条消息（例如「@我 来点视频」同时命中关键词机器人与视频机器人）。在「扩展 → 优先级管理」里调顺序，或直接用「测试消息路由」输入一句话，看最终由谁认领；规则见 [docs/extensions/message-routing.md](../../docs/extensions/message-routing.md)。
 
 ## 开发
 
@@ -43,3 +44,18 @@ my-extension/
 `background/index.js` 导出 `activate(tm)`（或 `module.exports = { activate }`）。页面通过
 `postMessage` 与宿主通信，协议见 `docs/extensions/api-reference.md`。
 - `video-api-bot` 默认不启用、不监听任何群聊，内置四个「已审核」成年人非色情分类；未审核分类只会进入待确认队列，不会自动发送。
+
+### 改完代码后要替换安装副本
+
+宿主从 `<userData>/extensions/<id>` 加载扩展代码，**不从本仓库加载**。只改这里的文件不会影响已经装好的副本，界面上仍是旧行为。
+
+```bash
+node scripts/sync-installed-extensions.cjs --dry-run   # 先看哪些副本落后
+# 退出 TraceMemo
+node scripts/sync-installed-extensions.cjs --all       # 覆盖安装副本，并对齐 registry 版本与代码摘要
+# 重启 TraceMemo
+```
+
+脚本会备份旧副本、对齐 `extensions-state/registry.json` 的 `version`、重算 `installedCodeDigest`。这三步缺任何一个都会让宿主判定「代码版本与状态记录不一致」并暂停扩展。不要手工 `cp` 覆盖安装目录。
+
+各平台 userData 路径：macOS `~/Library/Application Support/TraceMemo`，Windows `%APPDATA%\TraceMemo`，Linux `~/.config/TraceMemo`。

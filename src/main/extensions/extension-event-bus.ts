@@ -26,6 +26,11 @@ export interface ExtensionEventBusDependencies {
   encodeMessageRef?: (ref: ExtensionMessageRef) => string
   now?: () => number
   onDelivered?: (extensionId: string, event: ExtensionMessageEvent) => void
+  /**
+   * 交给消息路由器接管分发。设置后不再做无差别广播：
+   * 由路由器决定谁认领、谁观察、谁走传统广播。
+   */
+  dispatch?: (event: ExtensionMessageEvent) => void
 }
 
 export interface ExtensionEventBusStats {
@@ -96,6 +101,10 @@ export class ExtensionEventBus {
         version: EXTENSION_EVENT_PROTOCOL_VERSION,
         kind: 'message.received',
         event
+      }
+      if (this.dependencies.dispatch) {
+        this.dependencies.dispatch(event)
+        return
       }
       for (const subscriber of this.dependencies.listSubscribers()) {
         if (!shouldDeliverExtensionEvent(subscriber.subscriptions, event)) continue

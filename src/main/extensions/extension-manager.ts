@@ -1,6 +1,11 @@
 import fs from 'fs-extra'
 import path from 'node:path'
 import { ExtensionError, toExtensionErrorPayload } from '../../shared/extensions/errors'
+import {
+  describeSubscriptionSkip,
+  shouldDeliverExtensionEvent,
+  type ExtensionMessageEvent
+} from '../../shared/extensions/events'
 import { isPathInside } from './extension-paths'
 import { computeDirectoryDigest } from './extension-code-digest'
 import { ExtensionSecretStore, type ExtensionSecretCipher } from './extension-secret-store'
@@ -39,6 +44,7 @@ import type {
 } from '../../shared/extensions/types'
 import type {
   ExtensionAutomationActionOutput,
+  ExtensionHostInvocationSource,
   ExtensionMessagesQueryRequest,
   ExtensionMessagesQueryResult,
   ExtensionNotificationCreateRequest,
@@ -97,6 +103,15 @@ import {
 } from './extension-template-catalog'
 import { ExtensionLogStore } from './extension-log'
 import { ExtensionNavigationStore } from './extension-navigation-store'
+import { ExtensionRoutingStore } from './extension-routing-store'
+import {
+  DEFAULT_ROUTING_ENTRIES,
+  type ExtensionRouteRecord,
+  type ExtensionRoutingMode,
+  type ExtensionRoutingSnapshot
+} from '../../shared/extensions/routing'
+import { ExtensionRouteClaimStore } from './extension-route-claims'
+import { ExtensionMessageRouter, type ExtensionRoutingCandidate } from './extension-message-router'
 import { ExtensionNotificationStore } from './extension-notification-store'
 import { ExtensionRegistry, type ExtensionRegistryRecord } from './extension-registry'
 import { ExtensionSendGateway } from './extension-send-gateway'
@@ -138,10 +153,7 @@ export interface ExtensionManagerDependencies {
   aiStatus?: () => { configured: boolean; modelName: string }
   /** 当前文字转语音配置与选定音色摘要；不暴露 key。 */
   ttsStatus?: () => Promise<ExtensionTtsCapabilitySnapshot> | ExtensionTtsCapabilitySnapshot
-  synthesizeVoice?: (request: {
-    text: string
-    voiceId?: string
-  }) => Promise<{ filePath: string }>
+  synthesizeVoice?: (request: { text: string; voiceId?: string }) => Promise<{ filePath: string }>
   cleanupVoice?: (filePath: string) => void
   getAccountId: () => string
   getSelfUsernames: () => string[]
@@ -187,6 +199,9 @@ export class ExtensionManager {
   private readonly installer: ExtensionInstaller
   private readonly storage: ExtensionStorage
   private readonly logs: ExtensionLogStore
+  private readonly routingStore: ExtensionRoutingStore
+  private readonly routeClaims: ExtensionRouteClaimStore
+  private readonly router: ExtensionMessageRouter
   private readonly navigationStore: ExtensionNavigationStore
   private readonly notificationStore: ExtensionNotificationStore
   private readonly actions = new ExtensionActionRegistry()
@@ -254,9 +269,31 @@ export class ExtensionManager {
       synthesizeVoice: dependencies.synthesizeVoice,
       cleanupVoice: dependencies.cleanupVoice,
       getFromId: () => dependencies.getAccountId(),
+      verifyRouteClaim: (token, expect) => {
+        const verified = this.routeClaims.verify(token, {
+          accountId: dependencies.getAccountId(),
+          conversationId: expect.conversationId,
+          extensionId: expect.extensionId
+        })
+        return verified.ok === true
+      },
+      now: this.now
+    })
+    this.routingStore = new ExtensionRoutingStore(
+      path.join(this.paths.stateDir, 'routing.json'),
+      this.now
+    )
+    this.routeClaims = new ExtensionRouteClaimStore(this.now)
+    this.router = new ExtensionMessageRouter({
+      getConfig: () => this.routingStore.get(),
+      listCandidates: (event) => this.listRoutingCandidates(event),
+      listExclusions: (event) => this.listRoutingExclusions(event),
+      getAccountId: dependencies.getAccountId,
+      issueClaim: (context) => this.routeClaims.issue(context),
       now: this.now
     })
     this.eventBus = new ExtensionEventBus({
+      dispatch: (event) => this.router.handleMessage(event),
       listSubscribers: () => this.listEventSubscribers(),
       getAccountId: dependencies.getAccountId,
       getSelfUsernames: dependencies.getSelfUsernames,
@@ -1172,7 +1209,8 @@ export class ExtensionManager {
     if (!manifest || !manifest.entrypoints.page) {
       return failure(new ExtensionError('INVALID_REQUEST', '该扩展没有可固定的页面入口'))
     }
-    const targetPageId = pageId || manifest.contributions.navigation?.pageId || manifest.contributions.pages[0]?.id
+    const targetPageId =
+      pageId || manifest.contributions.navigation?.pageId || manifest.contributions.pages[0]?.id
     if (
       targetPageId &&
       manifest.contributions.pages.length > 0 &&
@@ -1210,7 +1248,8 @@ export class ExtensionManager {
   ): ExtensionNotificationCreateResult {
     const record = this.registry.get(extensionId)
     if (!record) throw new ExtensionError('EXTENSION_NOT_FOUND')
-    if (!record.enabled) throw new ExtensionError('EXTENSION_DISABLED', '扩展已停用，拒绝写入新通知')
+    if (!record.enabled)
+      throw new ExtensionError('EXTENSION_DISABLED', '扩展已停用，拒绝写入新通知')
     if (this.isSuspended(extensionId)) {
       throw new ExtensionError('EXTENSION_STORAGE_CORRUPTED', '扩展已暂停，拒绝写入新通知')
     }
@@ -1650,10 +1689,10 @@ export class ExtensionManager {
       createNotification: (id, request) => this.createNotification(id, request),
       listNotifications: (id) => this.listOwnNotifications(id),
       markNotificationsRead: (id, request) => this.markOwnNotificationsRead(id, request),
-      sendText: (id, request) => this.sendText(id, request),
-      sendImage: (id, request) => this.sendImage(id, request),
-      sendVideo: (id, request) => this.sendVideo(id, request),
-      sendVoice: (id, request) => this.sendVoice(id, request),
+      sendText: (id, request, source) => this.sendText(id, request, source),
+      sendImage: (id, request, source) => this.sendImage(id, request, source),
+      sendVideo: (id, request, source) => this.sendVideo(id, request, source),
+      sendVoice: (id, request, source) => this.sendVoice(id, request, source),
       aiChat: (_id, messages) => this.dependencies.aiChat(messages),
       capabilities: (id) => this.buildCapabilitySnapshot(id)
     })
@@ -1714,6 +1753,85 @@ export class ExtensionManager {
       })
     }
     return subscribers
+  }
+
+  /** 路由候选：只有启用、已授权、host 活跃且注册过 routing handler 的扩展能参与认领。 */
+  /**
+   * 声明了路由、却没进候选的扩展及原因。
+   *
+   * 只覆盖「本该参与」的扩展：没有 `contributions.routing` 的扩展本来就不参与认领，
+   * 把它们塞进排除列表只会让记录变长而不解释任何事。
+   */
+  private listRoutingExclusions(
+    event: ExtensionMessageEvent
+  ): Array<{ extensionId: string; reason: string }> {
+    const exclusions: Array<{ extensionId: string; reason: string }> = []
+    for (const record of this.registry.list()) {
+      const manifest = this.manifests.get(record.id) ?? this.readManifest(record.id)
+      if (!manifest?.contributions?.routing) continue
+      if (!record.enabled) {
+        exclusions.push({ extensionId: record.id, reason: '扩展未启用' })
+        continue
+      }
+      if (this.isSuspended(record.id)) {
+        exclusions.push({ extensionId: record.id, reason: '扩展已暂停（代码版本或状态记录异常）' })
+        continue
+      }
+      if (!this.hosts.get(record.id)) {
+        exclusions.push({ extensionId: record.id, reason: '扩展后台未运行' })
+        continue
+      }
+      const skip = describeSubscriptionSkip(manifest.subscriptions, event)
+      if (skip) exclusions.push({ extensionId: record.id, reason: `订阅过滤：${skip}` })
+    }
+    return exclusions
+  }
+
+  private listRoutingCandidates(event: ExtensionMessageEvent): ExtensionRoutingCandidate[] {
+    const installedIds = this.registry.list().map((record) => record.id)
+    const recommendations = new Map<string, ExtensionRoutingMode>()
+    for (const [extensionId, manifest] of this.manifests) {
+      const recommended = manifest?.contributions?.routing?.recommendedMode
+      if (recommended) recommendations.set(extensionId, recommended)
+    }
+    const config = this.routingStore.effective(installedIds, recommendations)
+    const byId = new Map(config.entries.map((entry) => [entry.extensionId, entry]))
+    const candidates: ExtensionRoutingCandidate[] = []
+    for (const subscriber of this.listEventSubscribers()) {
+      // 订阅声明是 manifest 承诺的边界：范围外的消息连"问一句"都不该问，
+      // 否则扩展能通过 match 看到它本来无权访问的会话。
+      if (!shouldDeliverExtensionEvent(subscriber.subscriptions, event)) continue
+      const host = this.hosts.get(subscriber.extensionId)
+      if (!host) continue
+      const entry = byId.get(subscriber.extensionId)
+      const supportsRouting = host.supportsRouting()
+      const mode = entry?.mode || 'exclusive'
+      const priority = entry?.priority ?? 999
+      candidates.push({
+        extensionId: subscriber.extensionId,
+        mode,
+        priority,
+        supportsRouting,
+        match: async (event, timeoutMs) => {
+          const result = await host.requestRoutingMatch(event, timeoutMs)
+          return { claim: result.claim, reason: result.reason || result.error || '' }
+        },
+        execute: async (event, context) => {
+          const result = await host.requestRoutingExecute(event, context, 30_000)
+          return { ok: result.ok, ...(result.error ? { error: result.error } : {}) }
+        },
+        // 广播仍要过扩展自己的订阅声明：messageTypes / conversationIds /
+        // requireMentionMe / includeSelf 是 manifest 承诺的边界，路由不能放宽。
+        deliver: (event) =>
+          shouldDeliverExtensionEvent(subscriber.subscriptions, event) &&
+          host.deliverEvent({
+            version: 1,
+            kind: 'message.received',
+            event
+          } as Parameters<typeof host.deliverEvent>[0])
+      })
+    }
+    return candidates
   }
 
   private hasActivePermission(extensionId: string, permission: ExtensionPermission): boolean {
@@ -1811,7 +1929,8 @@ export class ExtensionManager {
     const dataRoot = this.paths.extensionDataDir(extensionId)
     const rendered = await this.dependencies.renderHtmlToImage(extensionId, dataRoot, request)
     const previewUrl =
-      rendered.previewUrl ?? buildExtensionPrivateMediaPreviewUrl(extensionId, dataRoot, rendered.path)
+      rendered.previewUrl ??
+      buildExtensionPrivateMediaPreviewUrl(extensionId, dataRoot, rendered.path)
     return {
       ...rendered,
       ...(previewUrl ? { previewUrl } : {})
@@ -1850,11 +1969,15 @@ export class ExtensionManager {
       throw new ExtensionError('PERMISSION_DENIED', '目标会话超出扩展声明的访问范围')
     }
     const order = request?.order === 'asc' || request?.order === 'desc' ? request.order : undefined
-    const cursor = typeof request?.cursor === 'string' && request.cursor.trim()
-      ? request.cursor.trim()
-      : undefined
+    const cursor =
+      typeof request?.cursor === 'string' && request.cursor.trim()
+        ? request.cursor.trim()
+        : undefined
     const types = Array.isArray(request?.types)
-      ? request.types.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 16)
+      ? request.types
+          .map((item) => String(item || '').trim())
+          .filter(Boolean)
+          .slice(0, 16)
       : undefined
     return this.dependencies.queryMessages({
       conversationId,
@@ -1869,7 +1992,8 @@ export class ExtensionManager {
 
   private async sendText(
     extensionId: string,
-    request: ExtensionSendTextRequest
+    request: ExtensionSendTextRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ): Promise<ExtensionSendTextResult> {
     const record = this.registry.get(extensionId)
     if (!record) throw new ExtensionError('EXTENSION_NOT_FOUND')
@@ -1882,7 +2006,12 @@ export class ExtensionManager {
       {
         extensionId,
         permissions: record.grantedPermissions,
-        conversationScope: manifest?.subscriptions?.conversationIds ?? []
+        conversationScope: manifest?.subscriptions?.conversationIds ?? [],
+        requiresRouteClaim: this.requiresRouteClaim(
+          extensionId,
+          invocationSource,
+          Boolean(request?.routeClaimToken)
+        )
       },
       request
     )
@@ -1890,7 +2019,8 @@ export class ExtensionManager {
 
   private async sendImage(
     extensionId: string,
-    request: ExtensionSendImageRequest
+    request: ExtensionSendImageRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ): Promise<ExtensionSendTextResult> {
     const record = this.registry.get(extensionId)
     if (!record) throw new ExtensionError('EXTENSION_NOT_FOUND')
@@ -1903,15 +2033,161 @@ export class ExtensionManager {
       {
         extensionId,
         permissions: record.grantedPermissions,
-        conversationScope: manifest?.subscriptions?.conversationIds ?? []
+        conversationScope: manifest?.subscriptions?.conversationIds ?? [],
+        requiresRouteClaim: this.requiresRouteClaim(
+          extensionId,
+          invocationSource,
+          Boolean(request?.routeClaimToken)
+        )
       },
       request
     )
   }
 
+  /**
+   * 仅实时路由/事件路径强制校验认领令牌；页面手动测试、待确认发送与 observer 放行。
+   * 若请求显式附带了 routeClaimToken，仍强制校验四元组以防伪造或跨会话复用。
+   */
+  private requiresRouteClaim(
+    extensionId: string,
+    invocationSource?: ExtensionHostInvocationSource,
+    hasClaimToken = false
+  ): boolean {
+    if (!this.routingStore.get().enabled) return false
+    const host = this.hosts.get(extensionId)
+    if (!host || !host.supportsRouting()) return false
+    if (hasClaimToken) return true
+    if (
+      invocationSource === 'page' ||
+      invocationSource === 'test' ||
+      invocationSource === 'action'
+    ) {
+      return false
+    }
+    const entry = this.resolveRoutingEntry(extensionId)
+    if (entry?.mode === 'observer') return false
+    return true
+  }
+
+  private resolveRoutingEntry(extensionId: string) {
+    const installedIds = this.registry.list().map((record) => record.id)
+    const recommendations = new Map<string, ExtensionRoutingMode>()
+    for (const [id, manifest] of this.manifests) {
+      const recommended = manifest?.contributions?.routing?.recommendedMode
+      if (recommended) recommendations.set(id, recommended)
+    }
+    const effective = this.routingStore.effective(installedIds, recommendations)
+    return effective.entries.find((entry) => entry.extensionId === extensionId)
+  }
+
+  /** 优先级管理页的数据源：宿主配置 + 默认顺序 + 每个扩展的运行时可用性。 */
+  getRoutingSnapshot(): ExtensionRoutingSnapshot {
+    const installedIds = this.registry.list().map((record) => record.id)
+    const recommendations = new Map<string, ExtensionRoutingMode>()
+    for (const [extensionId, manifest] of this.manifests) {
+      const recommended = manifest?.contributions?.routing?.recommendedMode
+      if (recommended) recommendations.set(extensionId, recommended)
+    }
+    const config = this.routingStore.effective(installedIds, recommendations)
+    const availability = installedIds.map((extensionId) => {
+      const record = this.registry.get(extensionId)
+      const manifest = this.manifests.get(extensionId)
+      const host = this.hosts.get(extensionId)
+      let reason = ''
+      const subscribes = (manifest?.subscriptions?.messageTypes ?? []).length > 0
+      if (!record || !record.enabled) reason = '扩展未启用'
+      else if (this.isSuspended(extensionId)) reason = '扩展已暂停'
+      else if (!subscribes) reason = '未声明消息订阅（不参与消息路由）'
+      else if (!hasExtensionPermission(record.grantedPermissions, 'messages.subscribe')) {
+        reason = '未授予消息订阅权限'
+      } else if (!host || host.snapshot().state !== 'active') reason = '扩展后台未运行'
+      const recommendedMode = manifest?.contributions?.routing?.recommendedMode
+      return {
+        extensionId,
+        available: !reason,
+        reason,
+        supportsRouting: host ? host.supportsRouting() : false,
+        ...(recommendedMode ? { recommendedMode } : {})
+      }
+    })
+    return {
+      config,
+      defaults: DEFAULT_ROUTING_ENTRIES.map((entry) => ({ ...entry, updatedAt: 0 })),
+      availability
+    }
+  }
+
+  setRoutingEnabled(enabled: boolean): ExtensionRoutingSnapshot {
+    this.routingStore.setEnabled(enabled === true)
+    return this.getRoutingSnapshot()
+  }
+
+  updateRoutingEntry(
+    extensionId: string,
+    patch: { mode?: ExtensionRoutingMode; priority?: number }
+  ): ExtensionRoutingSnapshot {
+    const id = String(extensionId || '').trim()
+    if (!id) return this.getRoutingSnapshot()
+    if (!this.registry.get(id)) throw new ExtensionError('EXTENSION_NOT_FOUND')
+    this.routingStore.upsert(id, patch)
+    return this.getRoutingSnapshot()
+  }
+
+  reorderRouting(
+    entries: Array<{ extensionId: string; mode: ExtensionRoutingMode; priority: number }>
+  ): ExtensionRoutingSnapshot {
+    this.routingStore.setEntries(entries)
+    return this.getRoutingSnapshot()
+  }
+
+  resetRouting(): ExtensionRoutingSnapshot {
+    this.routingStore.resetDefaults()
+    return this.getRoutingSnapshot()
+  }
+
+  listRoutingRecords(limit = 50): ExtensionRouteRecord[] {
+    return this.router.listRecords(limit)
+  }
+
+  clearRoutingRecords(): void {
+    this.router.clearRecords()
+  }
+
+  /** 测试消息路由：只跑匹配阶段，不执行、不产生通知与发送。 */
+  async simulateRouting(input: {
+    conversationId: string
+    text: string
+    mentionsMe: boolean
+    type?: 'text' | 'image' | 'voice' | 'video' | 'link' | 'file' | 'system' | 'sticker'
+    ignoreScope?: boolean
+  }): Promise<ExtensionRouteRecord> {
+    const conversationId = String(input && input.conversationId ? input.conversationId : '').trim()
+    const text = String(input && input.text ? input.text : '').slice(0, 500)
+    const type = input && input.type ? input.type : 'text'
+    const ignoreScope = input ? input.ignoreScope !== false : true
+    const event = {
+      eventId: `simulate:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`,
+      accountId: this.dependencies.getAccountId(),
+      conversationId: conversationId || 'simulate@chatroom',
+      messageId: `simulate-${Date.now()}`,
+      senderId: 'wxid_simulate',
+      senderName: '测试消息',
+      isGroup: true,
+      isSelf: false,
+      type,
+      text,
+      mentionsMe: input ? input.mentionsMe === true : false,
+      timestamp: this.now(),
+      simulated: true,
+      ignoreConversationScope: ignoreScope
+    }
+    return this.router.simulate(event)
+  }
+
   private async sendVideo(
     extensionId: string,
-    request: ExtensionSendVideoRequest
+    request: ExtensionSendVideoRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ): Promise<ExtensionSendTextResult> {
     const record = this.registry.get(extensionId)
     if (!record) throw new ExtensionError('EXTENSION_NOT_FOUND')
@@ -1924,7 +2200,12 @@ export class ExtensionManager {
       {
         extensionId,
         permissions: record.grantedPermissions,
-        conversationScope: manifest?.subscriptions?.conversationIds ?? []
+        conversationScope: manifest?.subscriptions?.conversationIds ?? [],
+        requiresRouteClaim: this.requiresRouteClaim(
+          extensionId,
+          invocationSource,
+          Boolean(request?.routeClaimToken)
+        )
       },
       request
     )
@@ -1932,7 +2213,8 @@ export class ExtensionManager {
 
   private async sendVoice(
     extensionId: string,
-    request: ExtensionSendVoiceRequest
+    request: ExtensionSendVoiceRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ): Promise<ExtensionSendTextResult> {
     const record = this.registry.get(extensionId)
     if (!record) throw new ExtensionError('EXTENSION_NOT_FOUND')
@@ -1945,7 +2227,12 @@ export class ExtensionManager {
       {
         extensionId,
         permissions: record.grantedPermissions,
-        conversationScope: manifest?.subscriptions?.conversationIds ?? []
+        conversationScope: manifest?.subscriptions?.conversationIds ?? [],
+        requiresRouteClaim: this.requiresRouteClaim(
+          extensionId,
+          invocationSource,
+          Boolean(request?.routeClaimToken)
+        )
       },
       request
     )

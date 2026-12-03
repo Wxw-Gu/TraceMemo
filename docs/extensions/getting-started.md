@@ -86,7 +86,41 @@ module.exports = function activate(tm) {
 }
 ```
 
-## 4. 开发调试与安全约定
+## 4. 独占消息路由（多个扩展抢同一条消息时）
+
+默认情况下多个扩展订阅同一条消息会各自回复。用 `tm.routing.registerHandler` 声明「我要处理什么」，
+宿主保证同一条消息只有一个扩展执行：
+
+```js
+module.exports = function activate(tm) {
+  const handle = async (event) => {
+    const reply = pickReply(event.text)
+    if (reply) await tm.wechat.send({ to: event.conversationId, text: reply })
+  }
+
+  if (tm.routing && typeof tm.routing.registerHandler === 'function') {
+    tm.routing.registerHandler({
+      id: 'my-keyword',
+      // 阶段一：只判断，不能有副作用，几百毫秒内返回
+      match(event) {
+        return pickReply(event.text) ? { claim: true, reason: '命中关键词' } : null
+      },
+      // 阶段二：只有认领成功才执行
+      handle
+    })
+  }
+  // 必须同时保留广播监听：路由关闭时只有这条能收到消息
+  tm.events.on('message.received', (event) => void handle(event))
+}
+```
+
+模式（`exclusive` / `observer` / `fallback`）与优先级由用户在「扩展 → 优先级管理」里配置，
+扩展只能在 manifest 里给推荐值：`"contributions": { "routing": { "recommendedMode": "exclusive" } }`。
+
+认领成功后宿主签发 `claimToken`，`handle` 期间调用 `tm.wechat.send` 会自动携带；
+换会话或换扩展复用票据会被发送网关拒绝。完整规则见[扩展优先级与独占消息路由](./message-routing.md)。
+
+## 5. 开发调试与安全约定
 
 - 后台进程属于受信任本地代码；涉及敏感权限（读取消息/媒体、发微信、写通知）均由主进程独立校验，请按最小权限原则声明。
 - 涉及微信发送的扩展默认应关闭自动发送，先通过离线渲染与预览确认内容后再由用户手动触发测试发送。

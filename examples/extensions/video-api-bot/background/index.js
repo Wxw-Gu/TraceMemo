@@ -228,24 +228,60 @@ function pickCategory(config, categoryId) {
   return config.categories.find((category) => category.enabled) || null
 }
 
-function buildJob(event, category) {
+function buildJob(event, category, routeClaimToken = '') {
   return {
     id: event.eventId || event.messageRef,
     eventId: event.eventId || '',
     messageRef: event.messageRef || '',
     conversationId: event.conversationId,
     senderId: String(event.senderId || ''),
+    routeClaimToken: String(routeClaimToken || ''),
     category: {
       id: category.id,
       name: category.name,
       apiParam: category.apiParam,
-      reviewed: category.reviewed === true
+      reviewed: category.reviewed === true,
+      enabled: category.enabled !== false
     },
     createdAt: Date.now()
   }
 }
 
-async function handleEvent(event) {
+/** 匹配阶段只做无副作用判定，不下载、不写台账、不占配额。 */
+async function matchEvent(event) {
+  try {
+    await stateReady
+    const config = await loadConfig()
+    if (!config.enabled) return { claim: false, reason: '未触发：扩展开关未开启' }
+    const key = String((event && (event.eventId || event.messageRef)) || '')
+    if (!key) return null
+    const verdict = evaluateTrigger({
+      event,
+      config,
+      now: Date.now(),
+      duplicate: ledger.has(key),
+      cooldowns,
+      queueSize: queue.size(),
+      ignoreScope: Boolean(event && event.ignoreConversationScope === true)
+    })
+    if (!verdict.trigger) {
+      const detail = verdict.detail ? `（${verdict.detail}）` : ''
+      return { claim: false, reason: `未触发：${verdict.message || verdict.reason}${detail}` }
+    }
+    return {
+      claim: true,
+      reason: `关键词「${verdict.keyword}」`,
+      keyword: verdict.keyword,
+      categoryId: verdict.category ? verdict.category.id : '',
+      eventKey: key
+    }
+  } catch (error) {
+    safeLog('warn', `匹配失败：${describeError(error).code}`)
+    return null
+  }
+}
+
+async function handleEvent(event, context) {
   try {
     await stateReady
     rememberSelf(event)
@@ -263,7 +299,8 @@ async function handleEvent(event) {
       queueSize: queue.size()
     })
     if (!verdict.trigger) return
-    const job = buildJob(event, verdict.category)
+    const claimToken = context && typeof context.claimToken === 'string' ? context.claimToken : ''
+    const job = buildJob(event, verdict.category, claimToken)
     const ticket = queue.push(job, { key })
     if (!ticket.accepted) return
     cooldowns.mark({ conversationId: job.conversationId, senderId: job.senderId }, config.limits, now)
@@ -343,7 +380,7 @@ function serializeSend(task) {
   return next
 }
 
-async function sendVideo({ to, filePath, dedupeKey }) {
+async function sendVideo({ to, filePath, dedupeKey, routeClaimToken }) {
   return serializeSend(async () => {
     let capabilities = null
     try {
@@ -367,7 +404,13 @@ async function sendVideo({ to, filePath, dedupeKey }) {
       }
     }
     try {
-      await tm.wechat.send({ type: 'video', to, path: filePath, dedupeKey })
+      await tm.wechat.send({
+        type: 'video',
+        to,
+        path: filePath,
+        dedupeKey,
+        ...(routeClaimToken ? { routeClaimToken } : {})
+      })
       rateState = consumeSend(rateState, Date.now())
       void persist(RATE_KEY, rateState)
       return { ok: true, status: 'sent', code: '', message: '' }
@@ -468,7 +511,8 @@ async function runJob(job) {
   const outcome = await sendVideo({
     to: job.conversationId,
     filePath: file.path,
-    dedupeKey: entryDedupeKey(job)
+    dedupeKey: entryDedupeKey(job),
+    routeClaimToken: job.routeClaimToken
   })
   // 能力或授权不满足时不能把视频丢掉：转成待确认，用户在能力恢复后手动发送。
   const needsManual = !outcome.ok && shouldDeferAfterSendFailure(outcome.code)
@@ -888,6 +932,15 @@ async function activate(api) {
 
   await registerPageMethods()
 
+  // 两条订阅路径必须同时注册：路由开启时宿主只把认领到的消息交给 handle，
+  // 关闭时则退回广播、只有 events.on 会收到消息。互斥由宿主保证，不会重复处理。
+  if (tm.routing && typeof tm.routing.registerHandler === 'function') {
+    tm.routing.registerHandler({
+      id: 'video-keyword',
+      match: (event) => matchEvent(event),
+      handle: (event, context) => handleEvent(event, context)
+    })
+  }
   tm.events.on('message.received', (event) => {
     void handleEvent(event)
   })

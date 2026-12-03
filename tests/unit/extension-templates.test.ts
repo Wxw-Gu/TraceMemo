@@ -30,6 +30,21 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.removeSync(root)
 })
 
+/** 当前 keyword-bot 版本，从 manifest 读，避免升版本后断言失效。 */
+function keywordBotVersion(): string {
+  const raw = fs.readJsonSync(
+    path.join(process.cwd(), 'examples/extensions/keyword-bot/manifest.json')
+  )
+  return String(raw.version)
+}
+
+/** 在版本号末位 +1，用于"升版本后放行"。 */
+function nextVersion(version: string): string {
+  const parts = version.split('.').map((part) => Number(part) || 0)
+  parts[parts.length - 1] += 1
+  return parts.join('.')
+}
+
 /** 复制真实的 examples 到临时目录，避免测试写仓库里的 lock 文件。 */
 function stageExamples(): { sourceRoot: string; lockFile: string } {
   const root = tempRoot()
@@ -116,9 +131,10 @@ describe('官方模板构建', () => {
     expect(() => buildTemplates({ sourceRoot, outputDir, lockFile })).toThrowError(/内容已变化/)
 
     // 升版本后放行。
-    fs.writeJsonSync(manifestPath, { ...manifest, description: '改了一句话', version: '1.0.2' })
+    const bumped = nextVersion(String(manifest.version))
+    fs.writeJsonSync(manifestPath, { ...manifest, description: '改了一句话', version: bumped })
     const result = buildTemplates({ sourceRoot, outputDir, lockFile })
-    expect(result.templates.some((item) => item.version === '1.0.2')).toBe(true)
+    expect(result.templates.some((item) => item.version === bumped)).toBe(true)
   })
 
   it('产物 ZIP 能被现有安装器直接安装', async () => {
@@ -131,11 +147,12 @@ describe('官方模板构建', () => {
     const registry = new ExtensionRegistry({ registryFile: paths.registryFile })
     const installer = new ExtensionInstaller({ paths, registry })
 
-    const zipPath = path.join(outputDir, 'keyword-bot-1.0.1.zip')
+    const version = keywordBotVersion()
+    const zipPath = path.join(outputDir, `keyword-bot-${version}.zip`)
     const outcome = await installer.installFromPackage(zipPath, {
       appVersion: '2.6.0',
       source: 'template',
-      template: { id: 'keyword-bot', version: '1.0.1' }
+      template: { id: 'keyword-bot', version }
     })
 
     expect(outcome.manifest.id).toBe('com.example.keyword-bot')
@@ -143,7 +160,7 @@ describe('官方模板构建', () => {
     const record = registry.get('com.example.keyword-bot')
     expect(record?.source).toBe('template')
     expect(record?.templateId).toBe('keyword-bot')
-    expect(record?.templateVersion).toBe('1.0.1')
+    expect(record?.templateVersion).toBe(version)
     // 安装不等于启用。
     expect(record?.enabled).toBe(false)
     expect(

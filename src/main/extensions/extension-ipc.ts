@@ -389,8 +389,9 @@ export function registerExtensionIpc(options: ExtensionIpcOptions): void {
 
   ipcMain.handle(
     EXTENSION_IPC.unpinNavigation,
-    guard((extensionId: unknown): ExtensionOperationResult =>
-      manager().unpinNavigation(requireId(extensionId))
+    guard(
+      (extensionId: unknown): ExtensionOperationResult =>
+        manager().unpinNavigation(requireId(extensionId))
     )
   )
 
@@ -434,6 +435,121 @@ export function registerExtensionIpc(options: ExtensionIpcOptions): void {
           all: input.all === true
         })
       }
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingSnapshot,
+    guard(() => manager().getRoutingSnapshot())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingSetEnabled,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as { enabled?: unknown }
+      return manager().setRoutingEnabled(input.enabled === true)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingUpdateEntry,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as {
+        extensionId?: unknown
+        mode?: unknown
+        priority?: unknown
+      }
+      const mode =
+        typeof input.mode === 'string' && ['exclusive', 'observer', 'fallback'].includes(input.mode)
+          ? (input.mode as 'exclusive' | 'observer' | 'fallback')
+          : undefined
+      const priority = Number.isFinite(Number(input.priority))
+        ? Math.trunc(Number(input.priority))
+        : undefined
+      return manager().updateRoutingEntry(requireId(input.extensionId), {
+        ...(mode ? { mode } : {}),
+        ...(priority === undefined ? {} : { priority })
+      })
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingReorder,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as { entries?: unknown }
+      const entries = Array.isArray(input.entries)
+        ? input.entries
+            .filter((entry): entry is Record<string, unknown> =>
+              Boolean(entry && typeof entry === 'object')
+            )
+            .map((entry) => ({
+              extensionId: requireId(entry.extensionId),
+              mode:
+                typeof entry.mode === 'string' &&
+                ['exclusive', 'observer', 'fallback'].includes(entry.mode)
+                  ? (entry.mode as 'exclusive' | 'observer' | 'fallback')
+                  : 'exclusive',
+              priority: Number.isFinite(Number(entry.priority))
+                ? Math.trunc(Number(entry.priority))
+                : 999
+            }))
+        : []
+      return manager().reorderRouting(entries)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingReset,
+    guard(() => manager().resetRouting())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingRecords,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as { limit?: unknown }
+      const limit = Number.isFinite(Number(input.limit)) ? Math.trunc(Number(input.limit)) : 50
+      return manager().listRoutingRecords(Math.max(1, Math.min(limit, 200)))
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingClearRecords,
+    guard(() => {
+      manager().clearRoutingRecords()
+      return { cleared: true }
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingSimulate,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as {
+        conversationId?: unknown
+        text?: unknown
+        mentionsMe?: unknown
+        type?: unknown
+        ignoreScope?: unknown
+      }
+      const allowed = ['text', 'image', 'voice', 'video', 'link', 'file', 'system', 'sticker']
+      return manager().simulateRouting({
+        conversationId: typeof input.conversationId === 'string' ? input.conversationId : '',
+        text: typeof input.text === 'string' ? input.text : '',
+        mentionsMe: input.mentionsMe === true,
+        ignoreScope: input.ignoreScope !== false,
+        ...(typeof input.type === 'string' && allowed.includes(input.type)
+          ? {
+              type: input.type as
+                | 'text'
+                | 'image'
+                | 'voice'
+                | 'video'
+                | 'link'
+                | 'file'
+                | 'system'
+                | 'sticker'
+            }
+          : {})
+      })
     })
   )
 

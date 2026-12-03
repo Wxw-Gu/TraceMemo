@@ -9,12 +9,15 @@ import {
   type ExtensionPermission
 } from '../../shared/extensions/permissions'
 import { EXTENSION_API_VERSION } from '../../shared/extensions/manifest'
+import type { ExtensionMessageEvent } from '../../shared/extensions/events'
+import type { ExtensionRouteContext } from '../../shared/extensions/routing'
 import {
   EXTENSION_HOST_PROTOCOL_VERSION,
   type ExtensionAutomationActionOutput,
   type ExtensionHostCall,
   type ExtensionHostCallMethod,
   type ExtensionHostInboundMessage,
+  type ExtensionHostInvocationSource,
   type ExtensionHostOutboundMessage,
   type ExtensionMessagesQueryRequest,
   type ExtensionMessagesQueryResult,
@@ -176,19 +179,23 @@ export interface ExtensionHostDependencies {
   ) => Promise<ExtensionNotificationMarkReadResult> | ExtensionNotificationMarkReadResult
   sendText?: (
     extensionId: string,
-    request: ExtensionSendTextRequest
+    request: ExtensionSendTextRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   sendImage?: (
     extensionId: string,
-    request: ExtensionSendImageRequest
+    request: ExtensionSendImageRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   sendVideo?: (
     extensionId: string,
-    request: ExtensionSendVideoRequest
+    request: ExtensionSendVideoRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   sendVoice?: (
     extensionId: string,
-    request: ExtensionSendVoiceRequest
+    request: ExtensionSendVoiceRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   aiChat?: (
     extensionId: string,
@@ -255,6 +262,14 @@ export class ExtensionHost {
       timer: ReturnType<typeof setTimeout>
     }
   >()
+  private readonly pendingRoutingRequests = new Map<
+    string,
+    {
+      resolve: (value: { ok: boolean; claim?: boolean; reason?: string; error?: string }) => void
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
+  private routingSupport = false
   private eventTokens = EVENT_BUCKET_CAPACITY
   private eventTokensAt: number
   private droppedEvents = 0
@@ -273,6 +288,11 @@ export class ExtensionHost {
 
   snapshot(): ExtensionRuntimeSnapshot {
     return { ...this.state }
+  }
+
+  /** 扩展是否注册过 routing handler；只有 true 才参与独占认领。 */
+  supportsRouting(): boolean {
+    return this.routingSupport
   }
 
   registeredActions(): RegisteredAction[] {
@@ -765,6 +785,24 @@ export class ExtensionHost {
         }
         return
       }
+      case 'routing-registered': {
+        this.routingSupport = true
+        return
+      }
+      case 'routing-match-result':
+      case 'routing-execute-result': {
+        const pending = this.pendingRoutingRequests.get(message.requestId)
+        if (!pending) return
+        clearTimeout(pending.timer)
+        this.pendingRoutingRequests.delete(message.requestId)
+        pending.resolve({
+          ok: message.ok,
+          ...('claim' in message && typeof message.claim === 'boolean' ? { claim: message.claim } : {}),
+          ...('reason' in message && typeof message.reason === 'string' ? { reason: message.reason } : {}),
+          ...(message.ok ? {} : { error: message.error?.message || '路由请求失败' })
+        })
+        return
+      }
       case 'test-result': {
         const pending = this.testHandlers.get(message.requestId)
         if (!pending) return
@@ -782,7 +820,7 @@ export class ExtensionHost {
 
   private async handleCall(message: ExtensionHostCall): Promise<void> {
     try {
-      const result = await this.executeCall(message.method, message.params)
+      const result = await this.executeCall(message.method, message.params, message.invocationSource)
       this.send({
         type: 'call-result',
         version: EXTENSION_HOST_PROTOCOL_VERSION,
@@ -803,7 +841,8 @@ export class ExtensionHost {
 
   private async executeCall(
     method: ExtensionHostCallMethod,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    invocationSource?: ExtensionHostInvocationSource
   ): Promise<unknown> {
     const extensionId = this.dependencies.extensionId
     switch (method) {
@@ -956,7 +995,8 @@ export class ExtensionHost {
         if (!this.dependencies.sendText) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendText(
           extensionId,
-          params as unknown as ExtensionSendTextRequest
+          params as unknown as ExtensionSendTextRequest,
+          invocationSource
         )
       }
       case 'wechat.send.image': {
@@ -964,7 +1004,8 @@ export class ExtensionHost {
         if (!this.dependencies.sendImage) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendImage(
           extensionId,
-          params as unknown as ExtensionSendImageRequest
+          params as unknown as ExtensionSendImageRequest,
+          invocationSource
         )
       }
       case 'wechat.send.video': {
@@ -972,7 +1013,8 @@ export class ExtensionHost {
         if (!this.dependencies.sendVideo) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendVideo(
           extensionId,
-          params as unknown as ExtensionSendVideoRequest
+          params as unknown as ExtensionSendVideoRequest,
+          invocationSource
         )
       }
       case 'wechat.send.voice': {
@@ -980,7 +1022,8 @@ export class ExtensionHost {
         if (!this.dependencies.sendVoice) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendVoice(
           extensionId,
-          params as unknown as ExtensionSendVoiceRequest
+          params as unknown as ExtensionSendVoiceRequest,
+          invocationSource
         )
       }
       case 'ai.chat': {
@@ -1013,6 +1056,75 @@ export class ExtensionHost {
     if (!allowed) {
       throw new ExtensionError('PERMISSION_DENIED', `扩展没有 ${permission} 权限`)
     }
+  }
+
+  /**
+   * 阶段一：匹配。超时由本方法强制，超时即视为未认领；
+   * 迟到结果不会取得认领权（调用方已丢弃该 Promise）。
+   */
+  requestRoutingMatch(
+    event: ExtensionMessageEvent,
+    timeoutMs: number
+  ): Promise<{ ok: boolean; claim: boolean; reason: string; error?: string }> {
+    return this.requestRouting('routing-match', { event, timeoutMs }, timeoutMs).then((result) => ({
+      ok: result.ok,
+      claim: result.claim === true,
+      reason: result.reason || '',
+      ...(result.error ? { error: result.error } : {})
+    }))
+  }
+
+  /** 阶段二：执行。只有宿主确认的认领者会走到这里，context 由宿主签发。 */
+  requestRoutingExecute(
+    event: ExtensionMessageEvent,
+    context: ExtensionRouteContext,
+    timeoutMs: number
+  ): Promise<{ ok: boolean; error?: string }> {
+    return this.requestRouting('routing-execute', { event, context, timeoutMs }, timeoutMs).then((result) => ({
+      ok: result.ok,
+      ...(result.error ? { error: result.error } : {})
+    }))
+  }
+
+  private requestRouting(
+    type: 'routing-match' | 'routing-execute',
+    payload: { event: ExtensionMessageEvent; context?: ExtensionRouteContext; timeoutMs: number },
+    timeoutMs: number
+  ): Promise<{ ok: boolean; claim?: boolean; reason?: string; error?: string }> {
+    const child = this.child
+    if (!child) return Promise.resolve({ ok: false, error: '扩展进程不可用' })
+    const requestId = randomUUID()
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingRoutingRequests.delete(requestId)
+        resolve({ ok: false, error: '路由阶段超时' })
+      }, Math.max(50, timeoutMs + 50))
+      this.pendingRoutingRequests.set(requestId, { resolve, timer })
+      try {
+        if (type === 'routing-match') {
+          child.send({
+            type,
+            version: EXTENSION_HOST_PROTOCOL_VERSION,
+            requestId,
+            event: payload.event,
+            timeoutMs: payload.timeoutMs
+          })
+        } else {
+          child.send({
+            type,
+            version: EXTENSION_HOST_PROTOCOL_VERSION,
+            requestId,
+            event: payload.event,
+            context: payload.context as ExtensionRouteContext,
+            timeoutMs: payload.timeoutMs
+          })
+        }
+      } catch (error) {
+        clearTimeout(timer)
+        this.pendingRoutingRequests.delete(requestId)
+        resolve({ ok: false, error: error instanceof Error ? error.message : '发送失败' })
+      }
+    })
   }
 
   private send(message: ExtensionHostInboundMessage): void {

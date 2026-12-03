@@ -8,10 +8,21 @@ import type { ExtensionRegistryRecord } from '../../src/main/extensions/extensio
 
 const require = createRequire(import.meta.url)
 const {
-  buildTemplates
+  buildTemplates,
+  TEMPLATE_SPECS
 }: {
   buildTemplates: (options?: Record<string, unknown>) => unknown
+  TEMPLATE_SPECS: Array<{ id: string; dir: string }>
 } = require('../../scripts/build-extension-templates.cjs')
+
+/** 官方模板清单以构建脚本为准，新增模板时这里不需要再改一遍。 */
+const TEMPLATE_IDS = TEMPLATE_SPECS.map((spec) => spec.id).sort()
+
+/** 模板版本来自 manifest，避免每次升版本都要改断言。 */
+function manifestVersion(dir: string): string {
+  const raw = fs.readJsonSync(path.join(process.cwd(), 'examples/extensions', dir, 'manifest.json'))
+  return String(raw.version)
+}
 
 const roots: string[] = []
 
@@ -75,25 +86,20 @@ function record(overrides: Partial<ExtensionRegistryRecord>): ExtensionRegistryR
 }
 
 describe('官方模板目录', () => {
-  it('列出四个模板，未安装时状态为 not-installed', async () => {
+  it('列出全部官方模板，未安装时状态为 not-installed', async () => {
     const { catalog } = setup()
     const list = await catalog.list()
-    expect(list.map((item) => item.template.templateId).sort()).toEqual([
-      'douyin-sender',
-      'group-chat-bot',
-      'keyword-bot',
-      'morning-digest'
-    ])
+    expect(list.map((item) => item.template.templateId).sort()).toEqual(TEMPLATE_IDS)
     expect(list.every((item) => item.state === 'not-installed')).toBe(true)
     // 版本来自 manifest，不是硬编码。
     const keyword = list.find((item) => item.template.templateId === 'keyword-bot')
-    expect(keyword?.template.version).toBe('1.0.1')
+    expect(keyword?.template.version).toBe(manifestVersion('keyword-bot'))
   })
 
   it('已安装同版本显示 installed，本地版本更新时也视为已安装', async () => {
     const { catalog } = setup({
       records: [
-        record({ version: '1.0.1' }),
+        record({ version: manifestVersion('keyword-bot') }),
         record({ id: 'com.example.douyin-sender', version: '9.9.9', templateId: 'douyin-sender' })
       ]
     })
@@ -128,7 +134,11 @@ describe('官方模板目录', () => {
 
   it('ZIP 被替换后状态变为 damaged，且 resolveZip 拒绝安装', async () => {
     const { root } = setup()
-    const zipPath = path.join(root, 'templates', 'keyword-bot-1.0.1.zip')
+    const zipPath = path.join(
+      root,
+      'templates',
+      `keyword-bot-${manifestVersion('keyword-bot')}.zip`
+    )
     const original = fs.readFileSync(zipPath)
     fs.writeFileSync(zipPath, Buffer.concat([original, Buffer.from('tampered')]))
 

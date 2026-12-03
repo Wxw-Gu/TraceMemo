@@ -98,7 +98,12 @@ PR 合进 `develop` 不会立刻出现在下载页，它随**下一个版本**�
 4. **提交前**：跑 `pnpm typecheck` 和与本次改动相关的测试（见上表）。
 5. **提交信息**：一行标题，`type: 描述`。不要写文件清单、测试输出或过程叙述。
 6. **PR 描述**：说明改了什么、为什么改、怎么验证的；关联 Issue 用 `closes #123`。
-7. **禁止**：真实聊天数据、密钥、Token、本机绝对路径、构建产物。
+7. **改了扩展代码**：宿主从 `<userData>/extensions/<id>` 加载扩展，不从仓库加载。改完
+   `examples/extensions/` 下任何文件后跑 `node scripts/sync-installed-extensions.cjs --dry-run`，
+   退出 TraceMemo 再跑 `node scripts/sync-installed-extensions.cjs --all`，重启应用验证。
+   手工 `cp` 会造成 `registry` 版本与代码摘要不一致，扩展被暂停。详见
+   [`examples/extensions/README.md`](./examples/extensions/README.md)。
+8. **禁止**：真实聊天数据、密钥、Token、本机绝对路径、构建产物。
 
 ### Hard rules for AI agents (English)
 
@@ -107,6 +112,10 @@ PR 合进 `develop` 不会立刻出现在下载页，它随**下一个版本**�
 - One PR = one logical change. No drive-by reformatting, import reordering, or dependency upgrades.
 - Before opening a PR, run `pnpm typecheck` plus the tests relevant to your change.
 - Commit subject: a single line, `type: summary`. No file lists, no test logs, no process narration.
+- Extension code is loaded from `<userData>/extensions/<id>`, not from the repo. After editing anything
+  under `examples/extensions/`, run `node scripts/sync-installed-extensions.cjs --dry-run`, quit the
+  app, then `node scripts/sync-installed-extensions.cjs --all` and restart. Copying the directory by
+  hand leaves `registry.json` version and code digest out of sync, which suspends the extension.
 - Never commit build output (`out/`, `dist/`, `test-results/`, `playwright-report/`), real WeChat
   data, keys, tokens, or absolute local paths.
 - Changes merged into `develop` ship with the next release.

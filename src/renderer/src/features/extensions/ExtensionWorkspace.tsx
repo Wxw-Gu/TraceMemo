@@ -23,6 +23,7 @@ import { ExtensionPageHost } from './ExtensionPageHost'
 import { CreateProjectDialog } from './CreateProjectDialog'
 import { DevelopmentGuide } from './DevelopmentGuide'
 import { ExtensionTemplateGallery } from './ExtensionTemplateGallery'
+import { ExtensionRoutingPanel } from './ExtensionRoutingPanel'
 
 const STATUS_LABELS: Record<InstalledExtension['runtime']['state'], string> = {
   inactive: '未运行',
@@ -81,10 +82,10 @@ export function ExtensionWorkspace({
   const [templates, setTemplates] = React.useState<ExtensionTemplateStatus[]>([])
   const [templatesLoading, setTemplatesLoading] = React.useState(true)
   const [installingTemplate, setInstallingTemplate] = React.useState<string | null>(null)
-  /** 右侧主区域：扩展列表、官方模板画廊、二次开发引导或通知中心。 */
-  const [view, setView] = React.useState<'extensions' | 'templates' | 'guide' | 'notifications'>(
-    'extensions'
-  )
+  /** 右侧主区域：扩展列表、官方模板画廊、二次开发引导、通知中心或优先级管理。 */
+  const [view, setView] = React.useState<
+    'extensions' | 'templates' | 'guide' | 'notifications' | 'routing'
+  >('extensions')
   /** 深链定位的模板：进入画廊时自动展开它。 */
   const [focusedTemplateId, setFocusedTemplateId] = React.useState<string | null>(null)
   /** 正在创建项目的模板；非空时显示创建对话框。 */
@@ -133,16 +134,23 @@ export function ExtensionWorkspace({
             unreadByExtension: {}
           }))
         : Promise.resolve({ totalUnread: 0, unpinnedUnread: 0, unreadByExtension: {} })
-    const [list, systemHealth, templateList, nextSendCap, nextPinnedNav, nextNotifications, nextSummary] =
-      await Promise.all([
-        window.api.listExtensions(),
-        window.api.getExtensionHealth().catch(() => null),
-        window.api.listExtensionTemplates().catch(() => []),
-        loadSendCap,
-        loadPinnedNav,
-        loadNotifications,
-        loadNotificationSummary
-      ])
+    const [
+      list,
+      systemHealth,
+      templateList,
+      nextSendCap,
+      nextPinnedNav,
+      nextNotifications,
+      nextSummary
+    ] = await Promise.all([
+      window.api.listExtensions(),
+      window.api.getExtensionHealth().catch(() => null),
+      window.api.listExtensionTemplates().catch(() => []),
+      loadSendCap,
+      loadPinnedNav,
+      loadNotifications,
+      loadNotificationSummary
+    ])
     setExtensions(list)
     setHealth(systemHealth)
     setPinnedNavItems(nextPinnedNav)
@@ -784,6 +792,14 @@ export function ExtensionWorkspace({
         </Button>
         <Button
           size="sm"
+          variant={view === 'routing' ? 'default' : 'outline'}
+          className="extension-template-entry"
+          onClick={() => setView(view === 'routing' ? 'extensions' : 'routing')}
+        >
+          优先级管理
+        </Button>
+        <Button
+          size="sm"
           variant="outline"
           className="extension-template-entry"
           disabled={busy}
@@ -959,7 +975,9 @@ export function ExtensionWorkspace({
                       className={`extension-notification-item level-${item.level} ${item.read ? 'is-read' : 'is-unread'}`}
                     >
                       <div className="extension-notification-meta">
-                        <span className={`extension-badge tone-${item.level === 'error' ? 'danger' : item.level === 'warning' ? 'warn' : item.level === 'success' ? 'ok' : 'neutral'}`}>
+                        <span
+                          className={`extension-badge tone-${item.level === 'error' ? 'danger' : item.level === 'warning' ? 'warn' : item.level === 'success' ? 'ok' : 'neutral'}`}
+                        >
                           {levelLabel}
                         </span>
                         <strong>{item.title}</strong>
@@ -996,6 +1014,8 @@ export function ExtensionWorkspace({
               </ul>
             )}
           </section>
+        ) : view === 'routing' ? (
+          <ExtensionRoutingPanel extensions={extensions} />
         ) : view === 'guide' ? (
           <DevelopmentGuide
             onBack={() => setView('extensions')}

@@ -179,7 +179,7 @@ function shouldReply(event, config, cooldownUntil, now) {
   if (event.type !== 'text') {
     return { reply: false, rule: null, reason: 'type' }
   }
-  if (!inScope(event, config)) {
+  if (event.ignoreConversationScope !== true && !inScope(event, config)) {
     return { reply: false, rule: null, reason: 'scope' }
   }
   if (config.scope && config.scope.requireMentionMe === true && event.mentionsMe !== true) {
@@ -189,10 +189,12 @@ function shouldReply(event, config, cooldownUntil, now) {
   if (!rule) {
     return { reply: false, rule: null, reason: 'no_match' }
   }
-  const currentTime = Number.isFinite(now) ? now : Date.now()
-  const key = `${event.conversationId}:${rule.id}`
-  if (currentTime < readCooldown(cooldownUntil, key)) {
-    return { reply: false, rule: null, reason: 'cooldown' }
+  if (event.simulated !== true) {
+    const currentTime = Number.isFinite(now) ? now : Date.now()
+    const key = `${event.conversationId}:${rule.id}`
+    if (currentTime < readCooldown(cooldownUntil, key)) {
+      return { reply: false, rule: null, reason: 'cooldown' }
+    }
   }
   return { reply: true, rule, reason: 'ok' }
 }

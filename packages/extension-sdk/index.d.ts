@@ -41,6 +41,10 @@ export interface TraceMemoMessageEvent {
   mentionsMe: boolean
   /** epoch 毫秒。 */
   timestamp: number
+  /** 为 true 表示来自「测试消息路由」的模拟事件，仅用于 match 阶段。 */
+  simulated?: boolean
+  /** 模拟路由中忽略会话监听白名单，只测内容与优先级规则。 */
+  ignoreConversationScope?: boolean
 }
 
 export interface TraceMemoQueriedMessage {
@@ -325,6 +329,47 @@ export interface TraceMemoCapabilities {
   }
 }
 
+/** 路由运行模式；由宿主配置，扩展只能声明推荐值。 */
+export type TraceMemoRoutingMode = 'exclusive' | 'observer' | 'fallback'
+
+/**
+ * 宿主签发的认领上下文。
+ *
+ * `claimToken` 是与账号 / 会话 / 事件 / 扩展绑定的短期票据：在 `handle` 期间调用
+ * `tm.wechat.send` 会自动带上它；离开 `handle` 后再发消息会被宿主拒绝。
+ */
+export interface TraceMemoRouteContext {
+  eventId: string
+  accountId: string
+  conversationId: string
+  extensionId: string
+  claimToken: string
+  claimedAt: number
+}
+
+/** 匹配结果：`null` / `false` 表示不认领，交给后面的扩展。 */
+export interface TraceMemoRoutingMatch {
+  /** true 表示本次消息由本扩展独占处理。 */
+  claim: boolean
+  /** 判定理由，会写进路由诊断记录；不要放聊天正文。 */
+  reason?: string
+}
+
+export interface TraceMemoRoutingHandler {
+  /** 同一扩展内唯一；重复注册同 id 会覆盖。 */
+  id: string
+  /**
+   * 阶段一：必须无副作用且快速（宿主默认给 300ms）。
+   * 这里不要下载、不要发消息、不要调 AI。
+   */
+  match(
+    event: TraceMemoMessageEvent,
+    context: { timeoutMs: number }
+  ): TraceMemoRoutingMatch | null | Promise<TraceMemoRoutingMatch | null>
+  /** 阶段二：只有认领成功才会执行；期间发出的消息自动携带认领票据。 */
+  handle(event: TraceMemoMessageEvent, context: TraceMemoRouteContext): void | Promise<void>
+}
+
 export interface TraceMemoApi {
   extension: {
     readonly id: string
@@ -343,6 +388,13 @@ export interface TraceMemoApi {
     set(key: string, value: string): Promise<void>
     delete(key: string): Promise<void>
     has(key: string): Promise<boolean>
+  }
+  /**
+   * 独占消息路由。未注册 handler 的扩展继续走传统广播（API v1 兼容），
+   * 仍能收消息，只是不能参与"同一条消息只由一个扩展处理"的认领。
+   */
+  routing: {
+    registerHandler(handler: TraceMemoRoutingHandler): () => void
   }
   events: {
     on(

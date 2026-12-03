@@ -36,6 +36,13 @@ export interface ExtensionSendContext {
   permissions: ExtensionPermission[]
   /** manifest 声明的会话范围；空数组表示不限制。 */
   conversationScope: string[]
+  /**
+   * 本次发送是否必须携带路由认领令牌。
+   *
+   * 由宿主判定：独占路由已关闭、或扩展还没适配 `tm.routing` 时为 false——
+   * 传统广播模式的老扩展不能因为没令牌就整体发不出去。
+   */
+  requiresRouteClaim?: boolean
 }
 
 export interface ExtensionSendGatewayDependencies {
@@ -45,12 +52,14 @@ export interface ExtensionSendGatewayDependencies {
   /** 扩展数据目录；媒体文件只允许从这里或系统临时目录发送。 */
   getExtensionDataRoot?: (extensionId: string) => string
   /** 使用宿主已配置的文字转语音服务生成临时音频文件。 */
-  synthesizeVoice?: (request: {
-    text: string
-    voiceId?: string
-  }) => Promise<{ filePath: string }>
+  synthesizeVoice?: (request: { text: string; voiceId?: string }) => Promise<{ filePath: string }>
   cleanupVoice?: (filePath: string) => void
   getFromId?: () => string | Promise<string>
+  /** 校验认领令牌是否由本扩展在本次事件中持有；缺省视为不可用（有令牌也拒绝）。 */
+  verifyRouteClaim?: (
+    token: string,
+    expect: { extensionId: string; conversationId: string }
+  ) => boolean
   now?: () => number
 }
 
@@ -66,6 +75,10 @@ export class ExtensionSendGateway {
   }) => Promise<{ filePath: string }>
   private readonly cleanupVoice?: (filePath: string) => void
   private readonly getFromId?: () => string | Promise<string>
+  private readonly verifyRouteClaim?: (
+    token: string,
+    expect: { extensionId: string; conversationId: string }
+  ) => boolean
   private readonly now: () => number
   private readonly sendHistory = new Map<string, number[]>()
 
@@ -77,6 +90,7 @@ export class ExtensionSendGateway {
     this.synthesizeVoice = dependencies.synthesizeVoice
     this.cleanupVoice = dependencies.cleanupVoice
     this.getFromId = dependencies.getFromId
+    this.verifyRouteClaim = dependencies.verifyRouteClaim
     this.now = dependencies.now ?? (() => Date.now())
   }
 
@@ -98,6 +112,7 @@ export class ExtensionSendGateway {
     if (context.conversationScope.length > 0 && !context.conversationScope.includes(to)) {
       throw new ExtensionError('PERMISSION_DENIED', '目标会话超出扩展声明的范围')
     }
+    this.assertRouteClaim(context, to, request.routeClaimToken)
     const at = normalizeAt(request?.at, to)
     this.assertRateLimit(context.extensionId)
 
@@ -153,6 +168,7 @@ export class ExtensionSendGateway {
     if (context.conversationScope.length > 0 && !context.conversationScope.includes(to)) {
       throw new ExtensionError('PERMISSION_DENIED', '目标会话超出扩展声明的范围')
     }
+    this.assertRouteClaim(context, to, request.routeClaimToken)
     const mediaPath = assertSendableMediaPath(
       request?.path,
       this.getExtensionDataRoot(context.extensionId),
@@ -212,6 +228,7 @@ export class ExtensionSendGateway {
     if (context.conversationScope.length > 0 && !context.conversationScope.includes(to)) {
       throw new ExtensionError('PERMISSION_DENIED', '目标会话超出扩展声明的范围')
     }
+    this.assertRouteClaim(context, to, request.routeClaimToken)
     const mediaPath = assertSendableMediaPath(
       request?.path,
       this.getExtensionDataRoot(context.extensionId),
@@ -271,6 +288,7 @@ export class ExtensionSendGateway {
     if (context.conversationScope.length > 0 && !context.conversationScope.includes(to)) {
       throw new ExtensionError('PERMISSION_DENIED', '目标会话超出扩展声明的范围')
     }
+    this.assertRouteClaim(context, to, request.routeClaimToken)
     const rawPath = String(request?.path || '').trim()
     const rawText = String(request?.text || '').trim()
     if (!rawPath && !rawText) {
@@ -348,7 +366,10 @@ export class ExtensionSendGateway {
       if (result.status === 'sent') {
         return { actionId: result.actionId, status: 'sent' }
       }
-      throw new ExtensionError(mapGatewayError(result.errorCode), result.reason || '微信语音发送失败')
+      throw new ExtensionError(
+        mapGatewayError(result.errorCode),
+        result.reason || '微信语音发送失败'
+      )
     } finally {
       if (synthesizedFile && this.cleanupVoice) {
         try {
@@ -357,6 +378,34 @@ export class ExtensionSendGateway {
           // 临时语音清理失败不影响主流程结果。
         }
       }
+    }
+  }
+
+  /**
+   * 认领校验放在频率检查和能力检查之前：没被认领的扩展不应该消耗发送配额，
+   * 否则一个乱插话的扩展能把同事件里真正认领的扩展挤到下一条。
+   */
+  private assertRouteClaim(
+    context: ExtensionSendContext,
+    conversationId: string,
+    token: string | undefined
+  ): void {
+    if (!context.requiresRouteClaim) return
+    const claim = String(token || '').trim()
+    if (!claim) {
+      throw new ExtensionError(
+        'ROUTE_CLAIM_INVALID',
+        '当前扩展未认领这条消息，不能向该会话发送；请通过 tm.routing.registerHandler 处理消息'
+      )
+    }
+    const ok =
+      typeof this.verifyRouteClaim === 'function' &&
+      this.verifyRouteClaim(claim, {
+        extensionId: context.extensionId,
+        conversationId
+      })
+    if (!ok) {
+      throw new ExtensionError('ROUTE_CLAIM_INVALID', '认领令牌无效或已过期')
     }
   }
 

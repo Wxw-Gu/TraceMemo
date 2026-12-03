@@ -19,6 +19,12 @@ import type {
   PinnedExtensionNavItem
 } from '../shared/extensions/types'
 import type { ExtensionTemplateStatus } from '../shared/extensions/templates'
+import type {
+  ExtensionRouteRecord,
+  ExtensionRoutingEntry,
+  ExtensionRoutingMode,
+  ExtensionRoutingSnapshot
+} from '../shared/extensions/routing'
 import {
   GroupReportExportRequest,
   GroupReportExportResult,
@@ -939,6 +945,26 @@ declare global {
         all?: boolean
       }) => Promise<{ changed: number }>
       clearExtensionNotifications: (extensionId?: string) => Promise<{ removed: number }>
+      getExtensionRoutingSnapshot: () => Promise<ExtensionRoutingSnapshot>
+      setExtensionRoutingEnabled: (enabled: boolean) => Promise<ExtensionRoutingSnapshot>
+      updateExtensionRoutingEntry: (payload: {
+        extensionId: string
+        mode?: ExtensionRoutingMode
+        priority?: number
+      }) => Promise<ExtensionRoutingSnapshot>
+      reorderExtensionRouting: (
+        entries: Array<Pick<ExtensionRoutingEntry, 'extensionId' | 'mode' | 'priority'>>
+      ) => Promise<ExtensionRoutingSnapshot>
+      resetExtensionRouting: () => Promise<ExtensionRoutingSnapshot>
+      listExtensionRoutingRecords: (limit?: number) => Promise<ExtensionRouteRecord[]>
+      clearExtensionRoutingRecords: () => Promise<{ cleared: true }>
+      simulateExtensionRouting: (payload: {
+        conversationId: string
+        text: string
+        mentionsMe: boolean
+        type?: string
+        ignoreScope?: boolean
+      }) => Promise<ExtensionRouteRecord>
       onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => () => void
     }
   }

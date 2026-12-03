@@ -99,12 +99,106 @@ function registerFallbackHandlers(tm) {
   tm.page.onRequest('testSend', unavailable)
 }
 
+const GROUP_BOT_SKIP_REASONS = {
+  disabled: '未触发：机器人总开关未开启',
+  not_group_peer: '未触发：仅处理群聊他人消息',
+  non_text: '未触发：不支持该消息类型',
+  delegated_to_douyin_sender: '未触发：抖音链接交由抖音搬运处理',
+  group_not_enabled: '未触发：会话未开启机器人',
+  direct_cooldown: '未触发：群聊冷却中',
+  trigger_not_matched: '未触发：未满足 @ 我或唤醒词条件',
+  ambient_zero_chance: '未触发：自然接话概率为 0',
+  ambient_cooldown: '未触发：自然接话冷却中',
+  ambient_skipped_by_chance: '未触发：自然接话未命中随机概率'
+}
+
+/** 包装 events.on 以捕获运行时注册的消息处理器，使独占路由 handle 能直接驱动回复。 */
+function wrapApiForRuntime(api, runtimeHandlers) {
+  if (!api || !api.events || typeof api.events.on !== 'function') return api
+  return {
+    ...api,
+    events: {
+      ...api.events,
+      on(name, handler) {
+        if (name === 'message.received' && typeof handler === 'function') {
+          runtimeHandlers.push(handler)
+        }
+        return api.events.on(name, handler)
+      }
+    }
+  }
+}
+
+/** 兜底路由：独占路由开启时宿主只调 handle 不广播 events.on，因此直接驱动捕获的处理器。 */
+function registerRoutingHandler(api, runtimeHandlers) {
+  if (!api || !api.routing || typeof api.routing.registerHandler !== 'function') return
+  if (!engine || typeof engine.evaluateIncomingMessage !== 'function') return
+  api.routing.registerHandler({
+    id: 'group-reply',
+    match: async (event) => {
+      if (typeof engine.activateBotRuntime !== 'function') {
+        return { claim: false, reason: '模板壳未接入回复运行时' }
+      }
+      let raw = null
+      try {
+        raw = await api.storage.get('config')
+      } catch {
+        return null
+      }
+      const config = engine.normalizeBotConfig(raw)
+      const evalConfig =
+        event && event.ignoreConversationScope === true
+          ? {
+              ...config,
+              groups: {
+                ...(config.groups || {}),
+                [event.conversationId]: {
+                  enabled: true,
+                  personaId: config.defaultPersonaId
+                }
+              }
+            }
+          : config
+      const verdict = engine.evaluateIncomingMessage(
+        event,
+        evalConfig,
+        event && event.simulated === true ? { now: Date.now(), lastReplyAt: 0 } : { now: Date.now() }
+      )
+      if (!verdict || verdict.shouldReply !== true) {
+        return {
+          claim: false,
+          reason: GROUP_BOT_SKIP_REASONS[verdict && verdict.reason] || '未触发：不符合回复条件'
+        }
+      }
+      return { claim: true, reason: `触发条件：${verdict.reason || 'unknown'}` }
+    },
+    handle: async (event, context) => {
+      if (!runtimeHandlers.length) {
+        api.log.warn(`群聊机器人认领消息 ${event.eventId}，但未注册消息处理运行时`)
+        return
+      }
+      for (const handler of runtimeHandlers) {
+        await handler(event, context)
+      }
+    }
+  })
+}
+
 function activate(api) {
+  const runtimeHandlers = []
   if (engine && typeof engine.activateBotRuntime === 'function') {
-    engine.activateBotRuntime(api, { resolveIncomingMediaText })
+    const wrapped = wrapApiForRuntime(api, runtimeHandlers)
+    const runtime = engine.activateBotRuntime(wrapped, { resolveIncomingMediaText })
+    if (runtime && typeof runtime.handleIncomingMessage === 'function' && runtimeHandlers.length === 0) {
+      runtimeHandlers.push((event, context) => runtime.handleIncomingMessage(event, context))
+    }
   } else {
     registerFallbackHandlers(api)
+    if (api && api.log && typeof api.log.warn === 'function') {
+      api.log.warn('群聊机器人回复运行时未接入，当前为模板壳模式')
+    }
   }
+  registerRoutingHandler(api, runtimeHandlers)
   if (api && api.log && typeof api.log.info === 'function') {
     api.log.info('群聊机器人已启动')
   }

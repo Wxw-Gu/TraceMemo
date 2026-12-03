@@ -19,6 +19,12 @@ export const EXTENSION_ERROR_CODES = [
   'LICENSE_REQUIRED',
   'DATABASE_NOT_READY',
   'SEND_NOT_SUPPORTED',
+  /** 实时消息路由：扩展未注册处理器 / 匹配失败 / 执行失败。 */
+  'ROUTING_NOT_SUPPORTED',
+  'MATCH_FAILED',
+  'ROUTE_EXECUTE_FAILED',
+  /** 发送未携带有效认领票据，或票据与账号 / 会话 / 事件 / 扩展不匹配。 */
+  'ROUTE_CLAIM_INVALID',
   'ACTION_TIMEOUT',
   'ACTION_FAILED',
   'RATE_LIMITED',
@@ -57,6 +63,10 @@ export const EXTENSION_ERROR_MESSAGES: Record<ExtensionErrorCode, string> = {
   LICENSE_REQUIRED: '需要有效授权',
   DATABASE_NOT_READY: '微信数据库尚未连接',
   SEND_NOT_SUPPORTED: '当前发送能力不支持该消息类型',
+  ROUTING_NOT_SUPPORTED: '该扩展未注册消息路由处理器',
+  MATCH_FAILED: '路由匹配阶段执行失败',
+  ROUTE_EXECUTE_FAILED: '路由执行失败',
+  ROUTE_CLAIM_INVALID: '发送缺少有效的认领票据',
   ACTION_TIMEOUT: '扩展处理超时',
   ACTION_FAILED: '扩展执行失败',
   RATE_LIMITED: '触发频率限制，请稍后再试',

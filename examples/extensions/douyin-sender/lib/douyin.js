@@ -316,11 +316,15 @@ function shouldHandle(event, config, cooldownUntil, now) {
 
   const url = extractDouyinUrl(event.text)
   if (!url) return { handle: false, url: null, reason: 'no_link' }
-  if (!inScope(event, settings)) return { handle: false, url, reason: 'scope' }
+  if (event.ignoreConversationScope !== true && !inScope(event, settings)) {
+    return { handle: false, url, reason: 'scope' }
+  }
 
-  const until = readCooldown(cooldownUntil, event.conversationId)
-  const timestamp = Number.isFinite(Number(now)) ? Number(now) : Date.now()
-  if (timestamp < until) return { handle: false, url, reason: 'cooldown' }
+  if (event.simulated !== true) {
+    const until = readCooldown(cooldownUntil, event.conversationId)
+    const timestamp = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+    if (timestamp < until) return { handle: false, url, reason: 'cooldown' }
+  }
 
   return { handle: true, url, reason: 'ok' }
 }

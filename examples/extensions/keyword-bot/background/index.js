@@ -146,6 +146,37 @@ function describeError(error) {
   return error && error.message ? error.message : String(error)
 }
 
+const KEYWORD_SKIP_REASONS = {
+  disabled: '未触发：扩展开关未开启',
+  self: '未触发：不处理自己发出的消息',
+  type: '未触发：只处理文字消息',
+  scope: '未触发：会话不在监听列表',
+  mention: '未触发：没有 @ 我',
+  no_match: '未触发：未命中关键词规则',
+  cooldown: '未触发：规则冷却中'
+}
+
+/** 匹配阶段只判断规则是否命中，回复与冷却记账留到 handle。 */
+async function matchMessage(event) {
+  try {
+    const config = await loadConfig()
+    if (config.executionMode === 'automation') {
+      return { claim: false, reason: '未触发：已切换为自动化规则模式' }
+    }
+    const verdict = shouldReply(event, config, cooldownUntil, Date.now())
+    if (!verdict.reply || !verdict.rule) {
+      return {
+        claim: false,
+        reason: KEYWORD_SKIP_REASONS[verdict.reason] || '未触发：不符合条件'
+      }
+    }
+    return { claim: true, reason: `命中关键词「${verdict.rule.keyword}」`, ruleId: verdict.rule.id }
+  } catch (error) {
+    tm.log.warn(`关键词匹配失败：${describeError(error)}`)
+    return null
+  }
+}
+
 async function onMessage(event) {
   try {
     const config = await loadConfig()
@@ -184,6 +215,15 @@ async function onMessage(event) {
 
 module.exports = function activate(api) {
   tm = api
+  // 路由 handler 与 events.on 同时注册：路由开启时只走 match/handle，
+  // 关闭时退回广播只走 onMessage，互斥不会重复回复。
+  if (tm.routing && typeof tm.routing.registerHandler === 'function') {
+    tm.routing.registerHandler({
+      id: 'keyword-rule',
+      match: (event) => matchMessage(event),
+      handle: (event) => onMessage(event)
+    })
+  }
   tm.events.on('message.received', onMessage)
 
   tm.automation.registerAction({

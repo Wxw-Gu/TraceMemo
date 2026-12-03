@@ -3,6 +3,7 @@ import {
   normalizeExtensionPermissions,
   type ExtensionPermission
 } from './permissions'
+import { isExtensionRoutingMode } from './routing'
 
 /**
  * 扩展 manifest v1。
@@ -103,6 +104,10 @@ export interface ExtensionManifest {
     pages: ExtensionPageContribution[]
     automationActions: ExtensionAutomationActionContribution[]
     navigation?: ExtensionNavigationContribution
+    /** 作者只声明"推荐"运行模式；宿主里的用户配置优先，扩展改不动它。 */
+    routing?: {
+      recommendedMode?: import('./routing').ExtensionRoutingMode
+    }
   }
 }
 
@@ -303,6 +308,18 @@ function parseAutomationActions(input: unknown): ExtensionAutomationActionContri
   return actions
 }
 
+/** 仅声明推荐模式；实际优先级由用户在本机配置，manifest 不能强制。 */
+function parseRouting(
+  input: unknown
+): ExtensionManifest['contributions']['routing'] | undefined | null {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const object = input as Record<string, unknown>
+  if (object.recommendedMode === undefined) return {}
+  if (!isExtensionRoutingMode(object.recommendedMode)) return null
+  return { recommendedMode: object.recommendedMode }
+}
+
 function parseNavigation(
   input: unknown,
   pages: readonly ExtensionPageContribution[]
@@ -419,6 +436,11 @@ export function parseExtensionManifest(
   if (automationActions === null) return fail('contributions.automationActions 不合法')
   const navigation = parseNavigation(contributionsObject.navigation, pages)
   if (navigation === null) return fail('contributions.navigation 不合法')
+  const routing = parseRouting(contributionsObject.routing)
+  if (routing === null)
+    return fail(
+      'contributions.routing 不合法（recommendedMode 只能是 exclusive / observer / fallback）'
+    )
 
   if ((pages.length > 0 || navigation !== undefined) && !entrypoints.page) {
     return fail('注册了页面或导航入口但缺少 entrypoints.page')
@@ -454,7 +476,8 @@ export function parseExtensionManifest(
     contributions: {
       pages,
       automationActions,
-      ...(navigation ? { navigation } : {})
+      ...(navigation ? { navigation } : {}),
+      ...(routing ? { routing } : {})
     }
   }
 

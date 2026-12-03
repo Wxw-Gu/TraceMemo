@@ -247,6 +247,8 @@ describe('extension lifecycle', { timeout: 20_000 }, () => {
       isGroup: true,
       mentionTargets: ['wxid_self']
     })
+    // 路由接管分发后是异步投递（要先问 match），等一个 tick 再断言。
+    await tick()
     const event = child.events()[0]
     expect(event).toBeTruthy()
     const envelope = event.envelope as { event: { mentionsMe: boolean; text: string } }
@@ -264,6 +266,7 @@ describe('extension lifecycle', { timeout: 20_000 }, () => {
       isGroup: true,
       mentionTargets: ['wxid_self']
     })
+    await tick()
     expect(child.events()).toHaveLength(1)
 
     const output = await manager.invokeAutomationAction(
@@ -308,6 +311,7 @@ describe('extension lifecycle', { timeout: 20_000 }, () => {
       isGroup: true,
       mentionTargets: []
     })
+    await tick()
     expect(child.events()).toHaveLength(1)
 
     const removed = await manager.uninstall('com.example.fixture-bot', true)
@@ -339,5 +343,132 @@ describe('extension lifecycle', { timeout: 20_000 }, () => {
       value: 1
     })
     expect(result.ok).toBe(true)
+  })
+
+  it('独占路由下页面手动发送放行，无令牌的实时事件偷发被拒绝，observer 模式不要求令牌', async () => {
+    const { manager, executeAction, children } = createManager()
+    await manager.initialize()
+    const source = createSourceExtension()
+    await manager.installFromDirectory(source)
+    const enabled = await manager.setEnabled('com.example.fixture-bot', true)
+    expect(enabled.success).toBe(true)
+
+    const child = children[0]
+    child.emit('message', {
+      type: 'routing-registered',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      id: 'fixture-route',
+      modes: []
+    })
+
+    // 未认领的实时事件路径偷发：必须被 ROUTE_CLAIM_INVALID 拦下。
+    child.emit('message', {
+      type: 'call',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      callId: 'call-event-no-claim',
+      method: 'wechat.send.text',
+      invocationSource: 'event',
+      params: { to: 'fixture-room@chatroom', text: '越权抢发' }
+    })
+    await tick()
+    const eventResult = child.sent.find(
+      (message) => message.type === 'call-result' && message.callId === 'call-event-no-claim'
+    )
+    expect(eventResult?.ok).toBe(false)
+    expect((eventResult?.error as { code?: string })?.code).toBe('ROUTE_CLAIM_INVALID')
+    expect(executeAction).not.toHaveBeenCalled()
+
+    // 页面测试发送：无实时消息认领上下文，应正常放行。
+    child.emit('message', {
+      type: 'call',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      callId: 'call-page-manual',
+      method: 'wechat.send.text',
+      invocationSource: 'page',
+      params: { to: 'fixture-room@chatroom', text: '页面手动测试' }
+    })
+    await tick()
+    const pageResult = child.sent.find(
+      (message) => message.type === 'call-result' && message.callId === 'call-page-manual'
+    )
+    expect(pageResult?.ok).toBe(true)
+    expect(executeAction).toHaveBeenCalledTimes(1)
+  })
+
+  it('observer 模式扩展在独占路由开启时发送不要求认领令牌', async () => {
+    const { manager, executeAction, children } = createManager()
+    await manager.initialize()
+    const source = createSourceExtension()
+    await manager.installFromDirectory(source)
+    await manager.setEnabled('com.example.fixture-bot', true)
+
+    const child = children[0]
+    child.emit('message', {
+      type: 'routing-registered',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      id: 'fixture-route',
+      modes: []
+    })
+    manager.updateRoutingEntry('com.example.fixture-bot', { mode: 'observer' })
+    child.emit('message', {
+      type: 'call',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      callId: 'call-observer',
+      method: 'wechat.send.text',
+      invocationSource: 'event',
+      params: { to: 'fixture-room@chatroom', text: '观察者通知' }
+    })
+    await tick()
+    const observerResult = child.sent.find(
+      (message) => message.type === 'call-result' && message.callId === 'call-observer'
+    )
+    expect(observerResult?.ok).toBe(true)
+    expect(executeAction).toHaveBeenCalledTimes(1)
+  })
+
+  it('simulateRouting 默认开启 ignoreConversationScope 并补齐群聊测试会话 ID', async () => {
+    const { manager, children } = createManager()
+    await manager.initialize()
+    const source = createSourceExtension()
+    await manager.installFromDirectory(source)
+    await manager.setEnabled('com.example.fixture-bot', true)
+
+    const child = children[0]
+    child.emit('message', {
+      type: 'routing-registered',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      id: 'fixture-route',
+      modes: []
+    })
+    const seenEvents: Array<Record<string, unknown>> = []
+    const origSend = child.send.bind(child)
+    child.send = (message: Record<string, unknown>) => {
+      origSend(message)
+      if (message.type === 'routing-match') {
+        seenEvents.push(message.event as Record<string, unknown>)
+        queueMicrotask(() => {
+          child.emit('message', {
+            type: 'routing-match-result',
+            version: EXTENSION_HOST_PROTOCOL_VERSION,
+            requestId: message.requestId,
+            ok: true,
+            claim: true,
+            reason: '命中测试'
+          })
+        })
+      }
+    }
+
+    const record = await manager.simulateRouting({
+      conversationId: '',
+      text: '@小助手 来点美女视频',
+      mentionsMe: true
+    })
+    expect(record.claimedBy).toBe('com.example.fixture-bot')
+    expect(seenEvents[0]).toMatchObject({
+      conversationId: 'simulate@chatroom',
+      simulated: true,
+      ignoreConversationScope: true
+    })
   })
 })

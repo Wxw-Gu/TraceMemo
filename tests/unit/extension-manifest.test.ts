@@ -29,6 +29,31 @@ describe('extension manifest', () => {
     expect(result.manifest?.contributions.automationActions).toEqual([])
   })
 
+  it('接受 contributions.routing.recommendedMode，并拒绝未知模式', () => {
+    const ok = parseExtensionManifest({
+      ...base,
+      contributions: { ...base.contributions, routing: { recommendedMode: 'observer' } }
+    })
+    expect(ok.ok).toBe(true)
+    expect(ok.manifest?.contributions.routing).toEqual({ recommendedMode: 'observer' })
+
+    const bad = parseExtensionManifest({
+      ...base,
+      contributions: { ...base.contributions, routing: { recommendedMode: 'priority' } }
+    })
+    expect(bad.ok).toBe(false)
+    expect(bad.message).toContain('contributions.routing')
+  })
+
+  it('routing 不带 recommendedMode 时也能通过', () => {
+    const result = parseExtensionManifest({
+      ...base,
+      contributions: { ...base.contributions, routing: {} }
+    })
+    expect(result.ok).toBe(true)
+    expect(result.manifest?.contributions.routing).toEqual({})
+  })
+
   it('拒绝保留前缀与大写 id', () => {
     expect(isValidExtensionId('com.tracememo.reader')).toBe(false)
     expect(isValidExtensionId('com.Example.Hello')).toBe(false)

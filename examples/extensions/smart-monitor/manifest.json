@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "com.example.smart-monitor",
   "name": "重要消息监控",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "apiVersion": "1",
   "minAppVersion": "2.7.0",
   "description": "实时监控指定微信群聊，按关键词、图片文字识别、语音转写与 AI 语义判断发现重要消息，写入应用内收件箱并提醒；只读监控，不发送任何消息。",
@@ -42,6 +42,9 @@
       "pageId": "inbox",
       "order": 5
     },
-    "automationActions": []
+    "automationActions": [],
+    "routing": {
+      "recommendedMode": "observer"
+    }
   }
 }

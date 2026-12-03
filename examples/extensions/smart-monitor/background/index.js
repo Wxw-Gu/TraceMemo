@@ -7,6 +7,7 @@
  */
 
 const { createEngine } = require('../lib/engine')
+const { selectRulesInScope } = require('../lib/matcher')
 const { runDryRun } = require('../lib/dry-run')
 const { JobRegistry } = require('../lib/jobs')
 const { LEVELS, MESSAGE_TYPES } = require('../lib/rules')
@@ -38,6 +39,21 @@ module.exports = async function activate(tm) {
   engine.prune()
   void engine.refreshCapabilities(true)
 
+  // 观察者默认模式：走广播即可。仍注册 handler，这样用户把它改成独占/兜底后
+  // 不会因为"没注册"而彻底收不到消息；match 与引擎用同一套范围筛选，不会空认领。
+  if (tm.routing && typeof tm.routing.registerHandler === 'function') {
+    tm.routing.registerHandler({
+      id: 'important-monitor',
+      match: (event) => {
+        const config = engine.getConfig()
+        if (!config || !config.enabled) return { claim: false, reason: '未触发：监控总开关未开启' }
+        const scoped = selectRulesInScope(config, event)
+        if (scoped.length === 0) return { claim: false, reason: '未触发：无匹配监控规则' }
+        return { claim: true, reason: `命中 ${scoped.length} 条监控规则` }
+      },
+      handle: (event) => engine.onEvent(event)
+    })
+  }
   tm.events.on('message.received', engine.onEvent)
 
   const pruneTimer = setInterval(() => engine.prune(), 60 * 60 * 1000)

@@ -26,6 +26,10 @@ export interface ExtensionMessageEvent {
   /** 真正 @ 到当前登录账号（来自 `atuserlist` ∩ 自身 username），不是正文里的 `@昵称`。 */
   mentionsMe: boolean
   timestamp: number
+  /** 为 true 表示来自「测试消息路由」的模拟事件，仅用于 match 阶段，不产生副作用。 */
+  simulated?: boolean
+  /** 模拟路由中忽略会话监听白名单，只测内容与优先级规则。 */
+  ignoreConversationScope?: boolean
 }
 
 /** 事件协议版本。未来的持久化队列 / 可靠投递必须保持向后兼容。 */
@@ -82,12 +86,34 @@ export interface BuildExtensionMessageEventInput {
   createTimeSeconds: number
 }
 
+/** 剥离 WCDB 群消息正文前拼入的 `senderId:\n` 前缀，避免破坏扩展指令与关键词匹配。 */
+export function stripGroupSenderPrefix(
+  rawText: string,
+  isGroup: boolean,
+  senderId?: string
+): string {
+  const value = String(rawText ?? '')
+  if (!isGroup || !value) return value
+  const sender = String(senderId ?? '').trim()
+  if (sender) {
+    const exactPrefix = `${sender}:`
+    if (value.startsWith(exactPrefix)) {
+      const rest = value.slice(exactPrefix.length)
+      if (/^\r?\n/.test(rest)) return rest.replace(/^\r?\n/, '')
+    }
+  }
+  return value.replace(/^[a-zA-Z0-9_-]{3,64}:\r?\n/, '')
+}
+
 export function buildExtensionMessageEvent(
   input: BuildExtensionMessageEventInput,
   encodeRef: (ref: ExtensionMessageRef) => string = encodeExtensionMessageRef
 ): ExtensionMessageEvent {
   const type = mapWechatMessageType(input.messageType)
-  const text = type === 'text' ? String(input.content ?? '') : ''
+  const text =
+    type === 'text'
+      ? stripGroupSenderPrefix(String(input.content ?? ''), input.isGroup, input.senderId)
+      : ''
   const timestamp = Math.round(input.createTimeSeconds * 1000)
   const messageRef = encodeRef({
     accountId: input.accountId,
@@ -123,15 +149,29 @@ export function shouldDeliverExtensionEvent(
   subscriptions: ExtensionSubscriptions | undefined,
   event: ExtensionMessageEvent
 ): boolean {
-  if (!subscriptions) return false
-  if (!subscriptions.includeSelf && event.isSelf) return false
-  if (subscriptions.requireMentionMe && !event.mentionsMe) return false
-  if (!subscriptions.messageTypes.includes(event.type)) return false
+  return describeSubscriptionSkip(subscriptions, event) === ''
+}
+
+/**
+ * 订阅过滤的**拒绝理由**，空串表示可以投递。
+ *
+ * 诊断页要回答「这条消息为什么没触发」，只给「被过滤了」不够：用户看到的是扩展
+ * 从路由记录里凭空消失。所以判定与理由必须出自同一处，避免两份真相漂移。
+ */
+export function describeSubscriptionSkip(
+  subscriptions: ExtensionSubscriptions | undefined,
+  event: ExtensionMessageEvent
+): string {
+  if (!subscriptions) return '未声明消息订阅'
+  if (!subscriptions.includeSelf && event.isSelf) return '不接收自己发送的消息'
+  if (subscriptions.requireMentionMe && !event.mentionsMe) return '订阅要求 @ 我，本条没有真正 @ 到我'
+  if (!subscriptions.messageTypes.includes(event.type)) return `订阅的消息类型不含「${event.type}」`
   if (
+    event.ignoreConversationScope !== true &&
     subscriptions.conversationIds.length > 0 &&
     !subscriptions.conversationIds.includes(event.conversationId)
   ) {
-    return false
+    return '会话不在订阅范围内'
   }
-  return true
+  return ''
 }

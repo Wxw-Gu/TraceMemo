@@ -160,6 +160,12 @@ import type {
   PinnedExtensionNavItem
 } from '../shared/extensions/types'
 import type { ExtensionTemplateStatus } from '../shared/extensions/templates'
+import type {
+  ExtensionRouteRecord,
+  ExtensionRoutingEntry,
+  ExtensionRoutingMode,
+  ExtensionRoutingSnapshot
+} from '../shared/extensions/routing'
 
 // 渲染器的自定义 API
 const api = {
@@ -308,8 +314,7 @@ const api = {
     ipcRenderer.invoke('extension:installPackage', packagePath),
   setExtensionEnabled: (extensionId: string, enabled: boolean): Promise<ExtensionOperationResult> =>
     ipcRenderer.invoke('extension:setEnabled', { id: extensionId, enabled }),
-  getExtensionHealth: (): Promise<ExtensionSystemHealth> =>
-    ipcRenderer.invoke('extension:health'),
+  getExtensionHealth: (): Promise<ExtensionSystemHealth> => ipcRenderer.invoke('extension:health'),
   grantExtensionPermissions: (
     extensionId: string,
     permissions: string[]
@@ -394,9 +399,37 @@ const api = {
     id?: string
     extensionId?: string
     all?: boolean
-  }): Promise<{ changed: number }> => ipcRenderer.invoke('extension:notificationsMarkRead', payload),
+  }): Promise<{ changed: number }> =>
+    ipcRenderer.invoke('extension:notificationsMarkRead', payload),
   clearExtensionNotifications: (extensionId?: string): Promise<{ removed: number }> =>
     ipcRenderer.invoke('extension:notificationsClear', extensionId),
+  getExtensionRoutingSnapshot: (): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingSnapshot'),
+  setExtensionRoutingEnabled: (enabled: boolean): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingSetEnabled', { enabled }),
+  updateExtensionRoutingEntry: (payload: {
+    extensionId: string
+    mode?: ExtensionRoutingMode
+    priority?: number
+  }): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingUpdateEntry', payload),
+  reorderExtensionRouting: (
+    entries: Array<Pick<ExtensionRoutingEntry, 'extensionId' | 'mode' | 'priority'>>
+  ): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingReorder', { entries }),
+  resetExtensionRouting: (): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingReset'),
+  listExtensionRoutingRecords: (limit?: number): Promise<ExtensionRouteRecord[]> =>
+    ipcRenderer.invoke('extension:routingRecords', { limit }),
+  clearExtensionRoutingRecords: (): Promise<{ cleared: true }> =>
+    ipcRenderer.invoke('extension:routingClearRecords'),
+  simulateExtensionRouting: (payload: {
+    conversationId: string
+    text: string
+    mentionsMe: boolean
+    type?: string
+    ignoreScope?: boolean
+  }): Promise<ExtensionRouteRecord> => ipcRenderer.invoke('extension:routingSimulate', payload),
   onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: ExtensionChangedEvent): void =>
       callback(payload)
@@ -458,7 +491,9 @@ const api = {
     return () => ipcRenderer.removeListener('knowledge:status', listener)
   },
   /** 立即返回已知快照，未知项由 `onConversationMessageCounts` 补齐；null 是未知不是 0。 */
-  getConversationMessageCounts: (conversationIds: string[]): Promise<ConversationMessageCountSnapshot> =>
+  getConversationMessageCounts: (
+    conversationIds: string[]
+  ): Promise<ConversationMessageCountSnapshot> =>
     ipcRenderer.invoke('knowledge:getConversationCounts', conversationIds),
   cancelConversationMessageCounts: (): Promise<void> =>
     ipcRenderer.invoke('knowledge:cancelConversationCounts'),
@@ -466,9 +501,7 @@ const api = {
     ipcRenderer.invoke('knowledge:getIndexScope'),
   setKnowledgeIndexScope: (scope: KnowledgeIndexScope): Promise<KnowledgeIndexScope> =>
     ipcRenderer.invoke('knowledge:setIndexScope', scope),
-  onConversationMessageCounts: (
-    callback: (entries: ConversationMessageCountEntry[]) => void
-  ) => {
+  onConversationMessageCounts: (callback: (entries: ConversationMessageCountEntry[]) => void) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
       entries: ConversationMessageCountEntry[]

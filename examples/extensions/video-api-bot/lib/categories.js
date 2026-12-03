@@ -228,7 +228,22 @@ const COMMAND_SUFFIX = '视频'
 const MAX_KEYWORD_LENGTH = 12
 /** 关键词字符白名单：只要字母、数字与汉字，杜绝 URL、路径、标点被带进请求。 */
 const KEYWORD_PATTERN = /^[\p{L}\p{N}]{1,12}$/u
-const LEADING_MENTION = /^@\S*\s+/
+const SENDER_PREFIX = /^[a-zA-Z0-9_-]{3,64}:(?:\r?\n|\s+)/
+/** 微信群 @ 提及后常带 U+2005 四分之一空格，昵称本身可能含普通空格，需优先按 U+2005 截断。 */
+const LEADING_MENTION_U2005 = /^@[^\u2005\r\n]+\u2005\s*/
+const LEADING_MENTION_SPACE = /^@\S+\s+/
+
+function stripLeadingMentions(input) {
+  let current = input
+  while (current.startsWith('@')) {
+    const next = LEADING_MENTION_U2005.test(current)
+      ? current.replace(LEADING_MENTION_U2005, '')
+      : current.replace(LEADING_MENTION_SPACE, '')
+    if (next === current) break
+    current = next.trimStart()
+  }
+  return current
+}
 
 /**
  * 从消息正文解析 `X视频` 指令，返回关键词与完整指令。
@@ -238,7 +253,8 @@ function parseKeywordCommand(inputText, suffix) {
   const tail = String(suffix || COMMAND_SUFFIX)
   let body = text(inputText)
   if (!body) return null
-  body = body.replace(LEADING_MENTION, '').trim()
+  body = body.replace(SENDER_PREFIX, '').trim()
+  body = stripLeadingMentions(body).trim()
   if (!body.endsWith(tail)) return null
   const keyword = body.slice(0, body.length - tail.length).trim()
   if (!KEYWORD_PATTERN.test(keyword)) return null

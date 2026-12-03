@@ -18,9 +18,11 @@ function selectRulesInScope(config, event) {
 
 function isRuleInScope(rule, event) {
   if (!rule || rule.enabled === false) return false
-  const groups = Array.isArray(rule.conversationIds) ? rule.conversationIds : []
-  // 空范围一律视为「不监控」：默认不监听全部群聊。
-  if (groups.length === 0 || !groups.includes(event.conversationId)) return false
+  if (event.ignoreConversationScope !== true) {
+    const groups = Array.isArray(rule.conversationIds) ? rule.conversationIds : []
+    // 空范围一律视为「不监控」：默认不监听全部群聊。
+    if (groups.length === 0 || !groups.includes(event.conversationId)) return false
+  }
   const types = Array.isArray(rule.messageTypes) ? rule.messageTypes : []
   if (!types.includes(event.type)) return false
   if (event.isSelf === true && rule.includeSelf !== true) return false

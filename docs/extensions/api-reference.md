@@ -156,7 +156,28 @@ await tm.wechat.send({ type: 'voice', to, text: '你好呀', voiceId?, dedupeKey
 // → { actionId, status: 'sent' }
 ```
 
-按顺序检查：权限 → 参数 → manifest 会话范围 → 频率 → 本机发送能力 → Pro 授权校验 → Action Gateway。任何一步不通过都抛带错误码的异常。
+按顺序检查：权限 → 参数 → manifest 会话范围 → 路由认领 → 频率 → 本机发送能力 → Pro 授权校验 → Action Gateway。任何一步不通过都抛带错误码的异常。
+
+独占路由开启且本扩展注册了 `tm.routing.registerHandler` 时，发送必须发生在 `handle` 期间
+（宿主自动附加 `claimToken`），否则抛 `ROUTE_CLAIM_INVALID`。
+
+### tm.routing.registerHandler
+
+```ts
+tm.routing.registerHandler({
+  id: 'video-keyword',
+  match(event, { timeoutMs }) {
+    // 只判断，不做任何副作用；几百毫秒内返回
+    return event.text.endsWith('视频') ? { claim: true, reason: '命中关键词' } : null
+  },
+  async handle(event, context) {
+    // 只有认领成功才会执行；期间 tm.wechat.send 自动带 context.claimToken
+  }
+})
+```
+
+模式与优先级由用户在「扩展 → 优先级管理」配置，manifest 只能给推荐值
+（`contributions.routing.recommendedMode`）。完整语义见[独占消息路由](./message-routing.md)。
 
 ### tm.ai.chat / tm.storage / tm.secrets / tm.automation / tm.capabilities / tm.log
 
@@ -191,5 +212,9 @@ await tm.wechat.send({ type: 'voice', to, text: '你好呀', voiceId?, dedupeKey
 | `ACTION_TIMEOUT` | 处理超时 |
 | `ACTION_FAILED` | 执行失败 |
 | `RATE_LIMITED` | 触发频率限制 |
+| `ROUTING_NOT_SUPPORTED` | 宿主未启用独占路由，或扩展未注册 routing handler |
+| `ROUTE_CLAIM_INVALID` | 未认领该消息 / 票据过期 / 票据与会话或扩展不匹配 |
+| `MATCH_FAILED` | 路由匹配阶段调用失败 |
+| `ROUTE_EXECUTE_FAILED` | 路由执行阶段调用失败 |
 | `INVALID_REQUEST` | 参数非法或恶意输入被拒绝 |
 | `STORAGE_LIMIT_EXCEEDED` | 存储或产出文件体积超限 |

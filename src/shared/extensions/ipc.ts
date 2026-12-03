@@ -42,6 +42,14 @@ export const EXTENSION_IPC = {
   notificationsSummary: 'extension:notificationsSummary',
   notificationsMarkRead: 'extension:notificationsMarkRead',
   notificationsClear: 'extension:notificationsClear',
+  routingSnapshot: 'extension:routingSnapshot',
+  routingSetEnabled: 'extension:routingSetEnabled',
+  routingUpdateEntry: 'extension:routingUpdateEntry',
+  routingReorder: 'extension:routingReorder',
+  routingReset: 'extension:routingReset',
+  routingRecords: 'extension:routingRecords',
+  routingClearRecords: 'extension:routingClearRecords',
+  routingSimulate: 'extension:routingSimulate',
   changed: 'extension:changed'
 } as const
 

@@ -27,17 +27,29 @@ function findTriggerCategory(body, config) {
   return resolved ? resolved.category : null
 }
 
-function evaluateTrigger({ event, config, now, duplicate = false, cooldowns, queueSize = 0 }) {
+function evaluateTrigger({
+  event,
+  config,
+  now,
+  duplicate = false,
+  cooldowns,
+  queueSize = 0,
+  ignoreScope = false
+}) {
   const reason = (code, detail) => ({ trigger: false, reason: code, message: REASONS[code] || '', detail: detail || '' })
+  const skipScope = ignoreScope === true || Boolean(event && event.ignoreConversationScope === true)
+  const simulated = Boolean(event && event.simulated === true)
 
   if (!config || config.enabled !== true) return reason('DISABLED')
   if (!event || event.type !== 'text') return reason('NOT_TEXT')
   if (event.isSelf === true) return reason('SELF')
   if (event.mentionsMe !== true) return reason('NOT_MENTIONED')
-  if (event.isGroup !== true) return reason('OUT_OF_SCOPE')
-  const conversationId = String(event.conversationId || '')
-  if (!conversationId || !(config.groups || []).includes(conversationId)) {
-    return reason('OUT_OF_SCOPE')
+  if (!skipScope) {
+    if (event.isGroup !== true) return reason('OUT_OF_SCOPE')
+    const conversationId = String(event.conversationId || '')
+    if (!conversationId || !(config.groups || []).includes(conversationId)) {
+      return reason('OUT_OF_SCOPE')
+    }
   }
 
   const resolved = resolveCommand(event.text, config)
@@ -45,18 +57,21 @@ function evaluateTrigger({ event, config, now, duplicate = false, cooldowns, que
   const category = resolved.category
   if (!category.enabled) return reason('CATEGORY_DISABLED', category.name)
 
-  if (duplicate) return reason('DUPLICATE')
-  if (cooldowns) {
-    const verdict = cooldowns.check(
-      { conversationId, senderId: String(event.senderId || '') },
-      now
-    )
-    if (!verdict.ok) {
-      return reason(verdict.reason, `${Math.ceil(verdict.waitMs / 1000)} 秒`)
+  if (!simulated) {
+    const conversationId = String(event.conversationId || '')
+    if (duplicate) return reason('DUPLICATE')
+    if (cooldowns) {
+      const verdict = cooldowns.check(
+        { conversationId, senderId: String(event.senderId || '') },
+        now
+      )
+      if (!verdict.ok) {
+        return reason(verdict.reason, `${Math.ceil(verdict.waitMs / 1000)} 秒`)
+      }
     }
+    const limit = Math.max(1, Math.trunc(Number(config.limits && config.limits.queueLimit) || 1))
+    if (queueSize >= limit) return reason('QUEUE_FULL')
   }
-  const limit = Math.max(1, Math.trunc(Number(config.limits && config.limits.queueLimit) || 1))
-  if (queueSize >= limit) return reason('QUEUE_FULL')
   return {
     trigger: true,
     reason: 'OK',
