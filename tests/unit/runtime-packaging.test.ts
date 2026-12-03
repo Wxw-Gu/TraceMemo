@@ -32,8 +32,13 @@ const { createBuilderConfig } = nodeRequire('../../scripts/build-macos-edition.c
     dmg: { artifactName: string }
   }
 }
-const { resolveEditionRoots, validateLicenseStatusRoute } = nodeRequire('../../scripts/prepare-macos-edition.cjs') as {
-  resolveEditionRoots: (projectRoot?: string, env?: NodeJS.ProcessEnv) => {
+const { resolveEditionRoots, validateLicenseStatusRoute } = nodeRequire(
+  '../../scripts/prepare-macos-edition.cjs'
+) as {
+  resolveEditionRoots: (
+    projectRoot?: string,
+    env?: NodeJS.ProcessEnv
+  ) => {
     stageRoot: string
     outputRoot: string
   }
@@ -275,7 +280,9 @@ describe('production runtime packaging', () => {
     const shared = join(resources, 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', 'ffmpeg')
     mkdirSync(dirname(shared), { recursive: true })
     writeFileSync(shared, 'existing shared binary')
-    expect(() => validateFfmpegRuntime(resources, 'darwin', 'public')).toThrow(/staged macOS ffmpeg/)
+    expect(() => validateFfmpegRuntime(resources, 'darwin', 'public')).toThrow(
+      /staged macOS ffmpeg/
+    )
     expect(readFileSync(shared, 'utf8')).toBe('existing shared binary')
   })
 
@@ -290,11 +297,16 @@ describe('production runtime packaging', () => {
     })
     expect(config.extraResources.map((item) => item.to)).toEqual([
       'resources',
+      'extension-templates',
       'app-update.yml',
       'skill/tracememo-reader'
     ])
     expect(config.extraResources[0].from).toBe(join(stageRoot, 'resources'))
-    expect(config.files).toContainEqual({ from: join(stageRoot, 'out'), to: 'out', filter: ['**/*'] })
+    expect(config.files).toContainEqual({
+      from: join(stageRoot, 'out'),
+      to: 'out',
+      filter: ['**/*']
+    })
     expect(config.files).toContain('package.json')
     expect(
       config.files.some(

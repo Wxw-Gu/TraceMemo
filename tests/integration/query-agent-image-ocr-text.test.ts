@@ -80,8 +80,8 @@ import {
   type QueryAgentProvider
 } from '../../src/main/services/query-agent-service'
 
-/** 与真实派生库同形：binding 主键 = `sourceMessageId(message)` = `local:<localId>`。 */
-const SELF_KEY = 'local:9001'
+/** 与真实派生库同形：binding 主键 = `sourceMessageId(message)`。 */
+const SELF_KEY = 'local:1789515015:9001'
 
 function coverage(overrides: Partial<ImageTextIndexCoverage> = {}): ImageTextIndexCoverage {
   return {

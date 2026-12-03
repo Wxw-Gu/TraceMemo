@@ -38,7 +38,18 @@ afterEach(async () => {
 
 /** 合法的 PNG 头（`detectSystemOcrImageFormat` 只认前 4 字节），尾部塞一个唯一序号。 */
 function pngBytes(seed: number): Buffer {
-  return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, seed & 0xff, (seed >> 8) & 0xff])
+  return Buffer.from([
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    seed & 0xff,
+    (seed >> 8) & 0xff
+  ])
 }
 
 function imageMessage(localId: number): chat.FormattedMessage {
@@ -76,7 +87,7 @@ function seedTerminal(store: ImageTextIndexStore, count: number, state: 'indexed
     store.putBinding({
       accountId: ACCOUNT,
       conversationId: CONVERSATION,
-      messageId: `local:${index}`,
+      messageId: `local:${1_700_000_000 + index}:${index}`,
       createTime: index,
       imageIdentity: `sha256:seeded-${index}`,
       artifactKey,
@@ -97,7 +108,7 @@ describe('增量更新：已有终态直接复用，只对新增/未完成做 OC
       store.putBinding({
         accountId: ACCOUNT,
         conversationId: CONVERSATION,
-        messageId: `local:${id}`,
+        messageId: `local:${1_700_000_000 + id}:${id}`,
         createTime: id,
         imageIdentity: '',
         artifactKey: `pending|${id}`,
@@ -144,7 +155,8 @@ describe('增量更新：已有终态直接复用，只对新增/未完成做 OC
         runtimeVersion: '1.2.0',
         language: 'zh-Hans-CN'
       }),
-      decryptService: () => ({ findImageFile: (md5) => `C:/fake/${md5}.dat`, decryptImage }) as never,
+      decryptService: () =>
+        ({ findImageFile: (md5) => `C:/fake/${md5}.dat`, decryptImage }) as never,
       recognize
     })
 

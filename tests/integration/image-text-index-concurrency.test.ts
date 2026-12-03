@@ -217,7 +217,7 @@ describe('并发契约', () => {
     expect(ocr.size).toBe(16)
     // 每条消息的文本必须等于**它自己那张图**的 seed —— 串图会立刻打挂这里。
     for (let id = 1; id <= 16; id += 1) {
-      expect(ocr.get(`local:${id}`)?.text).toBe(`TEXT_${id}`)
+      expect(ocr.get(`local:${1_700_000_000 + id}:${id}`)?.text).toBe(`TEXT_${id}`)
     }
     store.close()
     h.close()
@@ -360,7 +360,9 @@ describe('并发契约', () => {
     expect(status.progress.failed).toBe(1)
 
     const store = new ImageTextIndexStore(h.databasePath, ACCOUNT)
-    expect(store.getConversationOcr(CONVERSATION).get('local:6')?.text).toBe('TEXT_6')
+    expect(store.getConversationOcr(CONVERSATION).get(`local:${1_700_000_006}:6`)?.text).toBe(
+      'TEXT_6'
+    )
     store.close()
     h.close()
   })
@@ -389,7 +391,7 @@ describe('并发契约', () => {
       seed.putBinding({
         accountId: ACCOUNT,
         conversationId: CONVERSATION,
-        messageId: `local:${index}`,
+        messageId: `local:${1_700_000_000 + index}:${index}`,
         createTime: index,
         imageIdentity: `sha256:seeded-${index}`,
         artifactKey,

@@ -7,7 +7,6 @@ import { resolveHelperPath } from './msg-insert-switch-service'
 
 /**
  * 发送能力的唯一判定入口：授权、原生组件、库连接分开算，任一项不确定都不许开启。
- * 4290 的 JSON 本机可伪造，这里只是应用层门禁，真正的校验在原生 helper。
  */
 
 export type { CapabilityReasonCode }

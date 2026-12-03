@@ -118,7 +118,11 @@ function makeKnowledge() {
     waitForIndexingComplete: vi.fn(async () => false),
     lastPassDurationMs: vi.fn(() => 0),
     beginInteractiveQuery: vi.fn(),
-    endInteractiveQuery: vi.fn()
+    endInteractiveQuery: vi.fn(),
+    getConversationIndexStates: vi.fn(async () => ({
+      // 该群 Knowledge 索引完整，图片文字索引才是缺口。
+      [GROUP_MD5]: { state: 'ready', completeSnapshot: true }
+    }))
   } as never
 }
 
@@ -173,8 +177,12 @@ describe('图片文字索引 synthetic E2E（确定性，不依赖真模型）',
     const identity = decodeMessageRef(evidence.messageRef)
     expect(identity).toEqual({ conversationId: GROUP_MD5, messageId: '9001' })
     // 不能产生"OCR 消息"：证据集合里不存在任何非原始消息的身份
-    expect(result.evidence!.every((item) => decodeMessageRef(item.messageRef)?.messageId === '9001')).toBe(true)
-    expect(result.evidence!.some((item) => decodeMessageRef(item.messageRef)?.messageId === '9002')).toBe(false)
+    expect(
+      result.evidence!.every((item) => decodeMessageRef(item.messageRef)?.messageId === '9001')
+    ).toBe(true)
+    expect(
+      result.evidence!.some((item) => decodeMessageRef(item.messageRef)?.messageId === '9002')
+    ).toBe(false)
 
     // 内部前缀绝不泄露给用户（模型侧与 UI 侧都不允许）
     expect(evidence.text).not.toContain('图片文字：')
@@ -235,7 +243,9 @@ describe('图片文字索引 synthetic E2E（确定性，不依赖真模型）',
     })
 
     // 暴露给 UI 的证据保留来源语义与片段
-    const uiEvidence = agentResult.evidence.find((item) => item.messageRef === presentedEvidence.messageRef)
+    const uiEvidence = agentResult.evidence.find(
+      (item) => item.messageRef === presentedEvidence.messageRef
+    )
     expect(uiEvidence?.messageType).toBe('image')
     expect(uiEvidence?.derivedSource).toBe('image_ocr')
     expect(uiEvidence?.imageOcrText).toBe(OCR_TEXT)

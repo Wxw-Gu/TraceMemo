@@ -10,7 +10,10 @@ import {
   paginateQueriedMessages,
   type ResolvedExtensionMediaMessage
 } from '../../src/main/extensions/extension-media-gateway'
-import { HtmlRenderService, type RenderWindowAdapter } from '../../src/main/services/html-render-service'
+import {
+  HtmlRenderService,
+  type RenderWindowAdapter
+} from '../../src/main/services/html-render-service'
 import { encodeExtensionMessageRef } from '../../src/shared/extensions/media'
 import type { ExtensionQueriedMessage } from '../../src/shared/extensions/rpc'
 import type { ExtensionHostChild } from '../../src/main/extensions/extension-host'
@@ -326,7 +329,8 @@ describe('第二阶段端到端集成（AI 晨报、群聊机器人媒体解析�
           paginateQueriedMessages(allMessages, { ...req, limit: 2 })
       },
       media: {
-        batch: (req: Parameters<ExtensionMediaGateway['batch']>[1]) => mediaGateway.batch(extId, req)
+        batch: (req: Parameters<ExtensionMediaGateway['batch']>[1]) =>
+          mediaGateway.batch(extId, req)
       },
       ai: {
         chat: async () => ({
@@ -362,27 +366,83 @@ describe('第二阶段端到端集成（AI 晨报、群聊机器人媒体解析�
         }
       },
       automation: { registerAction: vi.fn() },
+      capabilities: {
+        get: async () => ({
+          permissions: extPerms,
+          databaseReady: true,
+          send: {
+            supported: true,
+            ready: true,
+            canSendImage: true,
+            licensed: true,
+            message: ''
+          },
+          ai: { configured: true, modelName: 'fixture-model' }
+        })
+      },
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
     }
 
+    // v2 重构后页面方法改为 tasks.save / digest.start / job.get / send.confirm。
     activateDigest(sdkShim)
-    const generate = pageHandlers.get('generateDigest')!
-    const result = (await generate({
-      groupIds: [groupId],
-      groupNames: { [groupId]: '产品测试群' },
-      windowHours: 24,
-      enableImageOcr: true,
-      enableVoiceTranscribe: true,
-      autoSendWechat: false
-    })) as Record<string, unknown>
+    // saveTasks 对新任务一律生成宿主 id，不保留传入 id；后续用返回的 task.id。
+    const saveTasks = pageHandlers.get('tasks.save')!
+    const saved = (await saveTasks({
+      task: { name: '发布验收任务', groupId, groupName: '产品测试群', range: { preset: 'last24h' } }
+    })) as { task: { id: string } }
+    const taskId = saved.task.id
+    expect(taskId).toBeTruthy()
 
-    expect(result.headline).toBe('发布前准备就绪')
-    expect(result.totalMessages).toBe(3)
-    expect(result.totalMediaResolved).toBe(2)
-    expect(result.sentToWechat).toBe(false)
-    expect(fs.existsSync(String(result.imagePath))).toBe(true)
-    expect(String(result.previewUrl || '')).toMatch(
-      /^tm-extension:\/\/com\.example\.morning-digest\/_data\/rendered\/morning-digest-/
+    const startDigest = pageHandlers.get('digest.start')!
+    const started = (await startDigest({ taskId })) as {
+      jobId: string
+    }
+    expect(started.jobId).toBeTruthy()
+
+    // 长任务以 job 运行；轮询 job.get 直到终态。
+    const getJob = pageHandlers.get('job.get')!
+    let digestId: string | null = null
+    let summary: Record<string, unknown> | null = null
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const job = (await getJob({ jobId: started.jobId })) as {
+        job: {
+          status: string
+          digestId: string | null
+          error?: unknown
+          result: Record<string, unknown> | null
+        } | null
+      }
+      if (!job.job) break
+      if (job.job.status === 'failed')
+        throw new Error(`晨报 job 失败: ${JSON.stringify(job.job.error)}`)
+      if (job.job.status === 'done') {
+        digestId = job.job.digestId
+        summary = job.job.result
+        break
+      }
+    }
+    expect(digestId).toBeTruthy()
+    expect(summary).not.toBeNull()
+    expect(summary!.headline).toBe('发布前准备就绪')
+    expect(summary!.totalMessages).toBe(3)
+    expect(summary!.sendStatus).toBe('none')
+
+    const getDigest = pageHandlers.get('digest.get')!
+    const digestResponse = (await getDigest({ digestId })) as {
+      digest: {
+        stats: { total: number; mediaSucceeded?: number; coverage?: { mediaFailed?: number } }
+        render: { parts: Array<{ path: string; previewUrl: string }> }
+        send: { status: string }
+      } | null
+    }
+    const digest = digestResponse.digest
+    expect(digest).not.toBeNull()
+    expect(digest!.stats.total).toBe(3)
+    expect(digest!.send.status).toBe('none')
+    expect(fs.existsSync(digest!.render.parts[0].path)).toBe(true)
+    expect(digest!.render.parts[0].previewUrl).toMatch(
+      /^tm-extension:\/\/com\.example\.morning-digest\/_data\/rendered\//
     )
     // 默认禁止自动发微信。
     expect(executeAction).not.toHaveBeenCalled()
@@ -390,9 +450,9 @@ describe('第二阶段端到端集成（AI 晨报、群聊机器人媒体解析�
     expect(manager.listNotifications(extId)).toHaveLength(1)
     expect(manager.getNotificationSummary().unpinnedUnread).toBe(1)
 
-    // 人工显式点击手动发送，经 Gateway 发送。
-    const sendLast = pageHandlers.get('sendLastDigest')!
-    await sendLast({ to: groupId })
+    // 人工显式确认发送（target=group），经 Gateway 发送。
+    const confirmSend = pageHandlers.get('send.confirm')!
+    await confirmSend({ digestId, target: 'group', confirmed: true })
     expect(executeAction).toHaveBeenCalledTimes(1)
 
     // 验证旧 v1 扩展（keyword-bot）向后兼容安装与启用。
@@ -403,7 +463,10 @@ describe('第二阶段端到端集成（AI 晨报、群聊机器人媒体解析�
   })
 
   it('群聊机器人升级模板按需解析图片 OCR 与语音转写，无权限时安全降级', async () => {
-    const botPath = path.resolve(process.cwd(), 'examples/extensions/group-chat-bot/background/index.js')
+    const botPath = path.resolve(
+      process.cwd(),
+      'examples/extensions/group-chat-bot/background/index.js'
+    )
     const botActivate = require(botPath)
     const resolveIncomingMediaText = botActivate.resolveIncomingMediaText as (
       tm: unknown,
@@ -513,7 +576,8 @@ describe('第二阶段端到端集成（AI 晨报、群聊机器人媒体解析�
 
     // 用户显式重新确认授权后立即可用。
     expect(
-      (await manager.grantPermissions('com.example.upgrade-guard', ['notifications.create'])).success
+      (await manager.grantPermissions('com.example.upgrade-guard', ['notifications.create']))
+        .success
     ).toBe(true)
     expect(
       manager.createNotification('com.example.upgrade-guard', { title: '授权后允许写入' }).deduped

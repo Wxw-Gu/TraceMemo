@@ -69,6 +69,10 @@ function temporaryDirectory(): string {
   return directory
 }
 
+function currentMonthDirectory(): string {
+  return new Date().toISOString().slice(0, 7)
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
   while (temporaryDirectories.length > 0) {
@@ -90,7 +94,7 @@ describe('macOS message-source send routing', () => {
     const root = temporaryDirectory()
     const filePath = join(root, 'fixture-image.png')
     writeFileSync(filePath, 'fixture-image')
-    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', '2026-11')
+    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', currentMonthDirectory())
     mkdirSync(imageTemp, { recursive: true })
     runtimeMocks.getSendMechanism.mockResolvedValue('tm-message-source-send')
     let stagedPath = ''
@@ -112,14 +116,19 @@ describe('macOS message-source send routing', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService(root).send({
-      type: 'image', to: 'fixture-contact', isGroup: false, filePath
+      type: 'image',
+      to: 'fixture-contact',
+      isGroup: false,
+      filePath
     })
 
     expect(result.success).toBe(true)
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(fetchMock.mock.calls[0][0]).toContain('/sendMsg')
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
-      type: 'image', to: 'fixture-contact', path: stagedPath
+      type: 'image',
+      to: 'fixture-contact',
+      path: stagedPath
     })
     expect(stagedPath).not.toBe(filePath)
     // 暂存图必须保留：微信在 /sendMsg 返回后才异步读取，立刻删除会让消息静默丢失。
@@ -130,7 +139,7 @@ describe('macOS message-source send routing', () => {
     const root = temporaryDirectory()
     const filePath = join(root, 'fixture-image.png')
     writeFileSync(filePath, 'fixture-image')
-    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', '2026-11')
+    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', currentMonthDirectory())
     mkdirSync(imageTemp, { recursive: true })
     const stale = join(imageTemp, 'tm-stale-0001.png')
     const fresh = join(imageTemp, 'tm-fresh-0001.png')
@@ -166,20 +175,24 @@ describe('macOS message-source send routing', () => {
     const root = temporaryDirectory()
     const filePath = join(root, 'fixture-image.png')
     writeFileSync(filePath, 'fixture-image')
-    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', '2026-11')
+    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', currentMonthDirectory())
     mkdirSync(imageTemp, { recursive: true })
     runtimeMocks.getSendMechanism.mockResolvedValue('tm-message-source-send')
     const fetchMock = vi.fn().mockImplementation(async (url: string) => ({
       ok: true,
       status: 200,
-      json: async () => String(url).endsWith('/sendMsg')
-        ? { code: 6, ok: false, message: 'IMAGE_PREPARATION_FAILED:0' }
-        : { code: 0, ok: true, message: 'sent' }
+      json: async () =>
+        String(url).endsWith('/sendMsg')
+          ? { code: 6, ok: false, message: 'IMAGE_PREPARATION_FAILED:0' }
+          : { code: 0, ok: true, message: 'sent' }
     }))
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService(root).send({
-      type: 'image', to: 'fixture-contact', isGroup: false, filePath
+      type: 'image',
+      to: 'fixture-contact',
+      isGroup: false,
+      filePath
     })
 
     expect(result.success).toBe(true)
@@ -199,14 +212,17 @@ describe('macOS message-source send routing', () => {
     const root = temporaryDirectory()
     const filePath = join(root, 'fixture-image.png')
     writeFileSync(filePath, 'fixture-image')
-    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', '2026-11')
+    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', currentMonthDirectory())
     mkdirSync(imageTemp, { recursive: true })
     runtimeMocks.getSendMechanism.mockResolvedValue('tm-message-source-send')
     const fetchMock = vi.fn().mockRejectedValue(new Error('request timed out'))
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService(root).send({
-      type: 'image', to: 'fixture-contact', isGroup: false, filePath
+      type: 'image',
+      to: 'fixture-contact',
+      isGroup: false,
+      filePath
     })
 
     expect(result.success).toBe(false)
@@ -219,7 +235,7 @@ describe('macOS message-source send routing', () => {
     const root = temporaryDirectory()
     const filePath = join(root, 'fixture-image.png')
     writeFileSync(filePath, 'fixture-image')
-    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', '2026-11')
+    const imageTemp = join(root, 'wxid_fixture_self', 'temp', 'ImageTemp', currentMonthDirectory())
     mkdirSync(imageTemp, { recursive: true })
     runtimeMocks.getSendMechanism.mockResolvedValue('native-msg-object')
     const fetchMock = vi.fn().mockResolvedValue({
@@ -230,7 +246,10 @@ describe('macOS message-source send routing', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService(root).send({
-      type: 'image', to: 'fixture-contact', isGroup: false, filePath
+      type: 'image',
+      to: 'fixture-contact',
+      isGroup: false,
+      filePath
     })
 
     expect(result.success).toBe(true)
@@ -287,14 +306,21 @@ describe('macOS message-source send routing', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService().send({
-      type: 'voice', to: 'fixture-contact', isGroup: false, filePath, durationMs: 1200
+      type: 'voice',
+      to: 'fixture-contact',
+      isGroup: false,
+      filePath,
+      durationMs: 1200
     })
 
     expect(result.success).toBe(true)
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(fetchMock.mock.calls[0][0]).toContain('/sendMsg')
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
-      type: 'voice', to: 'fixture-contact', voice_hex: expect.any(String), duration_ms: 1200
+      type: 'voice',
+      to: 'fixture-contact',
+      voice_hex: expect.any(String),
+      duration_ms: 1200
     })
   })
 
@@ -307,7 +333,11 @@ describe('macOS message-source send routing', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService().send({
-      type: 'voice', to: 'fixture-contact', isGroup: false, filePath, durationMs: 500
+      type: 'voice',
+      to: 'fixture-contact',
+      isGroup: false,
+      filePath,
+      durationMs: 500
     })
 
     expect(result.success).toBe(false)
@@ -324,7 +354,10 @@ describe('macOS message-source send routing', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService().send({
-      type: 'text', to: 'fixture-contact', isGroup: false, text: 'hello'
+      type: 'text',
+      to: 'fixture-contact',
+      isGroup: false,
+      text: 'hello'
     })
 
     expect(result.success).toBe(true)
@@ -344,7 +377,11 @@ describe('macOS message-source send routing', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await new PersonalWechatSendService().send({
-      type: 'voice', to: 'fixture-contact', isGroup: false, filePath, durationMs: 1200
+      type: 'voice',
+      to: 'fixture-contact',
+      isGroup: false,
+      filePath,
+      durationMs: 1200
     })
 
     expect(result.success).toBe(true)
@@ -506,7 +543,8 @@ describe('Windows request', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it('builds the unified voice request with sender wxid and duration', () => {    expect(
+  it('builds the unified voice request with sender wxid and duration', () => {
+    expect(
       buildWindowsWechatRequest(
         {
           to: 'wxid_fixture',
@@ -597,6 +635,8 @@ describe('personal WeChat runtime discovery', () => {
     expect(findWechatImagePath(root, new Date('2026-08-06'), 'wxid_fixture_self')).toBe(
       `${ownPath}${sep}`
     )
-    expect(findWechatImagePath(root, new Date('2026-08-06'), 'wxid_missing_account')).toBeUndefined()
+    expect(
+      findWechatImagePath(root, new Date('2026-08-06'), 'wxid_missing_account')
+    ).toBeUndefined()
   })
 })

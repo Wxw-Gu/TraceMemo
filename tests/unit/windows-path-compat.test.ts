@@ -45,18 +45,21 @@ describe('isPathInside — Windows 路径语义', () => {
     expect(isPathInside(root, path.join(root, 'media-cache', 'a.png'))).toBe(true)
   })
 
-  it('盘符大小写与目录大小写不同仍算内部', () => {
+  it.skipIf(process.platform !== 'win32')('盘符大小写与目录大小写不同仍算内部', () => {
     const upper = root.replace('C:', 'c:').toUpperCase()
     expect(isPathInside(upper, path.join(root, 'media-cache', 'a.png'))).toBe(true)
   })
 
-  it('混用正反斜杠仍算内部', () => {
-    expect(isPathInside(root, 'C:/Users/测试 用户/AppData/Roaming/tracememo/extensions-data/demo.ext/x.png')).toBe(
-      true
-    )
+  it.skipIf(process.platform !== 'win32')('混用正反斜杠仍算内部', () => {
+    expect(
+      isPathInside(
+        root,
+        'C:/Users/测试 用户/AppData/Roaming/tracememo/extensions-data/demo.ext/x.png'
+      )
+    ).toBe(true)
   })
 
-  it('尾部斜杠不影响判定', () => {
+  it.skipIf(process.platform !== 'win32')('尾部斜杠不影响判定', () => {
     expect(isPathInside(`${root}\\`, path.join(root, 'a.png'))).toBe(true)
   })
 
@@ -159,11 +162,18 @@ describe('扩展私有媒体 previewUrl — Windows 真实文件系统', () => {
     const deps = makeDeps(userData)
     const victimRoot = deps.paths.extensionDataDir('victim.ext')
     fs.ensureDirSync(path.join(victimRoot, 'media-cache'))
-    fs.writeFileSync(path.join(victimRoot, 'media-cache', 'secret.png'), Buffer.from('89504e470d0a1a0a', 'hex'))
+    fs.writeFileSync(
+      path.join(victimRoot, 'media-cache', 'secret.png'),
+      Buffer.from('89504e470d0a1a0a', 'hex')
+    )
 
     const attackerRoot = deps.paths.extensionDataDir('demo.ext')
     fs.ensureDirSync(attackerRoot)
-    fs.symlinkSync(path.join(victimRoot, 'media-cache'), path.join(attackerRoot, 'media-cache'), 'junction')
+    fs.symlinkSync(
+      path.join(victimRoot, 'media-cache'),
+      path.join(attackerRoot, 'media-cache'),
+      'junction'
+    )
 
     const resolved = await resolveExtensionProtocolFile(
       'tm-extension://demo.ext/_data/media-cache/secret.png',
