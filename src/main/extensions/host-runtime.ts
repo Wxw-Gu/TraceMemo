@@ -1,6 +1,7 @@
 /** 扩展后台进程入口；这个文件**跑在子进程里**，不是主进程：它只负责加载扩展代码、构造受限 SDK、 把请求转成白名单 RPC。 */
 import fs from 'node:fs'
 import path from 'node:path'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { validateActionInput as validateWithSchema } from '../../shared/extensions/action-schema'
 import {
@@ -11,13 +12,17 @@ import {
   type ExtensionHostCallResult,
   type ExtensionHostEvent,
   type ExtensionHostInboundMessage,
+  type ExtensionHostInvocationSource,
   type ExtensionHostPageRequest,
   type ExtensionHostInvokeAction,
   type ExtensionHostTestSend,
   type ExtensionHostOutboundMessage,
-  type ExtensionHostRegisterAction
+  type ExtensionHostRegisterAction,
+  type ExtensionHostRoutingMatch,
+  type ExtensionHostRoutingExecute
 } from '../../shared/extensions/rpc'
 import type { ExtensionMessageEvent } from '../../shared/extensions/events'
+import type { ExtensionRouteContext } from '../../shared/extensions/routing'
 
 type MessageHandler = (event: ExtensionMessageEvent) => void | Promise<void>
 
@@ -77,14 +82,44 @@ function callHost(
 ): Promise<unknown> {
   if (!activated) return Promise.reject(new Error('扩展尚未激活'))
   const callId = randomUUID()
+  const invocationSource = currentInvocationSource()
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingCalls.delete(callId)
       reject(Object.assign(new Error('宿主调用超时'), { code: 'ACTION_TIMEOUT' }))
     }, timeoutMs)
     pendingCalls.set(callId, { resolve, reject, timer })
-    post({ type: 'call', version: EXTENSION_HOST_PROTOCOL_VERSION, callId, method, params })
+    post({
+      type: 'call',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      callId,
+      method,
+      params,
+      invocationSource
+    })
   })
+}
+
+type RoutingRegistration = {
+  id: string
+  match: (event: ExtensionMessageEvent, context: { timeoutMs: number }) => unknown
+  handle: (event: ExtensionMessageEvent, context: ExtensionRouteContext) => unknown
+}
+
+const routingRegistrations = new Map<string, RoutingRegistration>()
+interface InvocationContext {
+  source: ExtensionHostInvocationSource
+  routeContext: ExtensionRouteContext | null
+}
+/** 按异步调用链隔离来源与认领票据，避免并发执行或异步任务互相覆盖。 */
+const invocationStorage = new AsyncLocalStorage<InvocationContext>()
+
+function currentInvocationSource(): ExtensionHostInvocationSource {
+  return invocationStorage.getStore()?.source ?? 'background'
+}
+
+function routeClaimToken(): string | undefined {
+  return invocationStorage.getStore()?.routeContext?.claimToken
 }
 
 const tm = {
@@ -129,6 +164,29 @@ const tm = {
       return (await callHost('secrets.has', { key })) as boolean
     }
   },
+  /**
+   * 独占路由协议。注册后该扩展不再走传统广播，必须由宿主在 match 阶段认领后
+   * 才会收到 execute；match 内禁止任何副作用（AI / 下载 / 发送 / 通知）。
+   */
+  routing: {
+    registerHandler(registration: RoutingRegistration): () => void {
+      const id = String(registration && registration.id ? registration.id : '').trim()
+      if (!id) throw new Error('routing.registerHandler 需要 id')
+      if (typeof registration.match !== 'function' || typeof registration.handle !== 'function') {
+        throw new Error('routing.registerHandler 需要 match 与 handle')
+      }
+      routingRegistrations.set(id, registration)
+      post({
+        type: 'routing-registered',
+        version: EXTENSION_HOST_PROTOCOL_VERSION,
+        id,
+        modes: []
+      })
+      return () => {
+        routingRegistrations.delete(id)
+      }
+    }
+  },
   events: {
     on(name: 'message.received', handler: MessageHandler): () => void {
       if (name !== 'message.received' || typeof handler !== 'function') return () => undefined
@@ -146,12 +204,84 @@ const tm = {
       startTime?: number
       endTime?: number
       limit?: number
-    }): Promise<{ messages: unknown[] }> {
+      cursor?: string
+      order?: 'asc' | 'desc'
+      types?: string[]
+    }): Promise<{ messages: unknown[]; nextCursor?: string; hasMore?: boolean }> {
       requirePermission('messages.query')
       const result = (await callHost('messages.query', { ...request }, 25_000)) as {
         messages: unknown[]
+        nextCursor?: string
+        hasMore?: boolean
       }
       return result
+    }
+  },
+  media: {
+    async readImage(request: { messageRef: string; quality?: 'original' | 'thumbnail' }) {
+      requirePermission('media.read')
+      return callHost('media.readImage', { ...request }, 20_000)
+    },
+    async readVoice(request: { messageRef: string }) {
+      requirePermission('media.read')
+      return callHost('media.readVoice', { ...request }, 25_000)
+    },
+    async readVideo(request: { messageRef: string }) {
+      requirePermission('media.read')
+      return callHost('media.readVideo', { ...request }, 35_000)
+    },
+    async ocrImage(request: { messageRef: string; language?: string; force?: boolean }) {
+      requirePermission('media.ocr')
+      return callHost('media.ocrImage', { ...request }, 30_000)
+    },
+    async transcribeVoice(request: { messageRef: string; force?: boolean; waitMs?: number }) {
+      requirePermission('media.transcribe')
+      return callHost('media.transcribeVoice', { ...request }, 35_000)
+    },
+    async analyzeImage(request: { messageRef: string; prompt?: string; force?: boolean }) {
+      requirePermission('ai.vision')
+      return callHost('media.analyzeImage', { ...request }, 65_000)
+    },
+    async batch(request: {
+      items: Array<{ op: string; messageRef: string; options?: Record<string, unknown> }>
+      concurrency?: number
+    }) {
+      return callHost('media.batch', { ...request }, 120_000)
+    }
+  },
+  render: {
+    async htmlToImage(request: {
+      html: string
+      css?: string
+      fileName?: string
+      width?: number
+      maxHeight?: number
+      backgroundColor?: string
+      timeoutMs?: number
+    }) {
+      requirePermission('render.html')
+      return callHost('render.htmlToImage', { ...request }, 50_000)
+    }
+  },
+  notifications: {
+    async create(request: {
+      title: string
+      body?: string
+      level?: 'info' | 'success' | 'warning' | 'error'
+      dedupeKey?: string
+      pageId?: string
+    }) {
+      requirePermission('notifications.create')
+      return callHost('notifications.create', { ...request }, 8_000)
+    },
+    async list() {
+      requirePermission('notifications.create')
+      const result = (await callHost('notifications.list', {}, 8_000)) as { items?: unknown[] }
+      return Array.isArray(result?.items) ? result.items : []
+    },
+    async markRead(request: { id?: string; all?: boolean } = {}) {
+      requirePermission('notifications.create')
+      return callHost('notifications.markRead', { ...request }, 8_000)
     }
   },
   wechat: {
@@ -164,6 +294,8 @@ const tm = {
       voiceId?: string
       at?: Record<string, string>
       dedupeKey?: string
+      /** 由宿主签发的认领票据；实时事件内的发送必须带，否则 Gateway 会拒绝。 */
+      routeClaimToken?: string
     }) {
       const type =
         request &&
@@ -179,7 +311,10 @@ const tm = {
             ...(request.path ? { path: request.path } : {}),
             ...(request.text ? { text: request.text } : {}),
             ...(request.voiceId ? { voiceId: request.voiceId } : {}),
-            ...(request.dedupeKey ? { dedupeKey: request.dedupeKey } : {})
+            ...(request.dedupeKey ? { dedupeKey: request.dedupeKey } : {}),
+            ...(request.routeClaimToken || routeClaimToken()
+              ? { routeClaimToken: request.routeClaimToken || routeClaimToken() }
+              : {})
           },
           150_000
         )) as {
@@ -194,7 +329,10 @@ const tm = {
           {
             to: request.to,
             path: request.path,
-            ...(request.dedupeKey ? { dedupeKey: request.dedupeKey } : {})
+            ...(request.dedupeKey ? { dedupeKey: request.dedupeKey } : {}),
+            ...(request.routeClaimToken || routeClaimToken()
+              ? { routeClaimToken: request.routeClaimToken || routeClaimToken() }
+              : {})
           },
           180_000
         )) as {
@@ -209,7 +347,10 @@ const tm = {
           to: request.to,
           text: request.text,
           ...(request.at ? { at: request.at } : {}),
-          ...(request.dedupeKey ? { dedupeKey: request.dedupeKey } : {})
+          ...(request.dedupeKey ? { dedupeKey: request.dedupeKey } : {}),
+          ...(request.routeClaimToken || routeClaimToken()
+            ? { routeClaimToken: request.routeClaimToken || routeClaimToken() }
+            : {})
         },
         20_000
       )) as {
@@ -222,6 +363,10 @@ const tm = {
     async chat(messages: Array<{ role: string; content: string }>) {
       requirePermission('ai.chat')
       return (await callHost('ai.chat', { messages }, 60_000)) as { text: string }
+    },
+    async analyzeImage(request: { messageRef: string; prompt?: string; force?: boolean }) {
+      requirePermission('ai.vision')
+      return callHost('media.analyzeImage', { ...request }, 65_000)
     }
   },
   storage: {
@@ -352,11 +497,12 @@ async function activate(message: ExtensionHostActivate): Promise<void> {
     return
   }
   try {
+    // 宿主在发送 activate 前已监听 RPC；激活函数需要能立刻读 storage / capabilities。
+    activated = true
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const loaded = require(entry) as unknown
     const activator = pickExportedActivator(loaded)
     if (activator) await activator(tm)
-    activated = true
     post({ type: 'activated', version: EXTENSION_HOST_PROTOCOL_VERSION, ok: true })
   } catch (error) {
     activated = false
@@ -376,7 +522,9 @@ async function dispatchEvent(message: ExtensionHostEvent): Promise<void> {
   if (!activated) return
   for (const handler of eventHandlers) {
     try {
-      await withTimeout(Promise.resolve(handler(message.envelope.event)), 10_000)
+      await invocationStorage.run({ source: 'event', routeContext: null }, () =>
+        withTimeout(Promise.resolve(handler(message.envelope.event)), 10_000)
+      )
     } catch (error) {
       sendLog('error', `消息处理失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -408,9 +556,11 @@ async function handlePageRequest(message: ExtensionHostPageRequest): Promise<voi
     return
   }
   try {
-    const raw = await withTimeout(
-      Promise.resolve(handler(message.params ?? {})),
-      Math.max(1_000, Math.min(message.timeoutMs - 500, 90_000))
+    const raw = await invocationStorage.run({ source: 'page', routeContext: null }, () =>
+      withTimeout(
+        Promise.resolve(handler(message.params ?? {})),
+        Math.max(1_000, Math.min(message.timeoutMs - 500, 90_000))
+      )
     )
     // 只允许纯 JSON：函数、循环引用、类实例都在这一步被拒绝。
     const serialized = JSON.stringify(raw ?? null)
@@ -452,9 +602,11 @@ async function invokeAction(message: ExtensionHostInvokeAction): Promise<void> {
   }
   try {
     validateActionInput(definition.inputSchema, message.input)
-    const raw = await withTimeout(
-      Promise.resolve(definition.handler(message.input)),
-      Math.max(1_000, Math.min(message.timeoutMs - 500, 60_000))
+    const raw = await invocationStorage.run({ source: 'action', routeContext: null }, () =>
+      withTimeout(
+        Promise.resolve(definition.handler(message.input)),
+        Math.max(1_000, Math.min(message.timeoutMs - 500, 60_000))
+      )
     )
     const output = normalizeActionOutput(raw)
     post({
@@ -548,6 +700,12 @@ process.on('message', (raw: unknown) => {
     case 'page-request':
       void handlePageRequest(message)
       return
+    case 'routing-match':
+      void handleRoutingMatch(message)
+      return
+    case 'routing-execute':
+      void handleRoutingExecute(message)
+      return
     case 'call-result': {
       const result = message as ExtensionHostCallResult
       const pending = pendingCalls.get(result.callId)
@@ -570,6 +728,105 @@ process.on('message', (raw: unknown) => {
   }
 })
 
+/**
+ * 阶段一。任何异常都按"未认领"回执，绝不让 match 里的错误影响其他扩展；
+ * 超时由宿主兜底，这里也再套一层，避免扩展卡死整条链路。
+ */
+async function handleRoutingMatch(message: ExtensionHostRoutingMatch): Promise<void> {
+  const registration = firstRoutingRegistration()
+  if (!registration) {
+    post({
+      type: 'routing-match-result',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      requestId: message.requestId,
+      ok: false,
+      error: { code: 'ROUTING_NOT_SUPPORTED', message: '扩展未注册路由处理器' }
+    })
+    return
+  }
+  try {
+    const verdict = (await withTimeout(
+      Promise.resolve(registration.match(message.event, { timeoutMs: message.timeoutMs })),
+      Math.max(50, message.timeoutMs)
+    )) as { claim?: unknown; reason?: unknown } | undefined
+    // 只写 reason 却漏写 claim 字段时提醒一次；显式返回 claim: false 属正常拒绝理由。
+    if (
+      verdict &&
+      verdict.claim === undefined &&
+      typeof verdict.reason === 'string' &&
+      verdict.reason
+    ) {
+      console.warn(
+        `[ExtensionRouting] ${extensionId} 的 match 返回了 reason 但缺少 claim 字段，按未认领处理`
+      )
+    }
+    post({
+      type: 'routing-match-result',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      requestId: message.requestId,
+      ok: true,
+      claim: verdict ? verdict.claim === true : false,
+      reason: verdict && typeof verdict.reason === 'string' ? verdict.reason.slice(0, 200) : ''
+    })
+  } catch (error) {
+    post({
+      type: 'routing-match-result',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      requestId: message.requestId,
+      ok: false,
+      error: {
+        code: 'MATCH_FAILED',
+        message: error instanceof Error ? error.message.slice(0, 200) : '匹配失败'
+      }
+    })
+  }
+}
+
+/** 阶段二。通过 AsyncLocalStorage 沿异步调用链传播认领上下文，不因并发或异步任务清空。 */
+async function handleRoutingExecute(message: ExtensionHostRoutingExecute): Promise<void> {
+  const registration = firstRoutingRegistration()
+  if (!registration) {
+    post({
+      type: 'routing-execute-result',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      requestId: message.requestId,
+      ok: false,
+      error: { code: 'ROUTING_NOT_SUPPORTED', message: '扩展未注册路由处理器' }
+    })
+    return
+  }
+  try {
+    await invocationStorage.run({ source: 'route', routeContext: message.context }, () =>
+      withTimeout(
+        Promise.resolve(registration.handle(message.event, message.context)),
+        Math.max(1_000, message.timeoutMs)
+      )
+    )
+    post({
+      type: 'routing-execute-result',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      requestId: message.requestId,
+      ok: true
+    })
+  } catch (error) {
+    post({
+      type: 'routing-execute-result',
+      version: EXTENSION_HOST_PROTOCOL_VERSION,
+      requestId: message.requestId,
+      ok: false,
+      error: {
+        code: 'ROUTE_EXECUTE_FAILED',
+        message: error instanceof Error ? error.message.slice(0, 200) : '执行失败'
+      }
+    })
+  }
+}
+
+function firstRoutingRegistration(): RoutingRegistration | null {
+  for (const registration of routingRegistrations.values()) return registration
+  return null
+}
+
 async function dispatchTestSend(message: ExtensionHostTestSend): Promise<void> {
   const handler = (
     globalThis as typeof globalThis & {
@@ -587,7 +844,9 @@ async function dispatchTestSend(message: ExtensionHostTestSend): Promise<void> {
     return
   }
   try {
-    const result = await handler(message.params)
+    const result = await invocationStorage.run({ source: 'test', routeContext: null }, () =>
+      handler(message.params)
+    )
     post({
       type: 'test-result',
       version: EXTENSION_HOST_PROTOCOL_VERSION,

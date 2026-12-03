@@ -67,7 +67,7 @@ export interface MacWechatRuntimeManifest {
   tmSendSourceSha256: string
   addressProfileSha256: string
   supportedWechatVersions: string[]
-  capabilities: Array<'text' | 'image' | 'voice' | 'file'>
+  capabilities: Array<'text' | 'image' | 'voice' | 'file' | 'download_image'>
   capabilitiesByVersion?: Record<
     string,
     {
@@ -103,6 +103,7 @@ export interface MacWechatBindingStatus {
   canSendText?: boolean
   canSendImage?: boolean
   canSendVoice?: boolean
+  canDownloadImage?: boolean
   attachCount: number
   lastAttachAt?: string
   lastDetachReason?: string

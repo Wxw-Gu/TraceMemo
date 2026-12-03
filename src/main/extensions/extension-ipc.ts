@@ -7,11 +7,14 @@ import type {
   ExtensionInstallResult,
   ExtensionProjectResult,
   ExtensionLogEntry,
+  ExtensionNotificationItem,
+  ExtensionNotificationSummary,
   ExtensionOperationResult,
   ExtensionPageDescriptor,
   ExtensionPageRequest,
   ExtensionPageResponse,
-  InstalledExtension
+  InstalledExtension,
+  PinnedExtensionNavItem
 } from '../../shared/extensions/types'
 import type { ExtensionManager } from './extension-manager'
 import type { ExtensionPaths } from './extension-paths'
@@ -366,6 +369,196 @@ export function registerExtensionIpc(options: ExtensionIpcOptions): void {
       fs.ensureDirSync(directory)
       const error = await shell.openPath(directory)
       return error ? { success: false, error } : { success: true }
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.pinnedNavigation,
+    guard((): PinnedExtensionNavItem[] => manager().listPinnedNavigation())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.pinNavigation,
+    guard((payload: unknown): ExtensionOperationResult => {
+      const input = (payload ?? {}) as { id?: unknown; pageId?: unknown }
+      const pageId =
+        typeof input.pageId === 'string' && input.pageId.trim() ? input.pageId.trim() : undefined
+      return manager().pinNavigation(requireId(input.id), pageId)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.unpinNavigation,
+    guard(
+      (extensionId: unknown): ExtensionOperationResult =>
+        manager().unpinNavigation(requireId(extensionId))
+    )
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.reorderNavigation,
+    guard((extensionIds: unknown): ExtensionOperationResult => {
+      const ids = Array.isArray(extensionIds)
+        ? extensionIds.filter((item): item is string => typeof item === 'string')
+        : []
+      return manager().reorderPinnedNavigation(ids)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsList,
+    guard((extensionId?: unknown): ExtensionNotificationItem[] => {
+      const id =
+        typeof extensionId === 'string' && extensionId.trim() ? requireId(extensionId) : undefined
+      return manager().listNotifications(id)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsSummary,
+    guard((): ExtensionNotificationSummary => manager().getNotificationSummary())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsMarkRead,
+    guard((payload: unknown): { changed: number } => {
+      const input = (payload ?? {}) as { id?: unknown; extensionId?: unknown; all?: unknown }
+      const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined
+      const extensionId =
+        typeof input.extensionId === 'string' && input.extensionId.trim()
+          ? requireId(input.extensionId)
+          : undefined
+      return {
+        changed: manager().markNotificationsRead({
+          ...(id ? { id } : {}),
+          ...(extensionId ? { extensionId } : {}),
+          all: input.all === true
+        })
+      }
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingSnapshot,
+    guard(() => manager().getRoutingSnapshot())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingSetEnabled,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as { enabled?: unknown }
+      return manager().setRoutingEnabled(input.enabled === true)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingUpdateEntry,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as {
+        extensionId?: unknown
+        mode?: unknown
+        priority?: unknown
+      }
+      const mode =
+        typeof input.mode === 'string' && ['exclusive', 'observer', 'fallback'].includes(input.mode)
+          ? (input.mode as 'exclusive' | 'observer' | 'fallback')
+          : undefined
+      const priority = Number.isFinite(Number(input.priority))
+        ? Math.trunc(Number(input.priority))
+        : undefined
+      return manager().updateRoutingEntry(requireId(input.extensionId), {
+        ...(mode ? { mode } : {}),
+        ...(priority === undefined ? {} : { priority })
+      })
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingReorder,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as { entries?: unknown }
+      const entries = Array.isArray(input.entries)
+        ? input.entries
+            .filter((entry): entry is Record<string, unknown> =>
+              Boolean(entry && typeof entry === 'object')
+            )
+            .map((entry) => ({
+              extensionId: requireId(entry.extensionId),
+              mode:
+                typeof entry.mode === 'string' &&
+                ['exclusive', 'observer', 'fallback'].includes(entry.mode)
+                  ? (entry.mode as 'exclusive' | 'observer' | 'fallback')
+                  : 'exclusive',
+              priority: Number.isFinite(Number(entry.priority))
+                ? Math.trunc(Number(entry.priority))
+                : 999
+            }))
+        : []
+      return manager().reorderRouting(entries)
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingReset,
+    guard(() => manager().resetRouting())
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingRecords,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as { limit?: unknown }
+      const limit = Number.isFinite(Number(input.limit)) ? Math.trunc(Number(input.limit)) : 50
+      return manager().listRoutingRecords(Math.max(1, Math.min(limit, 200)))
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingClearRecords,
+    guard(() => {
+      manager().clearRoutingRecords()
+      return { cleared: true }
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.routingSimulate,
+    guard((payload: unknown) => {
+      const input = (payload ?? {}) as {
+        conversationId?: unknown
+        text?: unknown
+        mentionsMe?: unknown
+        type?: unknown
+        ignoreScope?: unknown
+      }
+      const allowed = ['text', 'image', 'voice', 'video', 'link', 'file', 'system', 'sticker']
+      return manager().simulateRouting({
+        conversationId: typeof input.conversationId === 'string' ? input.conversationId : '',
+        text: typeof input.text === 'string' ? input.text : '',
+        mentionsMe: input.mentionsMe === true,
+        ignoreScope: input.ignoreScope !== false,
+        ...(typeof input.type === 'string' && allowed.includes(input.type)
+          ? {
+              type: input.type as
+                | 'text'
+                | 'image'
+                | 'voice'
+                | 'video'
+                | 'link'
+                | 'file'
+                | 'system'
+                | 'sticker'
+            }
+          : {})
+      })
+    })
+  )
+
+  ipcMain.handle(
+    EXTENSION_IPC.notificationsClear,
+    guard((extensionId?: unknown): { removed: number } => {
+      const id =
+        typeof extensionId === 'string' && extensionId.trim() ? requireId(extensionId) : undefined
+      return { removed: manager().clearNotifications(id) }
     })
   )
 }

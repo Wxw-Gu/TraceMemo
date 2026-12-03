@@ -50,6 +50,10 @@ const DEFAULT_READ_LIMIT = 50
 const DEFAULT_DEDUP_TTL_MS = 5 * 60 * 1000
 /** dedup 容量上限，防止长时间运行后无限增长。 */
 const DEFAULT_DEDUP_MAX_ENTRIES = 5_000
+/** 未稳定发送行的重试间隔与最大等待时间，避免把写库中间态误判为对方来信。 */
+const DEFAULT_SETTLE_RETRY_MS = 400
+const DEFAULT_MAX_SETTLE_WAIT_MS = 2_000
+const SYSTEM_MESSAGE_TYPES = new Set([10000, 10002])
 
 /**
  * 规范化后的入站消息。
@@ -101,6 +105,8 @@ export interface MessageListenerStats {
   delivered: number
   /** 因 dedup 被丢弃的重复投递数。 */
   deduped: number
+  /** 单个会话回读失败的次数（不中断同批其他会话）。 */
+  failedReadbacks: number
 }
 
 export interface MessageListenerOptions {
@@ -110,6 +116,8 @@ export interface MessageListenerOptions {
   readLimit?: number
   dedupTtlMs?: number
   dedupMaxEntries?: number
+  settleRetryMs?: number
+  maxSettleWaitMs?: number
 }
 
 /**
@@ -187,6 +195,65 @@ export function decodeSourcePayload(value: unknown): string | undefined {
 }
 
 /**
+ * 把 WCDB 行规范化为克制的 DTO。返回 null 表示这条行缺关键标识，无法投递。
+ *
+ * 纯函数，**唯一**的规范化实现：实时回读与数据库回补都走这里，
+ * 避免两条路径对同一条消息给出不同字段。
+ */
+export function normalizeIncomingMessage(
+  sessionUsername: string,
+  message: Wcdb4Message
+): NormalizedIncomingMessage | null {
+  const localId = message.mesLocalID === undefined ? '' : String(message.mesLocalID)
+  if (!localId) return null
+
+  const createTime = Number(message.msgCreateTime) || 0
+  if (!createTime) return null
+
+  const raw = (message.raw ?? {}) as Record<string, unknown>
+  const source = decodeSourcePayload(raw.source)
+  const senderId = message.sender ? String(message.sender) : undefined
+
+  return {
+    sessionId: sessionUsername,
+    localId,
+    serverId: message.serverId ? String(message.serverId) : undefined,
+    createTime,
+    messageType: Number(message.messageType) || 0,
+    // `mesDes === 0` 是自己发送。不用昵称 / sender 文本 / content / username 前缀判断。
+    isSelf: Number(message.mesDes) === 0,
+    senderId,
+    senderNickname: message.senderNickname ? String(message.senderNickname) : undefined,
+    content: message.msgContent ? String(message.msgContent) : undefined,
+    source,
+    isGroup: sessionUsername.endsWith('@chatroom'),
+    mentionTargets: extractMentionTargets(source)
+  }
+}
+
+/**
+ * 判断消息是否处于微信两阶段写库的中间态（发送中或尚未回填发送者与 server_id）。
+ * 提前投递会把未稳定的本人发出行误判为 isSelf=false 并锁死去重键。
+ */
+export function isMessageIdentityUnsettled(
+  message: Wcdb4Message,
+  normalized: NormalizedIncomingMessage
+): boolean {
+  if (normalized.isSelf) return false
+  if (SYSTEM_MESSAGE_TYPES.has(normalized.messageType)) return false
+
+  const raw = (message.raw ?? {}) as Record<string, unknown>
+  const status = raw.status !== undefined && raw.status !== null ? Number(raw.status) : NaN
+  if (status === 1) return true
+
+  const serverId = String(normalized.serverId ?? '').trim()
+  if (!serverId || serverId === '0') return true
+
+  if (!normalized.senderId) return true
+  return false
+}
+
+/**
  * 实时消息监听。
  *
  * ⚠️ **已知 BLOCKER（必须如实标注）**：
@@ -216,7 +283,10 @@ export class MessageListenerService {
    * 120ms 内收到 `A B A C B` 必须回读 A/B/C 三个，绝不能「最后一个 wins」。
    */
   private readonly pendingSessions = new Set<string>()
+  private readonly pendingUnsettled = new Map<string, number>()
+  private readonly settleSessions = new Set<string>()
   private coalesceTimer: ReturnType<typeof setTimeout> | null = null
+  private settleTimer: ReturnType<typeof setTimeout> | null = null
   private readbackInFlight = false
   private pendingReadback = false
   private disposed = false
@@ -227,13 +297,16 @@ export class MessageListenerService {
   private readonly readLimit: number
   private readonly dedupTtlMs: number
   private readonly dedupMaxEntries: number
+  private readonly settleRetryMs: number
+  private readonly maxSettleWaitMs: number
 
   private counters: MessageListenerStats = {
     nativeEvents: 0,
     coalescedEvents: 0,
     readbacks: 0,
     delivered: 0,
-    deduped: 0
+    deduped: 0,
+    failedReadbacks: 0
   }
 
   constructor(
@@ -246,6 +319,8 @@ export class MessageListenerService {
     this.readLimit = options.readLimit ?? DEFAULT_READ_LIMIT
     this.dedupTtlMs = options.dedupTtlMs ?? DEFAULT_DEDUP_TTL_MS
     this.dedupMaxEntries = options.dedupMaxEntries ?? DEFAULT_DEDUP_MAX_ENTRIES
+    this.settleRetryMs = options.settleRetryMs ?? DEFAULT_SETTLE_RETRY_MS
+    this.maxSettleWaitMs = options.maxSettleWaitMs ?? DEFAULT_MAX_SETTLE_WAIT_MS
   }
 
   /**
@@ -268,8 +343,14 @@ export class MessageListenerService {
       clearTimeout(this.coalesceTimer)
       this.coalesceTimer = null
     }
+    if (this.settleTimer) {
+      clearTimeout(this.settleTimer)
+      this.settleTimer = null
+    }
     this.listeners.clear()
     this.seen.clear()
+    this.pendingUnsettled.clear()
+    this.settleSessions.clear()
   }
 
   /**
@@ -323,12 +404,27 @@ export class MessageListenerService {
     try {
       let delivered = 0
       let sessions = 0
+      let failures = 0
 
       if (preciseSessions.length > 0) {
         for (const sessionId of preciseSessions) {
           if (this.disposed) return
-          delivered += await this.readbackSession(sessionId)
-          sessions += 1
+          try {
+            delivered += await this.readbackSession(sessionId)
+            sessions += 1
+          } catch (error) {
+            /*
+             * 单个会话读失败不能中断整批：pending 已在批次开始时清空，
+             * 跳出循环会让本批其余会话静默丢失。
+             */
+            failures += 1
+            this.counters.failedReadbacks += 1
+            console.warn(
+              `[MessageListener] session readback failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            )
+          }
         }
       } else {
         // legacy：旧 runtime 的 payload 不带会话，只能回读「最近活跃会话」。
@@ -338,11 +434,12 @@ export class MessageListenerService {
         sessions = 1
       }
 
-      if (delivered > 0) {
+      if (delivered > 0 || failures > 0) {
         // 日志只记录协议版本、数量与耗时 —— **不含** wxid / 群名 / 昵称 / 正文 / source / sessionId。
         console.log(
           `[MessageListener] protocol=${preciseSessions.length > 0 ? 'v2' : 'v1'}` +
-            ` sessions=${sessions} delivered=${delivered} readbackMs=${Date.now() - startedAt}` +
+            ` sessions=${sessions} delivered=${delivered} failures=${failures}` +
+            ` readbackMs=${Date.now() - startedAt}` +
             ` events=${this.counters.nativeEvents} coalesced=${this.counters.coalescedEvents}`
         )
       }
@@ -377,9 +474,21 @@ export class MessageListenerService {
     if (this.disposed) return 0
 
     let delivered = 0
+    let needsSettleRetry = false
+    const now = Date.now()
     for (const message of messages) {
       const normalized = this.normalize(sessionId, message)
       if (!normalized) continue
+      const key = `${normalized.sessionId}:${normalized.localId}`
+      if (this.seen.has(key)) {
+        this.counters.deduped += 1
+        continue
+      }
+      if (this.shouldDeferUnsettled(key, message, normalized, now)) {
+        needsSettleRetry = true
+        continue
+      }
+      this.pendingUnsettled.delete(key)
       // dedup：同一条消息可能在多个读回窗口中反复出现（native 事件本身也可能重复）。
       if (!this.markSeen(normalized)) {
         this.counters.deduped += 1
@@ -389,7 +498,53 @@ export class MessageListenerService {
       delivered += 1
       this.deliver(normalized)
     }
+    if (needsSettleRetry) {
+      this.scheduleSettleRetry(sessionId)
+    }
     return delivered
+  }
+
+  private shouldDeferUnsettled(
+    key: string,
+    message: Wcdb4Message,
+    normalized: NormalizedIncomingMessage,
+    now: number
+  ): boolean {
+    if (this.maxSettleWaitMs <= 0 || !isMessageIdentityUnsettled(message, normalized)) {
+      return false
+    }
+    const firstSeenAt = this.pendingUnsettled.get(key)
+    if (firstSeenAt === undefined) {
+      this.pendingUnsettled.set(key, now)
+      if (this.pendingUnsettled.size > this.dedupMaxEntries) {
+        this.evictUnsettled(now)
+      }
+      return true
+    }
+    return now - firstSeenAt < this.maxSettleWaitMs
+  }
+
+  private scheduleSettleRetry(sessionId: string): void {
+    if (this.disposed) return
+    this.settleSessions.add(sessionId)
+    if (this.settleTimer) return
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null
+      if (this.disposed) return
+      for (const id of this.settleSessions) {
+        this.pendingSessions.add(id)
+      }
+      this.settleSessions.clear()
+      void this.readback()
+    }, this.settleRetryMs)
+  }
+
+  private evictUnsettled(now: number): void {
+    for (const [key, firstSeenAt] of this.pendingUnsettled) {
+      if (now - firstSeenAt >= this.maxSettleWaitMs) {
+        this.pendingUnsettled.delete(key)
+      }
+    }
   }
 
   private deliver(message: NormalizedIncomingMessage): void {
@@ -411,31 +566,7 @@ export class MessageListenerService {
     sessionUsername: string,
     message: Wcdb4Message
   ): NormalizedIncomingMessage | null {
-    const localId = message.mesLocalID === undefined ? '' : String(message.mesLocalID)
-    if (!localId) return null
-
-    const createTime = Number(message.msgCreateTime) || 0
-    if (!createTime) return null
-
-    const raw = (message.raw ?? {}) as Record<string, unknown>
-    const source = decodeSourcePayload(raw.source)
-    const senderId = message.sender ? String(message.sender) : undefined
-
-    return {
-      sessionId: sessionUsername,
-      localId,
-      serverId: message.serverId ? String(message.serverId) : undefined,
-      createTime,
-      messageType: Number(message.messageType) || 0,
-      // `mesDes === 0` 是自己发送。不用昵称 / sender 文本 / content / username 前缀判断。
-      isSelf: Number(message.mesDes) === 0,
-      senderId,
-      senderNickname: message.senderNickname ? String(message.senderNickname) : undefined,
-      content: message.msgContent ? String(message.msgContent) : undefined,
-      source,
-      isGroup: sessionUsername.endsWith('@chatroom'),
-      mentionTargets: extractMentionTargets(source)
-    }
+    return normalizeIncomingMessage(sessionUsername, message)
   }
 
   /** 登记并返回「是否是第一次见到」。同时做 TTL + 容量淘汰。 */

@@ -34,6 +34,10 @@ function gateway(
     executeAction?: (request: WechatActionRequest) => Promise<WechatActionResult>
     dataRoot?: string
     now?: () => number
+    verifyRouteClaim?: (
+      token: string,
+      expect: { extensionId: string; conversationId: string }
+    ) => boolean
   } = {}
 ): {
   instance: ExtensionSendGateway
@@ -51,6 +55,7 @@ function gateway(
       overrides.entitlement ?? { ok: true, message: '授权有效', source: 'mac_license' },
     executeAction: executeAction as never,
     ...(overrides.dataRoot ? { getExtensionDataRoot: () => overrides.dataRoot as string } : {}),
+    ...(overrides.verifyRouteClaim ? { verifyRouteClaim: overrides.verifyRouteClaim } : {}),
     now: overrides.now ?? (() => 1_000_000)
   })
   return { instance, executeAction }
@@ -406,5 +411,74 @@ describe('extension send gateway / voice', () => {
       })
     )
     expect(cleanupVoice).toHaveBeenCalledWith(generatedAudio)
+  })
+})
+
+describe('扩展发送网关：独占路由认领', () => {
+  const claimed = { ...context, requiresRouteClaim: true }
+
+  it('需要认领却没带令牌时拒绝，且不触碰 Gateway', async () => {
+    const executeAction = vi.fn(async (request: WechatActionRequest) => {
+      void request
+      return sentResult
+    })
+    const { instance } = gateway({
+      executeAction,
+      verifyRouteClaim: () => true
+    })
+    await expect(
+      instance.sendText(claimed, { to: 'fixture@chatroom', text: 'hi' })
+    ).rejects.toMatchObject({ code: 'ROUTE_CLAIM_INVALID' })
+    expect(executeAction).not.toHaveBeenCalled()
+  })
+
+  it('令牌校验失败时拒绝', async () => {
+    const executeAction = vi.fn(async (request: WechatActionRequest) => {
+      void request
+      return sentResult
+    })
+    const { instance } = gateway({
+      executeAction,
+      verifyRouteClaim: () => false
+    })
+    await expect(
+      instance.sendText(claimed, { to: 'fixture@chatroom', text: 'hi', routeClaimToken: 'bad' })
+    ).rejects.toMatchObject({ code: 'ROUTE_CLAIM_INVALID' })
+    expect(executeAction).not.toHaveBeenCalled()
+  })
+
+  it('有有效令牌时正常发送，并把四元组交给校验方', async () => {
+    const verifyRouteClaim = vi.fn(() => true)
+    const { instance } = gateway({ verifyRouteClaim })
+    const result = await instance.sendText(claimed, {
+      to: 'fixture@chatroom',
+      text: 'hi',
+      routeClaimToken: 'good'
+    })
+    expect(result.status).toBe('sent')
+    expect(verifyRouteClaim).toHaveBeenCalledWith('good', {
+      extensionId: 'com.example.keyword-bot',
+      conversationId: 'fixture@chatroom'
+    })
+  })
+
+  it('未适配新协议（requiresRouteClaim=false）时不要求令牌', async () => {
+    const { instance } = gateway({ verifyRouteClaim: () => false })
+    const result = await instance.sendText(context, { to: 'fixture@chatroom', text: 'hi' })
+    expect(result.status).toBe('sent')
+  })
+
+  it('被拒绝的发送不消耗频率配额', async () => {
+    const { instance } = gateway({ verifyRouteClaim: () => true })
+    await expect(
+      instance.sendText(claimed, { to: 'fixture@chatroom', text: 'hi' })
+    ).rejects.toMatchObject({ code: 'ROUTE_CLAIM_INVALID' })
+    // 同一扩展同一瞬间再发一次：若上一条占用了 2 秒窗口，这里会变成 RATE_LIMITED。
+    const result = await instance.sendText(claimed, {
+      to: 'fixture@chatroom',
+      text: 'hi again',
+      routeClaimToken: 'good'
+    })
+    expect(result.status).toBe('sent')
   })
 })

@@ -1164,3 +1164,332 @@
   border-color: color-mix(in srgb, currentColor 26%, transparent);
   background: color-mix(in srgb, currentColor 6%, transparent);
 }
+
+.extension-notifications-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.extension-notification-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.extension-notification-item {
+  padding: 12px 14px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px solid var(--wxex-border);
+  background: var(--wxex-bg-elevated, var(--wxex-bg-card));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.extension-notification-item.is-unread {
+  border-color: color-mix(in srgb, var(--wxex-accent, #2563eb) 45%, var(--wxex-border));
+}
+
+.extension-notification-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.extension-notification-dot {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wxex-accent, #2563eb) 14%, transparent);
+  color: var(--wxex-accent, #2563eb);
+  font-weight: 600;
+}
+
+.extension-notification-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--wxex-text-secondary);
+}
+
+.extension-notification-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── 优先级与独占路由 ─────────────────────────────────────── */
+
+.extension-routing-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.extension-routing-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px solid var(--wxex-border);
+  background: var(--wxex-bg-elevated, var(--wxex-bg-card));
+}
+
+.extension-routing-switch strong {
+  font-size: 13px;
+}
+
+.extension-routing-switch p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--wxex-text-muted);
+  max-width: 640px;
+}
+
+.extension-routing-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.extension-routing-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.extension-routing-group-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.extension-routing-list,
+.extension-routing-records,
+.extension-routing-participants {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.extension-routing-item {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px solid var(--wxex-border);
+  background: var(--wxex-bg-elevated, var(--wxex-bg-card));
+}
+
+/* 不可用只用左侧描边提示，避免整块变灰后读不出扩展名 */
+.extension-routing-item.is-unavailable {
+  border-left: 3px solid var(--wxex-warning, #b45309);
+}
+
+.extension-routing-order {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.extension-routing-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.extension-routing-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.extension-routing-name-row strong {
+  font-size: 13px;
+}
+
+.extension-routing-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.extension-routing-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--wxex-text-muted);
+}
+
+.extension-routing-field.is-wide {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  flex: 1;
+  min-width: 200px;
+}
+
+.extension-routing-field select,
+.extension-routing-field input {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--wxex-text-primary);
+  background: var(--wxex-bg-main);
+  border: 1px solid var(--wxex-border);
+  border-radius: var(--wxex-radius-sm, 6px);
+  font-family: inherit;
+}
+
+.extension-routing-field input[type='number'] {
+  width: 68px;
+}
+
+.extension-routing-field.is-wide input {
+  width: 100%;
+}
+
+.extension-routing-empty {
+  padding: 14px 12px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px dashed var(--wxex-border);
+  font-size: 12px;
+  color: var(--wxex-text-muted);
+}
+
+.extension-routing-simulate {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px solid var(--wxex-border);
+  background: var(--wxex-bg-elevated, var(--wxex-bg-card));
+}
+
+.extension-routing-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--wxex-text-secondary);
+  white-space: nowrap;
+}
+
+.extension-routing-result {
+  padding: 12px 14px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--wxex-accent) 30%, var(--wxex-border));
+  background: var(--wxex-bg-elevated, var(--wxex-bg-card));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.extension-routing-result-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.extension-routing-participant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.extension-routing-records > li {
+  padding: 10px 12px;
+  border-radius: var(--wxex-radius-md, 10px);
+  border: 1px solid var(--wxex-border);
+  background: var(--wxex-bg-elevated, var(--wxex-bg-card));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.extension-routing-record-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.extension-routing-record-preview {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--wxex-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.extension-routing-record-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.extension-routing-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: var(--wxex-text-muted);
+}
+
+/* 排序按钮：原生 button 而不是通用 Button，避免 ghost 变体在浅色底上几乎不可见 */
+.extension-routing-move {
+  width: 22px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--wxex-text-secondary);
+  background: var(--wxex-bg-main);
+  border: 1px solid var(--wxex-border);
+  border-radius: var(--wxex-radius-sm, 6px);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.extension-routing-move:hover:not(:disabled) {
+  color: var(--wxex-text-primary);
+  border-color: color-mix(in srgb, var(--wxex-accent) 45%, var(--wxex-border));
+}
+
+.extension-routing-move:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

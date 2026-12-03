@@ -124,6 +124,14 @@ body {
   }
 }
 
+.primary-nav-divider {
+  width: 28px;
+  height: 1px;
+  flex: 0 0 1px;
+  margin: 4px auto;
+  background: var(--border-subtle, rgba(0, 0, 0, 0.12));
+}
+
 .primary-nav-item {
   width: 100%;
   height: 58px;

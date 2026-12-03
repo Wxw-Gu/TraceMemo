@@ -1,0 +1,50 @@
+{
+  "manifestVersion": 1,
+  "id": "com.example.smart-monitor",
+  "name": "重要消息监控",
+  "version": "1.0.1",
+  "apiVersion": "1",
+  "minAppVersion": "2.7.0",
+  "description": "实时监控指定微信群聊，按关键词、图片文字识别、语音转写与 AI 语义判断发现重要消息，写入应用内收件箱并提醒；只读监控，不发送任何消息。",
+  "author": "TraceMemo Examples",
+  "permissions": [
+    "messages.subscribe",
+    "messages.query",
+    "media.read",
+    "media.ocr",
+    "media.transcribe",
+    "ai.chat",
+    "ai.vision",
+    "notifications.create",
+    "contacts.list",
+    "storage"
+  ],
+  "entrypoints": {
+    "page": "ui/index.html",
+    "background": "background/index.js"
+  },
+  "subscriptions": {
+    "messageTypes": ["text", "image", "voice"],
+    "conversationIds": [],
+    "requireMentionMe": false,
+    "includeSelf": true
+  },
+  "contributions": {
+    "pages": [
+      { "id": "inbox", "title": "重要消息收件箱", "entry": "ui/inbox.html" },
+      { "id": "overview", "title": "监控概览", "entry": "ui/index.html" },
+      { "id": "rules", "title": "监控规则", "entry": "ui/rules.html" },
+      { "id": "logs", "title": "运行记录", "entry": "ui/logs.html" }
+    ],
+    "navigation": {
+      "label": "重要消息监控",
+      "icon": "bell",
+      "pageId": "inbox",
+      "order": 5
+    },
+    "automationActions": [],
+    "routing": {
+      "recommendedMode": "observer"
+    }
+  }
+}

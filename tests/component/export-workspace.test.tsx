@@ -226,6 +226,7 @@ describe('ExportWorkspace multi-chat selection', () => {
   it('restores export preferences after leaving and reopening the workspace', async () => {
     const { unmount } = renderWorkspace()
 
+    await userEvent.click(screen.getByRole('button', { name: '前往设置 · 发送能力 →' }))
     await userEvent.click(
       within(screen.getByRole('radiogroup', { name: '导出格式' })).getByRole('radio', {
         name: /HTML/
@@ -308,6 +309,43 @@ describe('ExportWorkspace multi-chat selection', () => {
         name: '最近 7 天'
       })
     ).toBeChecked()
+  })
+
+  it('switches the original media option label and passes downloadOriginalMedia when Mac hook send capability is available', async () => {
+    const onStartExport = vi.fn(async () => ({ success: false }))
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: {
+        ...window.api,
+        getMacSendRuntimeAvailability: vi
+          .fn()
+          .mockResolvedValue({ state: 'available', message: '微信发送组件可用' })
+      }
+    })
+
+    renderWorkspace(onStartExport)
+
+    expect(
+      await screen.findByRole('checkbox', {
+        name: '下载原图原视频替换（如视频或图片过期可导致下载失败）'
+      })
+    ).toBeChecked()
+
+    await userEvent.click(screen.getByRole('button', { name: '前往设置 · 发送能力 →' }))
+    await userEvent.click(
+      within(screen.getByRole('radiogroup', { name: '导出格式' })).getByRole('radio', {
+        name: /HTML/
+      })
+    )
+    await userEvent.click(screen.getByRole('button', { name: '开始导出' }))
+
+    await waitFor(() => expect(onStartExport).toHaveBeenCalledOnce())
+    expect(onStartExport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preferOriginal: true,
+        downloadOriginalMedia: true
+      })
+    )
   })
 })
 

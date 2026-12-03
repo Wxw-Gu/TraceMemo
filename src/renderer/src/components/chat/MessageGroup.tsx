@@ -3,6 +3,7 @@ import { Contact } from '../../../../shared/types'
 import { isGroupExitEventMessage } from '../../../../shared/group-exit-event-message'
 import { GroupExitEventBubble } from './GroupExitEventBubble'
 import { MessageBubble } from './MessageBubble'
+import type { ImageClickHandler } from '../ImageBubble'
 import { MessageGroupModel } from './messageGrouping'
 
 interface MessageGroupProps {
@@ -10,7 +11,7 @@ interface MessageGroupProps {
   contact: Contact
   isGroupChat: boolean
   showAvatar: boolean
-  onImageClick: (imageUrl: string) => void
+  onImageClick: ImageClickHandler
   jumpTargetMessageId?: string
 }
 

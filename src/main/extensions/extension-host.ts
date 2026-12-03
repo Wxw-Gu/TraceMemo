@@ -1,29 +1,61 @@
-import { fork, spawn, type ChildProcess } from 'node:child_process'
+import { fork, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { killProcessTree, type ProcessTreeKillResult } from '../process-tree'
 import { ExtensionError, toExtensionErrorPayload } from '../../shared/extensions/errors'
-import type { ExtensionRuntimeSnapshot } from '../../shared/extensions/types'
 import {
   sortPermissionsByRisk,
   type ExtensionPermission
 } from '../../shared/extensions/permissions'
 import { EXTENSION_API_VERSION } from '../../shared/extensions/manifest'
+import type { ExtensionMessageEvent } from '../../shared/extensions/events'
+import type { ExtensionRouteContext } from '../../shared/extensions/routing'
 import {
   EXTENSION_HOST_PROTOCOL_VERSION,
   type ExtensionAutomationActionOutput,
   type ExtensionHostCall,
   type ExtensionHostCallMethod,
   type ExtensionHostInboundMessage,
+  type ExtensionHostInvocationSource,
   type ExtensionHostOutboundMessage,
   type ExtensionMessagesQueryRequest,
+  type ExtensionMessagesQueryResult,
+  type ExtensionNotificationCreateRequest,
+  type ExtensionNotificationCreateResult,
+  type ExtensionNotificationMarkReadRequest,
+  type ExtensionNotificationMarkReadResult,
   type ExtensionQueriedMessage,
+  type ExtensionRenderHtmlToImageRequest,
+  type ExtensionRenderHtmlToImageResult,
   type ExtensionSendImageRequest,
   type ExtensionSendTextRequest,
   type ExtensionSendTextResult,
   type ExtensionSendVideoRequest,
   type ExtensionSendVoiceRequest
 } from '../../shared/extensions/rpc'
+import type {
+  ExtensionMediaAnalyzeImageRequest,
+  ExtensionMediaAnalyzeImageResult,
+  ExtensionMediaBatchRequest,
+  ExtensionMediaBatchResult,
+  ExtensionMediaOcrImageRequest,
+  ExtensionMediaOcrImageResult,
+  ExtensionMediaReadImageRequest,
+  ExtensionMediaReadImageResult,
+  ExtensionMediaReadVideoRequest,
+  ExtensionMediaReadVideoResult,
+  ExtensionMediaReadVoiceRequest,
+  ExtensionMediaReadVoiceResult,
+  ExtensionMediaTranscribeVoiceRequest,
+  ExtensionMediaTranscribeVoiceResult
+} from '../../shared/extensions/media'
 import type { ExtensionEventEnvelope } from '../../shared/extensions/events'
-import type { ExtensionCapabilitySnapshot } from '../../shared/extensions/types'
+import type {
+  ExtensionCapabilitySnapshot,
+  ExtensionNotificationItem,
+  ExtensionRuntimeSnapshot
+} from '../../shared/extensions/types'
 import {
   parseActionInputSchema,
   type ExtensionActionInputSchema
@@ -92,6 +124,8 @@ export interface ExtensionHostDependencies {
   /** 扩展私有数据目录；媒体文件只允许从这里或临时目录发送。 */
   dataDir: string
   permissions: ExtensionPermission[]
+  /** 实时权限检查（回查主进程最新状态），未提供时回退到启动快照 permissions。 */
+  hasPermission?: (permission: ExtensionPermission) => boolean
   storage: ExtensionStorage
   secrets?: ExtensionSecretStore
   spawn: (options: ExtensionHostSpawnOptions) => ExtensionHostChild
@@ -101,22 +135,67 @@ export interface ExtensionHostDependencies {
   queryMessages?: (
     extensionId: string,
     request: ExtensionMessagesQueryRequest
-  ) => Promise<ExtensionQueriedMessage[]>
+  ) => Promise<ExtensionQueriedMessage[] | ExtensionMessagesQueryResult>
+  mediaReadImage?: (
+    extensionId: string,
+    request: ExtensionMediaReadImageRequest
+  ) => Promise<ExtensionMediaReadImageResult>
+  mediaReadVoice?: (
+    extensionId: string,
+    request: ExtensionMediaReadVoiceRequest
+  ) => Promise<ExtensionMediaReadVoiceResult>
+  mediaReadVideo?: (
+    extensionId: string,
+    request: ExtensionMediaReadVideoRequest
+  ) => Promise<ExtensionMediaReadVideoResult>
+  mediaOcrImage?: (
+    extensionId: string,
+    request: ExtensionMediaOcrImageRequest
+  ) => Promise<ExtensionMediaOcrImageResult>
+  mediaTranscribeVoice?: (
+    extensionId: string,
+    request: ExtensionMediaTranscribeVoiceRequest
+  ) => Promise<ExtensionMediaTranscribeVoiceResult>
+  mediaAnalyzeImage?: (
+    extensionId: string,
+    request: ExtensionMediaAnalyzeImageRequest
+  ) => Promise<ExtensionMediaAnalyzeImageResult>
+  mediaBatch?: (
+    extensionId: string,
+    request: ExtensionMediaBatchRequest
+  ) => Promise<ExtensionMediaBatchResult>
+  renderHtmlToImage?: (
+    extensionId: string,
+    request: ExtensionRenderHtmlToImageRequest
+  ) => Promise<ExtensionRenderHtmlToImageResult>
+  createNotification?: (
+    extensionId: string,
+    request: ExtensionNotificationCreateRequest
+  ) => Promise<ExtensionNotificationCreateResult> | ExtensionNotificationCreateResult
+  listNotifications?: (extensionId: string) => Promise<ExtensionNotificationItem[]> | ExtensionNotificationItem[]
+  markNotificationsRead?: (
+    extensionId: string,
+    request: ExtensionNotificationMarkReadRequest
+  ) => Promise<ExtensionNotificationMarkReadResult> | ExtensionNotificationMarkReadResult
   sendText?: (
     extensionId: string,
-    request: ExtensionSendTextRequest
+    request: ExtensionSendTextRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   sendImage?: (
     extensionId: string,
-    request: ExtensionSendImageRequest
+    request: ExtensionSendImageRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   sendVideo?: (
     extensionId: string,
-    request: ExtensionSendVideoRequest
+    request: ExtensionSendVideoRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   sendVoice?: (
     extensionId: string,
-    request: ExtensionSendVoiceRequest
+    request: ExtensionSendVoiceRequest,
+    invocationSource?: ExtensionHostInvocationSource
   ) => Promise<ExtensionSendTextResult>
   aiChat?: (
     extensionId: string,
@@ -183,6 +262,14 @@ export class ExtensionHost {
       timer: ReturnType<typeof setTimeout>
     }
   >()
+  private readonly pendingRoutingRequests = new Map<
+    string,
+    {
+      resolve: (value: { ok: boolean; claim?: boolean; reason?: string; error?: string }) => void
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
+  private routingSupport = false
   private eventTokens = EVENT_BUCKET_CAPACITY
   private eventTokensAt: number
   private droppedEvents = 0
@@ -201,6 +288,11 @@ export class ExtensionHost {
 
   snapshot(): ExtensionRuntimeSnapshot {
     return { ...this.state }
+  }
+
+  /** 扩展是否注册过 routing handler；只有 true 才参与独占认领。 */
+  supportsRouting(): boolean {
+    return this.routingSupport
   }
 
   registeredActions(): RegisteredAction[] {
@@ -308,6 +400,7 @@ export class ExtensionHost {
     this.settleActivation(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
     this.failPendingActions(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
     this.failPendingTests(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
+    this.failPendingPageRequests(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展已停止'))
     this.actions.clear()
     if (!child) {
       this.setState('inactive')
@@ -347,9 +440,14 @@ export class ExtensionHost {
     const result = await killProcessTree(pid, {
       timeoutMs: this.dependencies.forceExitMs ?? TASKKILL_TIMEOUT_MS
     })
-    if (result === 'group') return
+    if (result === 'group' || result === 'taskkill') return
+    try {
+      child.kill()
+    } catch {
+      // 进程已退出。
+    }
     if (process.platform === 'win32') {
-      this.dependencies.onLog?.('warn', '结束扩展进程树失败，可能有子进程仍在运行')
+      this.dependencies.onLog?.('warn', '结束扩展进程树失败，已退化为直接结束扩展进程')
       return
     }
     this.dependencies.onLog?.('warn', '未能结束扩展进程组，已退化为只结束主进程')
@@ -584,6 +682,9 @@ export class ExtensionHost {
       new ExtensionError('EXTENSION_HOST_UNAVAILABLE', `扩展进程已退出（${code ?? 'unknown'}）`)
     )
     this.failPendingTests(new ExtensionError('EXTENSION_HOST_UNAVAILABLE', '扩展进程已退出'))
+    this.failPendingPageRequests(
+      new ExtensionError('EXTENSION_HOST_UNAVAILABLE', `扩展进程已退出（${code ?? 'unknown'}）`)
+    )
     if (this.stopping) {
       this.setState('inactive')
       return
@@ -684,6 +785,24 @@ export class ExtensionHost {
         }
         return
       }
+      case 'routing-registered': {
+        this.routingSupport = true
+        return
+      }
+      case 'routing-match-result':
+      case 'routing-execute-result': {
+        const pending = this.pendingRoutingRequests.get(message.requestId)
+        if (!pending) return
+        clearTimeout(pending.timer)
+        this.pendingRoutingRequests.delete(message.requestId)
+        pending.resolve({
+          ok: message.ok,
+          ...('claim' in message && typeof message.claim === 'boolean' ? { claim: message.claim } : {}),
+          ...('reason' in message && typeof message.reason === 'string' ? { reason: message.reason } : {}),
+          ...(message.ok ? {} : { error: message.error?.message || '路由请求失败' })
+        })
+        return
+      }
       case 'test-result': {
         const pending = this.testHandlers.get(message.requestId)
         if (!pending) return
@@ -701,7 +820,7 @@ export class ExtensionHost {
 
   private async handleCall(message: ExtensionHostCall): Promise<void> {
     try {
-      const result = await this.executeCall(message.method, message.params)
+      const result = await this.executeCall(message.method, message.params, message.invocationSource)
       this.send({
         type: 'call-result',
         version: EXTENSION_HOST_PROTOCOL_VERSION,
@@ -722,7 +841,8 @@ export class ExtensionHost {
 
   private async executeCall(
     method: ExtensionHostCallMethod,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    invocationSource?: ExtensionHostInvocationSource
   ): Promise<unknown> {
     const extensionId = this.dependencies.extensionId
     switch (method) {
@@ -767,19 +887,116 @@ export class ExtensionHost {
       case 'messages.query': {
         this.requirePermission('messages.query')
         if (!this.dependencies.queryMessages) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
-        return {
-          messages: await this.dependencies.queryMessages(
-            extensionId,
-            params as unknown as ExtensionMessagesQueryRequest
-          )
+        const queried = await this.dependencies.queryMessages(
+          extensionId,
+          params as unknown as ExtensionMessagesQueryRequest
+        )
+        if (Array.isArray(queried)) {
+          return { messages: queried, hasMore: false }
         }
+        return queried
+      }
+      case 'media.readImage': {
+        this.requirePermission('media.read')
+        if (!this.dependencies.mediaReadImage) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaReadImage(
+          extensionId,
+          params as unknown as ExtensionMediaReadImageRequest
+        )
+      }
+      case 'media.readVoice': {
+        this.requirePermission('media.read')
+        if (!this.dependencies.mediaReadVoice) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaReadVoice(
+          extensionId,
+          params as unknown as ExtensionMediaReadVoiceRequest
+        )
+      }
+      case 'media.readVideo': {
+        this.requirePermission('media.read')
+        if (!this.dependencies.mediaReadVideo) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaReadVideo(
+          extensionId,
+          params as unknown as ExtensionMediaReadVideoRequest
+        )
+      }
+      case 'media.ocrImage': {
+        this.requirePermission('media.ocr')
+        if (!this.dependencies.mediaOcrImage) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaOcrImage(
+          extensionId,
+          params as unknown as ExtensionMediaOcrImageRequest
+        )
+      }
+      case 'media.transcribeVoice': {
+        this.requirePermission('media.transcribe')
+        if (!this.dependencies.mediaTranscribeVoice) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.mediaTranscribeVoice(
+          extensionId,
+          params as unknown as ExtensionMediaTranscribeVoiceRequest
+        )
+      }
+      case 'media.analyzeImage': {
+        this.requirePermission('ai.vision')
+        if (!this.dependencies.mediaAnalyzeImage) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaAnalyzeImage(
+          extensionId,
+          params as unknown as ExtensionMediaAnalyzeImageRequest
+        )
+      }
+      case 'media.batch': {
+        if (!this.dependencies.mediaBatch) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.mediaBatch(
+          extensionId,
+          params as unknown as ExtensionMediaBatchRequest
+        )
+      }
+      case 'render.htmlToImage': {
+        this.requirePermission('render.html')
+        if (!this.dependencies.renderHtmlToImage) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.renderHtmlToImage(
+          extensionId,
+          params as unknown as ExtensionRenderHtmlToImageRequest
+        )
+      }
+      case 'notifications.create': {
+        this.requirePermission('notifications.create')
+        if (!this.dependencies.createNotification) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.createNotification(
+          extensionId,
+          params as unknown as ExtensionNotificationCreateRequest
+        )
+      }
+      case 'notifications.list': {
+        this.requirePermission('notifications.create')
+        if (!this.dependencies.listNotifications) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return { items: await this.dependencies.listNotifications(extensionId) }
+      }
+      case 'notifications.markRead': {
+        this.requirePermission('notifications.create')
+        if (!this.dependencies.markNotificationsRead) {
+          throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        }
+        return this.dependencies.markNotificationsRead(
+          extensionId,
+          params as unknown as ExtensionNotificationMarkReadRequest
+        )
       }
       case 'wechat.send.text': {
         this.requirePermission('wechat.send.text')
         if (!this.dependencies.sendText) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendText(
           extensionId,
-          params as unknown as ExtensionSendTextRequest
+          params as unknown as ExtensionSendTextRequest,
+          invocationSource
         )
       }
       case 'wechat.send.image': {
@@ -787,7 +1004,8 @@ export class ExtensionHost {
         if (!this.dependencies.sendImage) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendImage(
           extensionId,
-          params as unknown as ExtensionSendImageRequest
+          params as unknown as ExtensionSendImageRequest,
+          invocationSource
         )
       }
       case 'wechat.send.video': {
@@ -795,7 +1013,8 @@ export class ExtensionHost {
         if (!this.dependencies.sendVideo) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendVideo(
           extensionId,
-          params as unknown as ExtensionSendVideoRequest
+          params as unknown as ExtensionSendVideoRequest,
+          invocationSource
         )
       }
       case 'wechat.send.voice': {
@@ -803,7 +1022,8 @@ export class ExtensionHost {
         if (!this.dependencies.sendVoice) throw new ExtensionError('SEND_NOT_SUPPORTED')
         return this.dependencies.sendVoice(
           extensionId,
-          params as unknown as ExtensionSendVoiceRequest
+          params as unknown as ExtensionSendVoiceRequest,
+          invocationSource
         )
       }
       case 'ai.chat': {
@@ -830,9 +1050,81 @@ export class ExtensionHost {
   }
 
   private requirePermission(permission: ExtensionPermission): void {
-    if (!this.dependencies.permissions.includes(permission)) {
+    const allowed = this.dependencies.hasPermission
+      ? this.dependencies.hasPermission(permission)
+      : this.dependencies.permissions.includes(permission)
+    if (!allowed) {
       throw new ExtensionError('PERMISSION_DENIED', `扩展没有 ${permission} 权限`)
     }
+  }
+
+  /**
+   * 阶段一：匹配。超时由本方法强制，超时即视为未认领；
+   * 迟到结果不会取得认领权（调用方已丢弃该 Promise）。
+   */
+  requestRoutingMatch(
+    event: ExtensionMessageEvent,
+    timeoutMs: number
+  ): Promise<{ ok: boolean; claim: boolean; reason: string; error?: string }> {
+    return this.requestRouting('routing-match', { event, timeoutMs }, timeoutMs).then((result) => ({
+      ok: result.ok,
+      claim: result.claim === true,
+      reason: result.reason || '',
+      ...(result.error ? { error: result.error } : {})
+    }))
+  }
+
+  /** 阶段二：执行。只有宿主确认的认领者会走到这里，context 由宿主签发。 */
+  requestRoutingExecute(
+    event: ExtensionMessageEvent,
+    context: ExtensionRouteContext,
+    timeoutMs: number
+  ): Promise<{ ok: boolean; error?: string }> {
+    return this.requestRouting('routing-execute', { event, context, timeoutMs }, timeoutMs).then((result) => ({
+      ok: result.ok,
+      ...(result.error ? { error: result.error } : {})
+    }))
+  }
+
+  private requestRouting(
+    type: 'routing-match' | 'routing-execute',
+    payload: { event: ExtensionMessageEvent; context?: ExtensionRouteContext; timeoutMs: number },
+    timeoutMs: number
+  ): Promise<{ ok: boolean; claim?: boolean; reason?: string; error?: string }> {
+    const child = this.child
+    if (!child) return Promise.resolve({ ok: false, error: '扩展进程不可用' })
+    const requestId = randomUUID()
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingRoutingRequests.delete(requestId)
+        resolve({ ok: false, error: '路由阶段超时' })
+      }, Math.max(50, timeoutMs + 50))
+      this.pendingRoutingRequests.set(requestId, { resolve, timer })
+      try {
+        if (type === 'routing-match') {
+          child.send({
+            type,
+            version: EXTENSION_HOST_PROTOCOL_VERSION,
+            requestId,
+            event: payload.event,
+            timeoutMs: payload.timeoutMs
+          })
+        } else {
+          child.send({
+            type,
+            version: EXTENSION_HOST_PROTOCOL_VERSION,
+            requestId,
+            event: payload.event,
+            context: payload.context as ExtensionRouteContext,
+            timeoutMs: payload.timeoutMs
+          })
+        }
+      } catch (error) {
+        clearTimeout(timer)
+        this.pendingRoutingRequests.delete(requestId)
+        resolve({ ok: false, error: error instanceof Error ? error.message : '发送失败' })
+      }
+    })
   }
 
   private send(message: ExtensionHostInboundMessage): void {
@@ -859,6 +1151,14 @@ export class ExtensionHost {
     }
   }
 
+  private failPendingPageRequests(error: Error): void {
+    for (const [requestId, pending] of this.pendingPageRequests) {
+      clearTimeout(pending.timer)
+      this.pendingPageRequests.delete(requestId)
+      pending.reject(error)
+    }
+  }
+
   private refillTokens(): void {
     const now = this.now()
     const elapsed = Math.max(0, now - this.eventTokensAt)
@@ -881,80 +1181,17 @@ export class ExtensionHost {
   }
 }
 
-/** 结束进程树；taskkill 只在 exit 0 时算成功，发起成功不算。 */
-export type ProcessTreeKillResult = 'group' | 'taskkill' | 'fallback'
-
-export async function killProcessTree(
-  pid: number | undefined,
-  options: { platform?: NodeJS.Platform; signal?: NodeJS.Signals; timeoutMs?: number } = {}
-): Promise<ProcessTreeKillResult> {
-  if (!pid) return 'fallback'
-  const platform = options.platform ?? process.platform
-  const signal = options.signal ?? 'SIGKILL'
-
-  if (platform === 'win32') {
-    return killWindowsProcessTree(pid, options.timeoutMs ?? TASKKILL_TIMEOUT_MS)
-  }
-
-  try {
-    process.kill(-pid, signal)
-    return 'group'
-  } catch {
-    try {
-      process.kill(pid, signal)
-    } catch {
-      // 进程已经退出。
-    }
-    return 'fallback'
-  }
-}
-
-/** Windows：等 taskkill 真实退出，只认 exit code 0。 */
-function killWindowsProcessTree(
-  pid: number,
-  timeoutMs: number
-): Promise<'taskkill' | 'fallback'> {
-  return new Promise((resolve) => {
-    let killer: ChildProcess
-    try {
-      killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore'
-      })
-    } catch {
-      // 无法启动 taskkill（极少数受限环境）：只能退化为「主进程可能已退出」。
-      resolve('fallback')
-      return
-    }
-
-    let settled = false
-    const finish = (result: 'taskkill' | 'fallback'): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(result)
-    }
-
-    const timer = setTimeout(() => {
-      try {
-        killer.kill()
-      } catch {
-        // 已经退出。
-      }
-      finish('fallback')
-    }, timeoutMs)
-
-    killer.on('error', () => finish('fallback'))
-    killer.on('exit', (code) => finish(code === 0 ? 'taskkill' : 'fallback'))
-  })
-}
+export { killProcessTree, type ProcessTreeKillResult }
 
 /** 真实子进程：`ELECTRON_RUN_AS_NODE` 让 Electron 二进制以 Node 模式运行。 */
 export function forkExtensionHost(
   scriptPath: string
 ): (options: ExtensionHostSpawnOptions) => ExtensionHostChild {
   return (options) => {
+    // 脱离应用安装目录作为 cwd，避免扩展及其孙进程在 Windows 更新时锁住安装目录。
+    const cwd = existsSync(options.extensionDir) ? options.extensionDir : tmpdir()
     const child: ChildProcess = fork(scriptPath, [], {
+      cwd,
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
       serialization: 'advanced',
       // POSIX 上建立独立进程组，停止时才能一次覆盖扩展派生的子进程。

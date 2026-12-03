@@ -91,7 +91,14 @@ import type { CacheClearScope, CacheSummary } from '../shared/cache'
 import type { ExportRequest, ExportJobProgress } from '../shared/export'
 import type { ImageDecoderSelectionResult, ImageDecoderStatus } from '../shared/image-decryption'
 import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/image-debug-info'
-import type { ImageMessageXmlRequest, ImageMessageXmlResult } from '../shared/image-message-xml'
+import type {
+  DownloadOriginalImageRequest,
+  DownloadOriginalImageResult,
+  DownloadVideoRequest,
+  DownloadVideoResult,
+  ImageMessageXmlRequest,
+  ImageMessageXmlResult
+} from '../shared/image-message-xml'
 import type { AccountDiscoveryResult } from '../shared/database-key'
 import type {
   VoiceBatchConversationSummary,
@@ -118,10 +125,15 @@ import type {
   QueryAgentProgressEvent
 } from '../shared/query-agent'
 import type {
+  KnowledgeIndexScope,
   KnowledgeRuntimeStatus,
   KnowledgeSearchIpcRequest,
   KnowledgeSearchIpcResult
 } from '../shared/knowledge'
+import type {
+  ConversationMessageCountEntry,
+  ConversationMessageCountSnapshot
+} from '../shared/conversation-message-count'
 import type {
   PublishWechatShareCardRequest,
   WechatShareServiceConfig
@@ -135,6 +147,8 @@ import type { ExtensionChangedEvent } from '../shared/extensions/ipc'
 import type {
   ExtensionInstallResult,
   ExtensionLogEntry,
+  ExtensionNotificationItem,
+  ExtensionNotificationSummary,
   ExtensionOperationResult,
   ExtensionPageDescriptor,
   ExtensionPageRequest,
@@ -142,9 +156,16 @@ import type {
   ExtensionActionInfo,
   ExtensionProjectResult,
   ExtensionSystemHealth,
-  InstalledExtension
+  InstalledExtension,
+  PinnedExtensionNavItem
 } from '../shared/extensions/types'
 import type { ExtensionTemplateStatus } from '../shared/extensions/templates'
+import type {
+  ExtensionRouteRecord,
+  ExtensionRoutingEntry,
+  ExtensionRoutingMode,
+  ExtensionRoutingSnapshot
+} from '../shared/extensions/routing'
 
 // 渲染器的自定义 API
 const api = {
@@ -178,6 +199,8 @@ const api = {
   getBootstrapCache: () => ipcRenderer.invoke('db:getBootstrapCache'),
   getStartupCache: () => ipcRenderer.invoke('db:getStartupCache'),
   getContacts: (filter?: string) => ipcRenderer.invoke('db:getContacts', filter),
+  getConversationActivity: (): Promise<Record<string, number>> =>
+    ipcRenderer.invoke('db:conversationActivity'),
   getContactAvatars: (usernames: string[], options?: { refresh?: boolean }) =>
     ipcRenderer.invoke('db:getContactAvatars', usernames, options),
   getCachedMessages: (userMd5: string, startTime?: number, endTime?: number) =>
@@ -291,8 +314,7 @@ const api = {
     ipcRenderer.invoke('extension:installPackage', packagePath),
   setExtensionEnabled: (extensionId: string, enabled: boolean): Promise<ExtensionOperationResult> =>
     ipcRenderer.invoke('extension:setEnabled', { id: extensionId, enabled }),
-  getExtensionHealth: (): Promise<ExtensionSystemHealth> =>
-    ipcRenderer.invoke('extension:health'),
+  getExtensionHealth: (): Promise<ExtensionSystemHealth> => ipcRenderer.invoke('extension:health'),
   grantExtensionPermissions: (
     extensionId: string,
     permissions: string[]
@@ -361,6 +383,53 @@ const api = {
     ipcRenderer.invoke('extension:pageRequest', request),
   openExtensionDataDir: (extensionId: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('extension:openDataDir', extensionId),
+  listPinnedExtensionNav: (): Promise<PinnedExtensionNavItem[]> =>
+    ipcRenderer.invoke('extension:pinnedNavigation'),
+  pinExtensionNav: (extensionId: string, pageId?: string): Promise<ExtensionOperationResult> =>
+    ipcRenderer.invoke('extension:pinNavigation', { id: extensionId, pageId }),
+  unpinExtensionNav: (extensionId: string): Promise<ExtensionOperationResult> =>
+    ipcRenderer.invoke('extension:unpinNavigation', extensionId),
+  reorderPinnedExtensionNav: (extensionIds: string[]): Promise<ExtensionOperationResult> =>
+    ipcRenderer.invoke('extension:reorderNavigation', extensionIds),
+  listExtensionNotifications: (extensionId?: string): Promise<ExtensionNotificationItem[]> =>
+    ipcRenderer.invoke('extension:notificationsList', extensionId),
+  getExtensionNotificationSummary: (): Promise<ExtensionNotificationSummary> =>
+    ipcRenderer.invoke('extension:notificationsSummary'),
+  markExtensionNotificationsRead: (payload: {
+    id?: string
+    extensionId?: string
+    all?: boolean
+  }): Promise<{ changed: number }> =>
+    ipcRenderer.invoke('extension:notificationsMarkRead', payload),
+  clearExtensionNotifications: (extensionId?: string): Promise<{ removed: number }> =>
+    ipcRenderer.invoke('extension:notificationsClear', extensionId),
+  getExtensionRoutingSnapshot: (): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingSnapshot'),
+  setExtensionRoutingEnabled: (enabled: boolean): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingSetEnabled', { enabled }),
+  updateExtensionRoutingEntry: (payload: {
+    extensionId: string
+    mode?: ExtensionRoutingMode
+    priority?: number
+  }): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingUpdateEntry', payload),
+  reorderExtensionRouting: (
+    entries: Array<Pick<ExtensionRoutingEntry, 'extensionId' | 'mode' | 'priority'>>
+  ): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingReorder', { entries }),
+  resetExtensionRouting: (): Promise<ExtensionRoutingSnapshot> =>
+    ipcRenderer.invoke('extension:routingReset'),
+  listExtensionRoutingRecords: (limit?: number): Promise<ExtensionRouteRecord[]> =>
+    ipcRenderer.invoke('extension:routingRecords', { limit }),
+  clearExtensionRoutingRecords: (): Promise<{ cleared: true }> =>
+    ipcRenderer.invoke('extension:routingClearRecords'),
+  simulateExtensionRouting: (payload: {
+    conversationId: string
+    text: string
+    mentionsMe: boolean
+    type?: string
+    ignoreScope?: boolean
+  }): Promise<ExtensionRouteRecord> => ipcRenderer.invoke('extension:routingSimulate', payload),
   onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: ExtensionChangedEvent): void =>
       callback(payload)
@@ -420,6 +489,25 @@ const api = {
       callback(status)
     ipcRenderer.on('knowledge:status', listener)
     return () => ipcRenderer.removeListener('knowledge:status', listener)
+  },
+  /** 立即返回已知快照，未知项由 `onConversationMessageCounts` 补齐；null 是未知不是 0。 */
+  getConversationMessageCounts: (
+    conversationIds: string[]
+  ): Promise<ConversationMessageCountSnapshot> =>
+    ipcRenderer.invoke('knowledge:getConversationCounts', conversationIds),
+  cancelConversationMessageCounts: (): Promise<void> =>
+    ipcRenderer.invoke('knowledge:cancelConversationCounts'),
+  getKnowledgeIndexScope: (): Promise<KnowledgeIndexScope> =>
+    ipcRenderer.invoke('knowledge:getIndexScope'),
+  setKnowledgeIndexScope: (scope: KnowledgeIndexScope): Promise<KnowledgeIndexScope> =>
+    ipcRenderer.invoke('knowledge:setIndexScope', scope),
+  onConversationMessageCounts: (callback: (entries: ConversationMessageCountEntry[]) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      entries: ConversationMessageCountEntry[]
+    ): void => callback(entries)
+    ipcRenderer.on('knowledge:conversationCounts', listener)
+    return () => ipcRenderer.removeListener('knowledge:conversationCounts', listener)
   },
   aiChat: (messages: { role: string; content: string }[], options?: AIChatRequestOptions) =>
     ipcRenderer.invoke('ai:chat', messages, options),
@@ -515,6 +603,13 @@ const api = {
   /** 图片消息原始 XML。 */
   getImageMessageXml: (request: ImageMessageXmlRequest): Promise<ImageMessageXmlResult> =>
     ipcRenderer.invoke('image:getMessageXml', request),
+  /** 触发微信进程下载图片原图并刷新缓存。 */
+  downloadOriginalImage: (
+    request: DownloadOriginalImageRequest
+  ): Promise<DownloadOriginalImageResult> => ipcRenderer.invoke('image:downloadOriginal', request),
+  /** 触发微信进程下载聊天视频并刷新本地视频索引。 */
+  downloadVideo: (request: DownloadVideoRequest): Promise<DownloadVideoResult> =>
+    ipcRenderer.invoke('video:download', request),
   getVideo: (
     hashes: string[],
     options?: {

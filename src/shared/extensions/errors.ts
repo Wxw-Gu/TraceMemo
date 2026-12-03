@@ -19,6 +19,12 @@ export const EXTENSION_ERROR_CODES = [
   'LICENSE_REQUIRED',
   'DATABASE_NOT_READY',
   'SEND_NOT_SUPPORTED',
+  /** 实时消息路由：扩展未注册处理器 / 匹配失败 / 执行失败。 */
+  'ROUTING_NOT_SUPPORTED',
+  'MATCH_FAILED',
+  'ROUTE_EXECUTE_FAILED',
+  /** 发送未携带有效认领票据，或票据与账号 / 会话 / 事件 / 扩展不匹配。 */
+  'ROUTE_CLAIM_INVALID',
   'ACTION_TIMEOUT',
   'ACTION_FAILED',
   'RATE_LIMITED',
@@ -33,7 +39,12 @@ export const EXTENSION_ERROR_CODES = [
   /** 目标目录已有文件 / 目标不可写；创建项目被拒绝。 */
   'EXTENSION_PROJECT_EXISTS',
   /** 检测到安装副本被用户修改，拒绝自动覆盖。 */
-  'EXTENSION_MODIFIED_LOCALLY'
+  'EXTENSION_MODIFIED_LOCALLY',
+  'MEDIA_NOT_FOUND',
+  'MEDIA_UNSUPPORTED',
+  'ACCOUNT_MISMATCH',
+  'CONCURRENCY_LIMITED',
+  'RENDER_FAILED'
 ] as const
 
 export type ExtensionErrorCode = (typeof EXTENSION_ERROR_CODES)[number]
@@ -52,6 +63,10 @@ export const EXTENSION_ERROR_MESSAGES: Record<ExtensionErrorCode, string> = {
   LICENSE_REQUIRED: '需要有效授权',
   DATABASE_NOT_READY: '微信数据库尚未连接',
   SEND_NOT_SUPPORTED: '当前发送能力不支持该消息类型',
+  ROUTING_NOT_SUPPORTED: '该扩展未注册消息路由处理器',
+  MATCH_FAILED: '路由匹配阶段执行失败',
+  ROUTE_EXECUTE_FAILED: '路由执行失败',
+  ROUTE_CLAIM_INVALID: '发送缺少有效的认领票据',
   ACTION_TIMEOUT: '扩展处理超时',
   ACTION_FAILED: '扩展执行失败',
   RATE_LIMITED: '触发频率限制，请稍后再试',
@@ -61,7 +76,12 @@ export const EXTENSION_ERROR_MESSAGES: Record<ExtensionErrorCode, string> = {
   EXTENSION_STORAGE_CORRUPTED: '扩展配置已损坏',
   EXTENSION_SOURCE_MISSING: '开发源码目录不可用',
   EXTENSION_PROJECT_EXISTS: '目标项目目录不可用',
-  EXTENSION_MODIFIED_LOCALLY: '扩展代码已被本地修改'
+  EXTENSION_MODIFIED_LOCALLY: '扩展代码已被本地修改',
+  MEDIA_NOT_FOUND: '找不到该消息对应的媒体资源',
+  MEDIA_UNSUPPORTED: '该消息类型不支持当前媒体操作',
+  ACCOUNT_MISMATCH: '消息引用不属于当前已连接账号',
+  CONCURRENCY_LIMITED: '并发任务已达上限，请稍后再试',
+  RENDER_FAILED: '页面渲染失败'
 }
 
 export interface ExtensionErrorPayload {

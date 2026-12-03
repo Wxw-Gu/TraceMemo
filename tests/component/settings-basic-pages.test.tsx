@@ -9,10 +9,12 @@ const api = {
   checkAppUpdate: vi.fn(),
   downloadAppUpdate: vi.fn(),
   getAppUpdateState: vi.fn(),
+  getIgnoredUpdateVersion: vi.fn(),
   getSettings: vi.fn(),
   installAppUpdate: vi.fn(),
   onAppUpdateState: vi.fn(),
   revealAppLog: vi.fn(),
+  setIgnoredUpdateVersion: vi.fn(),
   setSettings: vi.fn()
 }
 
@@ -31,6 +33,8 @@ describe('basic settings pages', () => {
       state: { status: 'up-to-date', currentVersion: '2.2.2' }
     })
     api.revealAppLog.mockResolvedValue(undefined)
+    api.getIgnoredUpdateVersion.mockResolvedValue('')
+    api.setIgnoredUpdateVersion.mockResolvedValue(undefined)
     api.getSettings.mockResolvedValue({ settings: { debugEnabled: false } })
     api.setSettings.mockResolvedValue({ settings: { debugEnabled: true } })
   })

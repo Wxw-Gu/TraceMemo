@@ -1,27 +1,21 @@
 # 扩展开发入门
 
-从克隆源码到创建独立扩展的完整流程见[克隆 TraceMemo 后开发自己的扩展](./clone-and-customize.md)。本页保留 API 用法速查。
+从克隆源码到创建独立扩展的完整流程见[克隆 TraceMemo 后开发自己的扩展](./clone-and-customize.md)。本页提供第二阶段新增能力与基础 API 的快速上手。
 
-## 1. 安装示例
+## 1. 官方模板一览
 
-1. 打开 TraceMemo，左侧一级导航点「扩展」。
-2. 点「安装目录」，选择 `examples/extensions/keyword-bot`。
-3. 列表里出现 **关键词回复机器人**，状态为「已停用」。
-4. 点「启用」→「打开页面」；页面顶部的「启用机器人」默认关闭，打开后修改规则并保存。
-5. 完全退出并重启 TraceMemo，配置仍在。
+在 TraceMemo 左侧点击「扩展」→「官方模板」可一键安装以下示例：
 
-`examples/extensions/douyin-sender` 用同样的方式安装；它依赖本机 `python3`、Chrome 和抖音解析脚本，先看它自己的 README。
+| 模板 | 演示能力 |
+| --- | --- |
+| `keyword-bot` | 消息事件订阅、关键词回复、Gateway 发送、自动化动作 |
+| `group-chat-bot` | 多套群聊人格、长短期记忆、文字/语音回复、按需图片 OCR/视觉与语音转写 |
+| `morning-digest` | 多任务多群、cursor 分页读全时段、多模态处理、分块 AI 总结、三套模板与自定义模板长图渲染、历史与运行记录、扩展通知、一级导航固定与确认后发送（宿主缺口见 [morning-digest-sdk-gaps](./morning-digest-sdk-gaps.md)） |
+| `smart-monitor` | 只读的重要消息监控：指定群聊范围、关键词 / AI / 混合三种识别、图片 OCR 与语音转写、应用内通知与一级导航角标、规则测试与历史试运行；不申请发送权限（宿主缺口见 [smart-monitor-sdk-gaps](./smart-monitor-sdk-gaps.md)） |
+| `video-api-bot` | 群内 @我 发送分类指令取回视频并回发；视频服务适配层、来源审核、待确认队列、限流与缓存清理 |
+| `douyin-sender` | 外部 Python 脚本协作、视频下载与发送 |
 
-## 2. 最小扩展
-
-```text
-my-extension/
-  manifest.json
-  ui/index.html
-  background/index.js
-```
-
-`manifest.json`：
+## 2. 最小扩展与固定到一级菜单
 
 ```json
 {
@@ -30,112 +24,104 @@ my-extension/
   "name": "我的扩展",
   "version": "1.0.0",
   "apiVersion": "1",
-  "minAppVersion": "2.6.0",
-  "permissions": ["storage"],
+  "minAppVersion": "2.7.0",
+  "permissions": ["storage", "notifications.create"],
   "entrypoints": { "page": "ui/index.html", "background": "background/index.js" },
-  "contributions": { "pages": [{ "id": "settings", "title": "设置" }] }
-}
-```
-
-`background/index.js`：
-
-```js
-module.exports = function activate(tm) {
-  tm.log.info('我的扩展已启动')
-}
-```
-
-`ui/index.html` 里不能直接用 `window.api`。页面通过 postMessage 与宿主通信：
-
-```js
-const requestId = `req-${Date.now()}`
-parent.postMessage(
-  {
-    source: 'tracememo-extension-page',
-    extensionId: 'com.example.my-extension',
-    requestId,
-    method: 'storage.get',
-    params: { key: 'greeting' }
-  },
-  '*'
-)
-window.addEventListener('message', (event) => {
-  const data = event.data
-  if (!data || data.source !== 'tracememo-extension-host' || data.requestId !== requestId) return
-  console.log(data.ok ? data.result : data.error)
-})
-```
-
-页面可调用的方法只有：`storage.get` / `storage.set` / `storage.remove` / `storage.list` /
-`capabilities.get` / `extension.info`。
-
-## 3. 订阅消息
-
-manifest 必须同时声明权限与订阅：
-
-```json
-{
-  "permissions": ["messages.subscribe"],
-  "subscriptions": {
-    "messageTypes": ["text"],
-    "conversationIds": [],
-    "requireMentionMe": false,
-    "includeSelf": false
+  "contributions": {
+    "pages": [{ "id": "main", "title": "我的扩展" }],
+    "navigation": { "label": "我的工具", "icon": "spark", "pageId": "main" }
   }
 }
 ```
 
+用户在扩展详情页点击「固定到一级菜单」后，该入口会出现在左侧「设置」上方；点击可直接打开扩展页面。
+
+## 3. 按需分页读取消息与解析图片/语音
+
 ```js
 module.exports = function activate(tm) {
-  tm.events.on('message.received', async (event) => {
-    if (event.isSelf) return
-    if (!event.mentionsMe) return
-    await tm.wechat.send({
-      to: event.conversationId,
-      text: '收到',
-      dedupeKey: event.eventId
+  tm.page.onRequest('runDigest', async ({ conversationId }) => {
+    const endTime = Date.now()
+    const startTime = endTime - 24 * 60 * 60 * 1000
+    const messages = []
+    let cursor
+
+    do {
+      const page = await tm.messages.query({
+        conversationId,
+        startTime,
+        endTime,
+        order: 'asc',
+        limit: 100,
+        cursor
+      })
+      messages.push(...page.messages)
+      cursor = page.nextCursor
+      if (!page.hasMore) break
+    } while (cursor)
+
+    const items = messages
+      .filter((m) => m.type === 'image' || m.type === 'voice')
+      .slice(-6)
+      .map((m) => ({
+        op: m.type === 'image' ? 'ocrImage' : 'transcribeVoice',
+        messageRef: m.messageRef
+      }))
+
+    const media = items.length ? await tm.media.batch({ items, concurrency: 2 }) : { results: [] }
+    const rendered = await tm.render.htmlToImage({
+      html: `<main><h1>今日速览</h1><p>共 ${messages.length} 条消息</p></main>`,
+      css: 'main{padding:24px;font-family:-apple-system,sans-serif;}',
+      width: 460
     })
+    await tm.notifications.create({
+      title: '今日速览已生成',
+      body: `分析 ${messages.length} 条消息，解析 ${media.results.length} 条媒体`,
+      level: 'success',
+      dedupeKey: `digest-${new Date().toISOString().slice(0, 10)}`,
+      pageId: 'main'
+    })
+    return { count: messages.length, imagePath: rendered.path }
   })
 }
 ```
 
-`dedupeKey` 建议直接用 `event.eventId`：同一条消息重复投递时，Gateway 会按审计记录短路。
+## 4. 独占消息路由（多个扩展抢同一条消息时）
 
-## 4. 注册自动化动作
+默认情况下多个扩展订阅同一条消息会各自回复。用 `tm.routing.registerHandler` 声明「我要处理什么」，
+宿主保证同一条消息只有一个扩展执行：
 
 ```js
-tm.automation.registerAction({
-  id: 'douyin.process',
-  title: '抖音视频处理',
-  description: '处理指定视频链接',
-  inputSchema: {
-    type: 'object',
-    properties: { url: { type: 'string' } },
-    required: ['url']
-  },
-  async handler(input) {
-    return {
-      success: true,
-      output: { url: input.url },
-      reply: { type: 'text', text: '已收到链接' }
-    }
+module.exports = function activate(tm) {
+  const handle = async (event) => {
+    const reply = pickReply(event.text)
+    if (reply) await tm.wechat.send({ to: event.conversationId, text: reply })
   }
-})
+
+  if (tm.routing && typeof tm.routing.registerHandler === 'function') {
+    tm.routing.registerHandler({
+      id: 'my-keyword',
+      // 阶段一：只判断，不能有副作用，几百毫秒内返回
+      match(event) {
+        return pickReply(event.text) ? { claim: true, reason: '命中关键词' } : null
+      },
+      // 阶段二：只有认领成功才执行
+      handle
+    })
+  }
+  // 必须同时保留广播监听：路由关闭时只有这条能收到消息
+  tm.events.on('message.received', (event) => void handle(event))
+}
 ```
 
-扩展中心会展示动作声明与运行时注册状态。当前自动化规则编辑器尚未提供扩展动作选择入口，因此暂时不能从界面配置该动作。宿主侧执行契约与输入结构见[扩展 API 参考](./api-reference.md#自动化动作输入)。
+模式（`exclusive` / `observer` / `fallback`）与优先级由用户在「扩展 → 优先级管理」里配置，
+扩展只能在 manifest 里给推荐值：`"contributions": { "routing": { "recommendedMode": "exclusive" } }`。
 
-扩展动作返回的 `reply` 由宿主经 Gateway 发送；扩展本身不调用发送接口也能完成回复。
+认领成功后宿主签发 `claimToken`，`handle` 期间调用 `tm.wechat.send` 会自动携带；
+换会话或换扩展复用票据会被发送网关拒绝。完整规则见[扩展优先级与独占消息路由](./message-routing.md)。
 
-## 5. 开发与调试
+## 5. 开发调试与安全约定
 
-- TraceMemo 会把扩展复制到用户数据目录；改完源码后先在扩展中心重新安装同一目录，更新已安装的文件。需要时再「停用 → 启用」重启后台进程。
-- 页面资源更新后重新打开或刷新扩展页面。
-- 日志在扩展详情页底部，`宿主` 表示生命周期与错误，`扩展` 表示 `tm.log.*` 写入的内容。
-- 想看完整后台输出，可以在终端启动 `pnpm dev`，子进程 stderr 会进主进程日志。
-
-## 6. 升级与保留
-
-- 扩展升级只替换代码目录；`storage` 数据与启用状态保留。
-- 官方 TraceMemo 升级不触碰 `extensions/`、`extensions-data/`、`extensions-state/`。
-- 卸载默认保留数据（v1 界面只提供「保留数据」这一条路径；`keepData: false` 已在 IPC 中实现，界面暂未暴露）。
+- 后台进程属于受信任本地代码；涉及敏感权限（读取消息/媒体、发微信、写通知）均由主进程独立校验，请按最小权限原则声明。
+- 涉及微信发送的扩展默认应关闭自动发送，先通过离线渲染与预览确认内容后再由用户手动触发测试发送。
+- 修改源码后可通过「二次开发 → 链接本地项目 + 重载」快速验证，无需反复重新打包安装。

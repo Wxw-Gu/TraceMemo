@@ -3,6 +3,7 @@ import path from 'path'
 import os from 'os'
 import crypto from 'crypto'
 import { createRequire } from 'module'
+import { app } from 'electron'
 import { createConnection, Socket } from 'net'
 import { getResourceRoots } from './resource-paths'
 import { resolveWcdbLibrary } from './native-runtime-paths'
@@ -41,6 +42,52 @@ export interface Wcdb4Message {
 
 export interface Wcdb4MessageQueryOptions {
   limit?: number
+}
+
+/**
+ * 分页游标。两者都必须是数值：按字符串比较会把 `10` 排到 `9` 前面，翻页就会跳段。
+ */
+export interface Wcdb4MessageCursor {
+  createTime: number
+  localId: number
+}
+
+/**
+ * 从跨分片命中里选出唯一消息。
+ *
+ * `local_id` 只在单库内唯一；同一会话可能横跨多个 message_N.db，同一个
+ * `local_id` 会命中多条。带 `create_time` 的复合身份才能唯一定位。
+ */
+export function selectMessageLocation(
+  hits: Wcdb4MessageCursor[],
+  wantedTime: number | null
+): { status: 'found'; location: Wcdb4MessageCursor } | { status: 'ambiguous' | 'not_found' } {
+  if (wantedTime !== null) {
+    const exact = hits.filter((hit) => hit.createTime === wantedTime)
+    if (exact.length === 1) return { status: 'found', location: exact[0] }
+    return { status: exact.length > 1 ? 'ambiguous' : 'not_found' }
+  }
+  if (hits.length === 1) return { status: 'found', location: hits[0] }
+  return { status: hits.length > 1 ? 'ambiguous' : 'not_found' }
+}
+
+export interface Wcdb4MessagePage {
+  messages: Wcdb4Message[]
+  /** 下一页起点；`null` 表示该会话已读完。 */
+  cursor: Wcdb4MessageCursor | null
+  hasMore: boolean
+  /**
+   * 读取失败的分片表名。非空表示本页只是**部分**结果，调用方不得据此把会话标记为已覆盖。
+   */
+  failedStores: string[]
+}
+
+export interface Wcdb4ConversationMessageCount {
+  /** `null` 表示统计失败，调用方不能当成 0。 */
+  count: number | null
+  /** 分片时间范围重叠时为 true：重叠区可能有重复行，`count` 只是上限。 */
+  approximate: boolean
+  failedStores: string[]
 }
 
 export interface Wcdb4SessionQueryOptions {
@@ -578,7 +625,11 @@ const LEGACY_RECALL_JOURNAL_PREFIX = '_wxe_recall_journal_'
 const LEGACY_RECALL_TRIGGER_MARKERS = ['_wxe_source_table', '_wxe_captured_at'] as const
 
 export class Wcdb4Client {
-  static readonly defaultRoot = Wcdb4Client.findExistingDefaultRoot()
+  // 惰性求值：不能在类定义期调用 app.getPath('documents')——模块加载时
+  // Electron app 尚未就绪（vitest 下 electron 甚至只是占位模块），直接调用会崩。
+  static get defaultRoot(): string {
+    return Wcdb4Client.findExistingDefaultRoot()
+  }
 
   private readonly key: string
   private readonly accountRoot: string
@@ -589,6 +640,8 @@ export class Wcdb4Client {
   private koffi: KoffiModule | null = null
   private handle: number | null = null
   private displayNameCache = new Map<string, string>()
+  /** 企业群名查过但 bizchat 里没有的会话，避免同步路径反复打库。 */
+  private enterpriseGroupNameMisses = new Set<string>()
   private contactIdentityCache = new Map<string, Wcdb4ContactIdentity>()
   private avatarCache = new Map<string, string>()
   private sessionStatusCache = new Map<string, { isFolded: boolean; isMuted: boolean }>()
@@ -786,7 +839,10 @@ export class Wcdb4Client {
     const home = os.homedir()
     if (process.platform === 'win32') {
       // 仅支持 WeChat 4.0：只认 xwechat_files，V3 时代的 "WeChat Files" 不再加入候选
+      // 文档目录可能被用户移走（如 Windows 设置里改到 D 盘）：app.getPath('documents')
+      // 跟随 Shell 重定向，是微信 4.0 实际写入的位置；保留 %USERPROFILE%\Documents 兜底。
       const candidates = [
+        path.join(app.getPath('documents'), 'xwechat_files'),
         path.join(home, 'Documents', 'xwechat_files'),
         path.join(home, 'AppData', 'Roaming', 'Tencent', 'xwechat_files')
       ]
@@ -972,6 +1028,7 @@ export class Wcdb4Client {
     this.sessionStatusesInFlight = null
     this.sessionStatusesUpdatedAt = 0
     this.displayNameCache.clear()
+    this.enterpriseGroupNameMisses?.clear()
     this.contactIdentityCache?.clear()
     this.avatarCache.clear()
     this.sessionStatusCache.clear()
@@ -1168,7 +1225,7 @@ export class Wcdb4Client {
 
     this.cachedSessions = sessions.map((session) => ({
       ...session,
-      nickname: this.displayNameCache.get(session.username) || session.nickname || session.username
+      nickname: this.resolveSessionNickname(session)
     }))
     this.sessionDisplayNamesHydrated = false
 
@@ -2158,7 +2215,9 @@ export class Wcdb4Client {
         )
         stores = this.parseMessageStores(rows)
       } catch (error) {
-        if (!username.startsWith('gh_')) throw error
+        // 公众号与企业微信插件会话在 native 统计侧没有对应分片元数据，失败属预期；
+        // 统一回退到基于文件枚举 + sqlite_master 探测的 fallback 路径。
+        if (!this.isBizSession(username)) throw error
       }
     }
     return stores.length > 0 ? stores : this.listFallbackMessageStores(username)
@@ -2178,7 +2237,9 @@ export class Wcdb4Client {
         if (strict && !Array.isArray(rows)) throw new Error('消息分片目录返回格式无效')
         stores = this.parseMessageStores(rows)
       } catch (error) {
-        if (!username.startsWith('gh_')) throw error
+        // 公众号与企业微信插件会话在 native 统计侧没有对应分片元数据，失败属预期；
+        // 统一回退到基于文件枚举 + sqlite_master 探测的 fallback 路径。
+        if (!this.isBizSession(username)) throw error
       }
     }
     return stores.length > 0 ? stores : this.listFallbackMessageStoresAsync(username, strict)
@@ -2193,11 +2254,39 @@ export class Wcdb4Client {
       .filter((row) => row.tableName && row.dbPath)
   }
 
+  /**
+   * 是否为「业务消息」会话 —— 消息落在 biz_message_*.db 分片，而非 message_*.db。
+   *
+   * - 公众号 `gh_*`：既有逻辑已路由到 biz_message_*.db。
+   * - 企业微信插件群 `*@qy_g`：企业群消息，正文库为 biz_message_*.db。
+   * - 企业微信插件单聊/成员 `*@qy_u`：企业单聊消息，同样落在 biz_message_*.db。
+   *
+   * 其余（普通好友、`@chatroom` 群）仍走 message_*.db，保持原有行为。
+   */
+  private isBizSession(username: string): boolean {
+    const value = String(username || '').trim()
+    return value.startsWith('gh_') || value.endsWith('@qy_g') || value.endsWith('@qy_u')
+  }
+
+  /**
+   * 是否为企业微信插件会话（群 `*@qy_g` 或单聊/成员 `*@qy_u`）。
+   *
+   * 与 `isBizSession` 的区别：`isBizSession` 还包含公众号 `gh_*`（其消息也落在
+   * biz_message_*.db，但发送者走本库 Name2Id 联表即可）。企业会话的
+   * `real_sender_id` 指向 bizchat.db 的统一 id 空间（user_info / chat_group 交错），
+   * 与本库 Name2Id 的 rowid 不一致，因此不能做 sender 联表，发送者必须从
+   * source XML 的 enterprise_info 解析。
+   */
+  private isEnterpriseSession(username: string): boolean {
+    const value = String(username || '').trim()
+    return value.endsWith('@qy_g') || value.endsWith('@qy_u')
+  }
+
   private getMessageDatabasePaths(username: string, strict = false): string[] {
     // Native shard discovery can return no stores on Windows even when SQL reads work.
     // Enumerate only canonical databases; sync-conflict copies are not message shards.
     const messageRoot = path.join(this.dbStoragePath, 'message')
-    const pattern = username.startsWith('gh_')
+    const pattern = this.isBizSession(username)
       ? /^biz_message(?:_\d+)?\.db$/i
       : /^message(?:_\d+)?\.db$/i
     try {
@@ -2229,7 +2318,12 @@ export class Wcdb4Client {
           )
         )
         if (Array.isArray(rows) && rows.some((row) => row.name === tableName)) {
-          const senderTableName = rows.find((row) => /^Name2Id/i.test(String(row.name)))?.name
+          // 企业会话的 real_sender_id 指向 bizchat.db 的统一 id 空间，本库 Name2Id
+          // 的 rowid 与之不对应，联表会产生错位/空 sender；发送者改从 source XML
+          // 解析（见 normalizeMessage），故此处不记录 senderTableName。
+          const senderTableName = this.isEnterpriseSession(username)
+            ? undefined
+            : rows.find((row) => /^Name2Id/i.test(String(row.name)))?.name
           stores.push({
             tableName,
             dbPath,
@@ -2264,7 +2358,10 @@ export class Wcdb4Client {
         )
         if (strict && !Array.isArray(rows)) throw new Error('消息分片目录返回格式无效')
         if (Array.isArray(rows) && rows.some((row) => row.name === tableName)) {
-          const senderTableName = rows.find((row) => /^Name2Id/i.test(String(row.name)))?.name
+          // 企业会话发送者从 source XML 解析，本库 Name2Id 联表无效，见同步路径说明。
+          const senderTableName = this.isEnterpriseSession(username)
+            ? undefined
+            : rows.find((row) => /^Name2Id/i.test(String(row.name)))?.name
           stores.push({
             tableName,
             dbPath,
@@ -2409,29 +2506,76 @@ export class Wcdb4Client {
     limit?: number
   ): Wcdb4Message[] {
     const merged = new Map<string, Wcdb4Message>()
+    // local_id + create_time 索引：同一行可能先以「缺 server_id 的中间态」到达，
+    // 再以回填后的快照到达，靠这条索引对齐到当前主键（而不是靠 server_id）。
+    const localKeyToPrimary = new Map<string, string>()
+
+    const hasUsableServerId = (value?: string): boolean => {
+      const normalized = String(value || '').trim()
+      return Boolean(normalized && normalized !== '0')
+    }
+
+    // server_id 可能跨会话/跨时间复用（企业插件库尤其明显）；只有在
+    // (create_time, local_id, server_id) 完全一致时才视为同一条消息的快照，
+    // 避免不同消息被错误合并。server_key 仅作为已匹配快照的次级索引。
+    const snapshotKey = (message: Wcdb4Message): string => {
+      const serverId = String(message.serverId || '').trim()
+      return [
+        String(message.msgCreateTime || 0),
+        String(message.mesLocalID || ''),
+        hasUsableServerId(serverId) ? serverId : ''
+      ].join(':')
+    }
+    // 同一条消息的两个快照合并时，不能用缺发送者或未回填的旧快照覆盖已确定的本人身份。
+    const mergePair = (older: Wcdb4Message, newer: Wcdb4Message): Wcdb4Message => ({
+      ...older,
+      ...newer,
+      serverId: hasUsableServerId(newer.serverId)
+        ? newer.serverId
+        : hasUsableServerId(older.serverId)
+          ? older.serverId
+          : newer.serverId || older.serverId,
+      mesDes: newer.mesDes === 0 || older.mesDes === 0 ? 0 : newer.mesDes,
+      sender: newer.sender || older.sender,
+      senderNickname: newer.senderNickname || older.senderNickname,
+      senderAvatar: newer.senderAvatar || older.senderAvatar,
+      raw:
+        older.raw && newer.raw
+          ? {
+              ...older.raw,
+              ...newer.raw
+            }
+          : newer.raw || older.raw
+    })
+
     for (const message of [...recovered, ...current]) {
       const recoveredRow = Boolean(message.raw?.['_wxe_recovered'])
-      const serverId = String(message.serverId || '').trim()
-      const identity =
-        serverId && serverId !== '0'
-          ? `server:${serverId}`
-          : message.mesLocalID
-            ? `local:${message.mesLocalID}:${message.msgCreateTime || 0}`
-            : `${message.msgCreateTime}:${message.msgContent}`
-      const key = recoveredRow ? `recovered:${identity}` : identity
-      const existing = merged.get(key)
-      if (existing?.raw && message.raw) {
-        merged.set(key, {
-          ...existing,
-          ...message,
-          raw: {
-            ...existing.raw,
-            ...message.raw
-          }
-        })
+      const localIdentity = message.mesLocalID
+        ? `local:${message.mesLocalID}:${message.msgCreateTime || 0}`
+        : ''
+      // 只有快照身份完全一致才合并；local_id 仅用于同库两路读取
+      // （cursor / table scan）的同一行对齐。缺 local_id 时退回原文本身份，
+      // 不再仅凭可能复用的 server_id 把不同消息折叠。
+      const key = recoveredRow
+        ? `recovered:${snapshotKey(message)}`
+        : snapshotKey(message)
+      const fallbackKey = recoveredRow
+        ? `recovered:${localIdentity || `${message.msgCreateTime}:${message.msgContent}`}`
+        : localIdentity || `${message.msgCreateTime}:${message.msgContent}`
+      const localLookupKey = !recoveredRow && localIdentity ? localIdentity : ''
+      const indexedLocalKey = localLookupKey ? localKeyToPrimary.get(localLookupKey) : undefined
+      const existingKey = [key, fallbackKey, indexedLocalKey].find(
+        (candidate) => candidate && merged.has(candidate)
+      )
+      const existing = existingKey ? merged.get(existingKey) : undefined
+      if (existing && existingKey) {
+        const combined = mergePair(existing, message)
+        if (existingKey !== key) merged.delete(existingKey)
+        merged.set(key, combined)
       } else {
         merged.set(key, message)
       }
+      if (localLookupKey) localKeyToPrimary.set(localLookupKey, key)
     }
     const messages = Array.from(merged.values()).sort(
       (left, right) =>
@@ -2678,12 +2822,10 @@ export class Wcdb4Client {
     return this.finalizeMessages(username, allRows, startTime, endTime, limit)
   }
 
-  private finalizeMessages(
+  /** 分页必须走这里：`finalizeMessages` 的排序与截断作用在整段行集上，对一页调用语义不同。 */
+  private formatMessageRows(
     username: string,
-    rows: Record<string, unknown>[],
-    startTime?: number,
-    endTime?: number,
-    limit?: number
+    rows: Record<string, unknown>[]
   ): Wcdb4Message[] {
     const messages = rows.map((row) => this.normalizeMessage(row))
 
@@ -2694,18 +2836,7 @@ export class Wcdb4Client {
       ? this.getGroupNicknames(username)
       : undefined
 
-    const sorted = messages
-      .filter((message) => {
-        const createTime = Number(message.msgCreateTime)
-        if (startTime && createTime < startTime) return false
-        if (endTime && createTime > endTime) return false
-        return true
-      })
-      .sort((a, b) => Number(a.msgCreateTime) - Number(b.msgCreateTime))
-
-    const visibleMessages = limit && sorted.length > limit ? sorted.slice(-limit) : sorted
-
-    return visibleMessages.map((message) => {
+    return messages.map((message) => {
       if (!message.sender) return message
       const senderNickname =
         groupNicknames?.get(message.sender) ||
@@ -2727,6 +2858,27 @@ export class Wcdb4Client {
           : message.msgContent
       }
     })
+  }
+
+  private finalizeMessages(
+    username: string,
+    rows: Record<string, unknown>[],
+    startTime?: number,
+    endTime?: number,
+    limit?: number
+  ): Wcdb4Message[] {
+    const messages = this.formatMessageRows(username, rows)
+
+    const sorted = messages
+      .filter((message) => {
+        const createTime = Number(message.msgCreateTime)
+        if (startTime && createTime < startTime) return false
+        if (endTime && createTime > endTime) return false
+        return true
+      })
+      .sort((a, b) => Number(a.msgCreateTime) - Number(b.msgCreateTime))
+
+    return limit && sorted.length > limit ? sorted.slice(-limit) : sorted
   }
 
   private normalizeMessageLimit(limit?: number): number | undefined {
@@ -2861,6 +3013,366 @@ export class Wcdb4Client {
     return result
   }
 
+  /** 点查定位：结果不唯一时返回 `ambiguous`，不许退化成读整个会话再 findIndex。 */
+  async locateMessageAsync(
+    md5OrUsername: string,
+    messageId: string
+  ): Promise<{ status: 'found'; location: Wcdb4MessageCursor } | { status: 'not_found' | 'ambiguous' | 'unsupported' }> {
+    if (!this.wcdbExecQuery) return { status: 'unsupported' }
+    const text = String(messageId || '').trim().replace(/^local:/, '')
+    const parts = text.split(':')
+    let wantedTime: number | null = null
+    let wantedLocalId: number | null = null
+    if (parts.length === 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+      wantedTime = Number(parts[0])
+      wantedLocalId = Number(parts[1])
+    } else if (/^\d+$/.test(text)) {
+      wantedLocalId = Number(text)
+    } else {
+      return { status: 'unsupported' }
+    }
+    if (wantedLocalId === null) return { status: 'unsupported' }
+
+    const username = this.resolveMessageUsername(md5OrUsername)
+    if (!username) return { status: 'not_found' }
+    let stores: Wcdb4MessageStore[] = []
+    try {
+      stores = await this.listMessageStoresAsync(username, true)
+    } catch {
+      return { status: 'not_found' }
+    }
+
+    const hits: Wcdb4MessageCursor[] = []
+    for (const store of stores) {
+      const table = this.quoteSqlIdentifier(store.tableName)
+      try {
+        const rows = await this.callJsonAsync<Record<string, unknown>[]>(
+          this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+          'message',
+          store.dbPath,
+          `SELECT "create_time" AS t, "local_id" AS l FROM ${table} WHERE "local_id" = ${wantedLocalId} LIMIT 5`
+        )
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const createTime = Number(row.t)
+          const localId = Number(row.l)
+          if (Number.isFinite(createTime) && Number.isFinite(localId)) {
+            hits.push({ createTime, localId })
+          }
+        }
+      } catch {
+        // 单个分片读不到时继续找其余分片；全都没命中会走 not_found。
+      }
+    }
+
+    return selectMessageLocation(hits, wantedTime)
+  }
+
+  private rowCreateTimeSeconds(row: Record<string, unknown>): number {
+    const value = this.pickValue(row, [
+      'create_time',
+      'createTime',
+      'msg_create_time',
+      'msgCreateTime',
+      'time',
+      'WCDB_CT_create_time'
+    ])
+    const parsed = Number(value)
+    if (!Number.isFinite(parsed)) return 0
+    // 毫秒形态的旧库按秒归一，与 `pickNumber` 同一口径。
+    return Math.floor(parsed > 1e12 ? parsed / 1000 : parsed)
+  }
+
+  private rowLocalId(row: Record<string, unknown>): number {
+    const value = this.pickValue(row, [
+      'local_id',
+      'localId',
+      'msg_local_id',
+      'msgLocalId',
+      'mesLocalID',
+      'id'
+    ])
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? Math.floor(parsed) : 0
+  }
+
+  /** 跨分片 keyset 分页：内存上限是「分片数 × pageSize」，与会话总条数无关。 */
+  async *iterateMessagePagesAsync(
+    md5OrUsername: string,
+    options: {
+      pageSize?: number
+      /** 秒，闭区间下界。 */
+      sinceSec?: number
+      /** 秒，闭区间上界。 */
+      untilSec?: number
+      requestId?: string
+    } = {}
+  ): AsyncGenerator<Wcdb4MessagePage, void, void> {
+    if (!this.wcdbExecQuery) throw new Error('当前 WCDB 数据服务不支持消息分片查询')
+    const requestId = options.requestId ?? 'NO-REQUEST'
+    const pageSize = Math.max(50, Math.min(5000, Math.floor(options.pageSize ?? 1000)))
+    const username = this.resolveMessageUsername(md5OrUsername)
+    if (!username) {
+      yield { messages: [], cursor: null, hasMore: false, failedStores: [] }
+      return
+    }
+
+    const sinceSec =
+      typeof options.sinceSec === 'number' && Number.isFinite(options.sinceSec)
+        ? Math.max(0, Math.floor(options.sinceSec))
+        : 0
+    const untilSec =
+      typeof options.untilSec === 'number' && Number.isFinite(options.untilSec)
+        ? Math.floor(options.untilSec)
+        : 0
+
+    let stores: Wcdb4MessageStore[] = []
+    try {
+      stores = await this.listMessageStoresAsync(username, true)
+    } catch (error) {
+      console.warn(`[WCDB4] paged message store lookup failed username=${username}:`, error)
+      yield { messages: [], cursor: null, hasMore: false, failedStores: [] }
+      return
+    }
+    if (!stores.length) {
+      yield { messages: [], cursor: null, hasMore: false, failedStores: [] }
+      return
+    }
+
+    type Shard = {
+      store: Wcdb4MessageStore
+      alias: string
+      rows: Wcdb4Message[]
+      index: number
+      cursor: Wcdb4MessageCursor
+      exhausted: boolean
+      failed: boolean
+    }
+
+    const shards: Shard[] = stores.map((store) => ({
+      store,
+      // JOIN sender 表时必须限定列名，否则 `create_time` 可能歧义。
+      alias: store.senderTableName ? 'm' : '',
+      rows: [],
+      index: 0,
+      cursor: { createTime: 0, localId: 0 },
+      exhausted: false,
+      failed: false
+    }))
+
+    const failedStores = new Set<string>()
+    const column = (shard: Shard, name: string): string =>
+      shard.alias
+        ? `${shard.alias}.${this.quoteSqlIdentifier(name)}`
+        : this.quoteSqlIdentifier(name)
+
+    const refill = async (shard: Shard): Promise<void> => {
+      const cursor = shard.cursor
+      const keyset =
+        `(${column(shard, 'create_time')} > ${cursor.createTime} OR ` +
+        `(${column(shard, 'create_time')} = ${cursor.createTime} AND ` +
+        `${column(shard, 'local_id')} > ${cursor.localId}))`
+      const where = [
+        keyset,
+        sinceSec > 0 ? `${column(shard, 'create_time')} >= ${sinceSec}` : '',
+        untilSec > 0 ? `${column(shard, 'create_time')} <= ${untilSec}` : ''
+      ]
+        .filter(Boolean)
+        .join(' AND ')
+      const sql =
+        `${this.messageTableSelect(shard.store)} WHERE ${where} ` +
+        `ORDER BY ${column(shard, 'create_time')} ASC, ${column(shard, 'local_id')} ASC ` +
+        `LIMIT ${pageSize}`
+      const startedAt = Date.now()
+      try {
+        const rows = await this.callJsonAsync<Record<string, unknown>[]>(
+          this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+          'message',
+          shard.store.dbPath,
+          sql
+        )
+        const page = Array.isArray(rows) ? rows : []
+        shard.rows = this.formatMessageRows(username, page)
+        shard.index = 0
+        const lastRow = page[page.length - 1]
+        if (lastRow) {
+          shard.cursor = {
+            createTime: this.rowCreateTimeSeconds(lastRow),
+            localId: this.rowLocalId(lastRow)
+          }
+        }
+        if (page.length < pageSize) shard.exhausted = true
+        wcdbDebugLog(
+          `[${requestId}] WCDB page table=${shard.store.tableName} rows=${page.length} ` +
+            `cursor=${shard.cursor.createTime}:${shard.cursor.localId} cost=${Date.now() - startedAt}ms`
+        )
+      } catch (error) {
+        console.warn(
+          `[WCDB4] paged message read failed username=${username} ` +
+            `db=${shard.store.dbPath} table=${shard.store.tableName}:`,
+          error
+        )
+        shard.failed = true
+        shard.exhausted = true
+        shard.rows = []
+        shard.index = 0
+        failedStores.add(shard.store.tableName)
+      }
+    }
+
+    const hasPending = (): boolean =>
+      shards.some((shard) => !shard.exhausted || shard.index < shard.rows.length)
+
+    // 只有 (create_time, server_id) 都相同才判副本：server_id 会被复用，无 id 时不去重。
+    const DEDUPE_WINDOW_LIMIT = 50_000
+    let dedupeSecond = -1
+    let dedupeServers = new Set<string>()
+
+    const serverIdOf = (message: Wcdb4Message): string => {
+      const value = String(message.serverId || '').trim()
+      return value && value !== '0' ? value : ''
+    }
+
+    let page: Wcdb4Message[] = []
+    let pageCursor: Wcdb4MessageCursor | null = null
+
+    while (true) {
+      for (const shard of shards) {
+        if (shard.exhausted || shard.failed) continue
+        if (shard.index < shard.rows.length) continue
+        await refill(shard)
+      }
+
+      let pickedShard: Shard | null = null
+      let pickedMessage: Wcdb4Message | null = null
+      let pickedTime = 0
+      let pickedLocalId = 0
+      for (const shard of shards) {
+        if (shard.index >= shard.rows.length) continue
+        const candidate = shard.rows[shard.index]
+        const candidateTime = Number(candidate.msgCreateTime) || 0
+        const candidateLocalId = Number(candidate.mesLocalID) || 0
+        // 并列时保留先遍历到的分片（shards 顺序稳定），这是跨页唯一确定的 tie-break：
+        // `(create_time, local_id)` 在不同分片之间并不唯一，缺了它翻页顺序会随查询计划漂移。
+        if (
+          !pickedShard ||
+          candidateTime < pickedTime ||
+          (candidateTime === pickedTime && candidateLocalId < pickedLocalId)
+        ) {
+          pickedShard = shard
+          pickedMessage = candidate
+          pickedTime = candidateTime
+          pickedLocalId = candidateLocalId
+        }
+      }
+
+      if (!pickedShard || !pickedMessage) break
+      pickedShard.index += 1
+
+      if (pickedTime !== dedupeSecond) {
+        dedupeSecond = pickedTime
+        dedupeServers = new Set<string>()
+      }
+      const serverId = serverIdOf(pickedMessage)
+      if (serverId) {
+        if (dedupeServers.has(serverId)) continue
+        if (dedupeServers.size < DEDUPE_WINDOW_LIMIT) dedupeServers.add(serverId)
+      }
+
+      page.push(pickedMessage)
+      pageCursor = { createTime: pickedTime, localId: pickedLocalId }
+
+      if (page.length >= pageSize) {
+        yield {
+          messages: page,
+          cursor: pageCursor,
+          hasMore: hasPending(),
+          failedStores: Array.from(failedStores)
+        }
+        page = []
+        pageCursor = null
+      }
+    }
+
+    if (page.length || failedStores.size === 0) {
+      yield {
+        messages: page,
+        cursor: pageCursor,
+        hasMore: false,
+        failedStores: Array.from(failedStores)
+      }
+    } else {
+      // 全部批次都失败时仍要发出一页，让调用方看到失败分片而不是"零消息"。
+      yield { messages: [], cursor: null, hasMore: false, failedStores: Array.from(failedStores) }
+    }
+  }
+
+  /** 只读 COUNT(*)；`count: null` 是「未知」（有分片读不到），不是 0。 */
+  async countConversationMessagesAsync(
+    md5OrUsername: string,
+    options: { sinceMs?: number } = {}
+  ): Promise<Wcdb4ConversationMessageCount> {
+    const failedStores: string[] = []
+    if (!this.wcdbExecQuery) {
+      return { count: null, approximate: false, failedStores }
+    }
+    const username = this.resolveMessageUsername(md5OrUsername)
+    if (!username) return { count: null, approximate: false, failedStores }
+
+    let stores: Wcdb4MessageStore[] = []
+    try {
+      stores = await this.listMessageStoresAsync(username, true)
+    } catch {
+      return { count: null, approximate: false, failedStores }
+    }
+    if (!stores.length) return { count: 0, approximate: false, failedStores }
+
+    const sinceSec =
+      typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs) && options.sinceMs > 0
+        ? Math.floor(options.sinceMs / 1000)
+        : 0
+    const whereSql = sinceSec > 0 ? ` WHERE "create_time" >= ${sinceSec}` : ''
+
+    let total = 0
+    const ranges: Array<{ min: number; max: number }> = []
+    for (const store of stores) {
+      const table = this.quoteSqlIdentifier(store.tableName)
+      try {
+        const rows = await this.callJsonAsync<Record<string, unknown>[]>(
+          this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+          'message',
+          store.dbPath,
+          `SELECT COUNT(*) AS "row_count", MIN("create_time") AS "min_time", ` +
+            `MAX("create_time") AS "max_time" FROM ${table}${whereSql}`
+        )
+        const row = rows[0] || {}
+        const count = Number(this.pickValue(row, ['row_count', 'count', 'COUNT(*)']))
+        if (!Number.isFinite(count)) throw new Error('计数返回格式无效')
+        total += count
+        const min = Number(this.pickValue(row, ['min_time', 'MIN("create_time")']))
+        const max = Number(this.pickValue(row, ['max_time', 'MAX("create_time")']))
+        if (Number.isFinite(min) && Number.isFinite(max) && max >= min) {
+          ranges.push({ min, max })
+        }
+      } catch (error) {
+        console.warn(
+          `[WCDB4] message count failed username=${username} table=${store.tableName}:`,
+          error
+        )
+        failedStores.push(store.tableName)
+      }
+    }
+
+    if (failedStores.length) {
+      return { count: null, approximate: false, failedStores }
+    }
+
+    ranges.sort((left, right) => left.min - right.min)
+    const approximate = ranges.some(
+      (range, index) => index > 0 && range.min <= ranges[index - 1].max
+    )
+    return { count: total, approximate, failedStores }
+  }
+
   async getGroupMembersAsync(chatroomId: string): Promise<Wcdb4GroupMember[]> {
     if (!this.wcdbGetGroupMembers || !chatroomId) return []
 
@@ -2922,9 +3434,30 @@ export class Wcdb4Client {
     chatroomId: string,
     usernames: string[]
   ): Promise<Wcdb4GroupMember[]> {
-    if (!chatroomId || !chatroomId.endsWith('@chatroom')) return []
     const requested = this.uniq(usernames.filter(Boolean))
     if (requested.length === 0) return []
+    if (!chatroomId) return []
+
+    // 企业群：成员显示名来自 bizchat.user_info，走企业成员通道（复用 Name2Id 之外的映射）。
+    if (chatroomId.endsWith('@qy_g')) {
+      // 读取失败（null）时退回占位名，而不是把「读不到」伪装成「群已空」。
+      const members = (await this.getEnterpriseGroupMembersAsync(chatroomId)) || []
+      const byId = new Map(members.map((member) => [member.m_nsUsrName, member]))
+      return requested.map((username) => {
+        const member = byId.get(username)
+        return (
+          member || {
+            m_nsUsrName: username,
+            nickname: username,
+            groupNickname: '',
+            wechatNickname: '',
+            remark: '',
+            m_nsHeadImgUrl: ''
+          }
+        )
+      })
+    }
+    if (!chatroomId.endsWith('@chatroom')) return []
 
     try {
       const groupNicknames = await this.getGroupNicknamesAsync(chatroomId)
@@ -2955,6 +3488,15 @@ export class Wcdb4Client {
     return Boolean(this.wcdbGetGroupMembersBatch)
   }
 
+  /**
+   * native 批量群成员读取（`wcdb_get_group_members_batch`）。
+   *
+   * **只接受 `@chatroom`**：实测只要请求里混进一个 `@qy_g`，整批查询就会失败
+   * （nativeCode -2001），普通群的结果也会一起丢掉。企业群成员必须走
+   * bizchat 通道（`getEnterpriseGroupMembersAsync`），分流由
+   * `chat-service.getGroupMemberIdsBatchAsync` 负责，这里不做静默过滤 ——
+   * 免得调用方以为企业群已经被读到了。
+   */
   async getGroupMemberIdsBatchAsync(
     roomIds: string[]
   ): Promise<Wcdb4GroupMemberIdsBatchItem[] | null> {
@@ -3334,12 +3876,15 @@ export class Wcdb4Client {
   }
 
   resolveImageHardlink(md5: string): Wcdb4ImageHardlink | null {
-    if (!this.wcdbResolveImageHardlink) return null
     const normalizedMd5 = String(md5 || '')
       .trim()
       .toLowerCase()
     if (!normalizedMd5) return null
 
+    const sqlHit = this.resolveImageHardlinkViaSql(normalizedMd5)
+    if (sqlHit) return sqlHit
+
+    if (!this.wcdbResolveImageHardlink) return null
     try {
       return this.callJson<Wcdb4ImageHardlink>((handle, outJson) =>
         this.wcdbResolveImageHardlink!(handle, normalizedMd5, this.nativeAccountRoot, outJson)
@@ -3351,12 +3896,15 @@ export class Wcdb4Client {
   }
 
   async resolveImageHardlinkAsync(md5: string): Promise<Wcdb4ImageHardlink | null> {
-    if (!this.wcdbResolveImageHardlink) return null
     const normalizedMd5 = String(md5 || '')
       .trim()
       .toLowerCase()
     if (!normalizedMd5) return null
 
+    const sqlHit = await this.resolveImageHardlinkViaSqlAsync(normalizedMd5)
+    if (sqlHit) return sqlHit
+
+    if (!this.wcdbResolveImageHardlink) return null
     try {
       return await this.callJsonAsync<Wcdb4ImageHardlink>(
         this.wcdbResolveImageHardlink as unknown as KoffiAsyncFunction,
@@ -3365,6 +3913,192 @@ export class Wcdb4Client {
       )
     } catch (error) {
       console.warn('[WCDB4] async image hardlink resolve failed:', error)
+      return null
+    }
+  }
+
+  private findHardlinkDb(): string {
+    const candidates = [
+      path.join(this.dbStoragePath, 'hardlink', 'hardlink.db'),
+      path.join(this.dbStoragePath, 'hardlink.db')
+    ]
+    return candidates.find((candidate) => fs.existsSync(candidate)) || ''
+  }
+
+  private buildImageHardlinkSql(normalizedMd5: string): string {
+    const escaped = normalizedMd5.replace(/'/g, "''")
+    return (
+      `SELECT f.md5, f.type AS link_kind, f.file_name, f.file_size, f.modify_time, ` +
+      `hex(f.extra_buffer) AS extra_hex, IFNULL(d1.username, '') AS dir1, IFNULL(d2.username, '') AS dir2 ` +
+      `FROM image_hardlink_info_v4 f ` +
+      `LEFT JOIN dir2id d1 ON d1.rowid = f.dir1 ` +
+      `LEFT JOIN dir2id d2 ON d2.rowid = f.dir2 ` +
+      `WHERE f.md5 = '${escaped}' OR f.file_name LIKE '${escaped}%'`
+    )
+  }
+
+  /**
+   * 解析 image_hardlink_info_v4.extra_buffer 中的 Protobuf 字段，提取合并转发 Rec 子目录名（如 16 位 hex 目录名）。
+   */
+  private decodeRecSubdirTokens(extraHex: string): string[] {
+    const trimmed = String(extraHex || '').trim()
+    if (!trimmed || trimmed.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(trimmed)) return []
+    const buf = Buffer.from(trimmed, 'hex')
+    const tokens: string[] = []
+    const collectTokens = (text: string): void => {
+      const matches = text.match(/[a-zA-Z0-9_-]+/g)
+      if (!matches) return
+      for (const token of matches) {
+        if (token.trim()) tokens.push(token.trim())
+      }
+    }
+    const isAsciiText = (slice: Buffer): boolean => {
+      if (slice.length === 0) return false
+      for (let i = 0; i < slice.length; i += 1) {
+        if (slice[i] < 0x20 || slice[i] >= 0x7f) return false
+      }
+      return true
+    }
+
+    if (isAsciiText(buf)) {
+      collectTokens(buf.toString('ascii'))
+      return tokens
+    }
+
+    let offset = 0
+    while (offset < buf.length) {
+      const tag = buf[offset]
+      offset += 1
+      const wireType = tag & 0x07
+      if (wireType === 0) {
+        while (offset < buf.length && (buf[offset] & 0x80) !== 0) offset += 1
+        offset += 1
+      } else if (wireType === 1) {
+        offset += 8
+      } else if (wireType === 2) {
+        let length = 0
+        let shift = 0
+        while (offset < buf.length) {
+          const byte = buf[offset]
+          offset += 1
+          length |= (byte & 0x7f) << shift
+          if ((byte & 0x80) === 0) break
+          shift += 7
+        }
+        if (length < 0 || offset + length > buf.length) break
+        const value = buf.subarray(offset, offset + length)
+        offset += length
+        if (isAsciiText(value)) {
+          collectTokens(value.toString('ascii'))
+        }
+      } else if (wireType === 5) {
+        offset += 4
+      } else {
+        break
+      }
+    }
+    return tokens
+  }
+
+  private pickImageHardlinkFromRows(
+    normalizedMd5: string,
+    rows: Record<string, unknown>[]
+  ): Wcdb4ImageHardlink | null {
+    if (!Array.isArray(rows) || rows.length === 0) return null
+
+    const candidates: Array<{
+      fullPath: string
+      fileName: string
+      dir1: string
+      dir2: string
+      linkKind: number
+      fileSize: number
+      modifyTime: number
+      exists: boolean
+    }> = []
+
+    for (const row of rows) {
+      const fileName = String(row.file_name || '').trim()
+      const dir1 = String(row.dir1 || '').trim()
+      const dir2 = String(row.dir2 || '').trim()
+      if (!fileName || !dir1 || !dir2) continue
+      const linkKind = Number(row.link_kind || row.type || 0)
+      const fileSize = Number(row.file_size || 0)
+      const modifyTime = Number(row.modify_time || 0)
+      const subdirTokens = this.decodeRecSubdirTokens(String(row.extra_hex || ''))
+
+      const fullPath =
+        linkKind === 4 && subdirTokens.length > 0
+          ? path.join(this.accountRoot, 'msg', 'attach', dir1, dir2, 'Rec', subdirTokens[0], 'Img', fileName)
+          : path.join(this.accountRoot, 'msg', 'attach', dir1, dir2, 'Img', fileName)
+
+      candidates.push({
+        fullPath,
+        fileName,
+        dir1,
+        dir2,
+        linkKind,
+        fileSize,
+        modifyTime,
+        exists: fs.existsSync(fullPath)
+      })
+    }
+
+    if (candidates.length === 0) return null
+    candidates.sort((left, right) => {
+      if (left.exists !== right.exists) return left.exists ? -1 : 1
+      if (left.fileSize !== right.fileSize) return right.fileSize - left.fileSize
+      return right.modifyTime - left.modifyTime
+    })
+
+    const best = candidates[0]
+    if (!best.exists) return null
+    return {
+      success: true,
+      md5: normalizedMd5,
+      dir1: best.dir1,
+      dir2: best.dir2,
+      link_kind: best.linkKind,
+      file_name: best.fileName,
+      full_path: best.fullPath
+    }
+  }
+
+  private resolveImageHardlinkViaSql(normalizedMd5: string): Wcdb4ImageHardlink | null {
+    if (!this.wcdbExecQuery || this.handle === null) return null
+    const hardlinkDb = this.findHardlinkDb()
+    if (!hardlinkDb) return null
+    try {
+      const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(
+          handle,
+          'media',
+          hardlinkDb,
+          this.buildImageHardlinkSql(normalizedMd5),
+          outJson
+        )
+      )
+      return this.pickImageHardlinkFromRows(normalizedMd5, rows)
+    } catch {
+      return null
+    }
+  }
+
+  private async resolveImageHardlinkViaSqlAsync(
+    normalizedMd5: string
+  ): Promise<Wcdb4ImageHardlink | null> {
+    if (!this.wcdbExecQuery || this.handle === null) return null
+    const hardlinkDb = this.findHardlinkDb()
+    if (!hardlinkDb) return null
+    try {
+      const rows = await this.callJsonAsync<Record<string, unknown>[]>(
+        this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+        'media',
+        hardlinkDb,
+        this.buildImageHardlinkSql(normalizedMd5)
+      )
+      return this.pickImageHardlinkFromRows(normalizedMd5, rows)
+    } catch {
       return null
     }
   }
@@ -3971,6 +4705,7 @@ export class Wcdb4Client {
     ])
     const content = this.decodeMessageContent(contentRaw, compressRaw)
     const contentSender = this.extractSenderFromMessageContent(content)
+    const enterpriseSource = this.parseEnterpriseSource(row)
     const sender =
       this.pickString(row, [
         'sender_username',
@@ -3979,7 +4714,9 @@ export class Wcdb4Client {
         'fromUsername',
         'from_username',
         'WCDB_CT_sender_username'
-      ]) || contentSender
+      ]) ||
+      enterpriseSource.senderId ||
+      contentSender
     const createTime = this.pickNumber(row, [
       'create_time',
       'createTime',
@@ -4024,20 +4761,22 @@ export class Wcdb4Client {
       'computedIsSend',
       'is_send',
       'isSend',
-      'mesDes',
       'WCDB_CT_is_send'
     ])
+    const rawMesDes = this.pickValue(row, ['mesDes', 'mes_des'])
+    // mesDes=0 表示本人发出，与 is_send 布尔语义相反，必须分开解析。
     const parsedIsSend =
-      rawIsSend === undefined || rawIsSend === null
-        ? false
-        : this.pickBoolean(row, [
+      rawIsSend !== undefined && rawIsSend !== null
+        ? this.pickBoolean(row, [
             'computed_is_send',
             'computedIsSend',
             'is_send',
             'isSend',
-            'mesDes',
             'WCDB_CT_is_send'
           ])
+        : rawMesDes !== undefined && rawMesDes !== null
+          ? Number(rawMesDes) === 0
+          : false
     const isSelfSender = sender
       ? this.getMyUsernameCandidates().some((candidate) => {
           const left = String(candidate || '')
@@ -4063,7 +4802,9 @@ export class Wcdb4Client {
       msgCreateTime: String(createTime),
       msgContent: content,
       sender,
-      senderNickname: sender ? this.displayNameCache.get(sender) : undefined,
+      senderNickname: sender
+        ? enterpriseSource.senderNickname || this.displayNameCache.get(sender)
+        : undefined,
       senderAvatar: sender ? this.avatarCache.get(sender) : undefined,
       raw: row
     }
@@ -4082,6 +4823,47 @@ export class Wcdb4Client {
     return this.getMyUsernameCandidates().includes(candidate) ? candidate : ''
   }
 
+  /**
+   * 企业微信插件的 source 列为 zstd 压缩的 XML（魔数 0xfd2fb528），
+   * 其中 enterprise_info 携带发送者 user_id（格式 ww_*_<cropid>_<userid>@qy_u）、
+   * user_nickname（发送者昵称）与 bizchat_id（群归属 = 完整 @qy_g）。
+   * real_sender_id 指向 bizchat.db 的统一 id 空间，本库 Name2Id 联表对企业消息无效，
+   * 故发送者/昵称必须从这里解析。
+   */
+  private parseEnterpriseSource(row: Record<string, unknown>): {
+    senderId: string
+    senderNickname: string
+    bizChatId: string
+  } {
+    const sourceRaw = this.pickValue(row, [
+      'source',
+      'origin_source',
+      'msg_source',
+      'msgSource',
+      'WCDB_CT_source'
+    ])
+    const xml = this.decodeMaybeCompressed(sourceRaw)
+    if (!xml || !xml.trim().startsWith('<')) {
+      return { senderId: '', senderNickname: '', bizChatId: '' }
+    }
+    const userId = this.extractXmlTag(xml, 'user_id')
+    const userNickname = this.extractXmlTag(xml, 'user_nickname')
+    const bizChatId = this.extractXmlTag(xml, 'bizchat_id')
+    // 仅接受企业发送者标识（@qy_u），避免把普通 XML 源误判为企业消息。
+    const senderId = userId.endsWith('@qy_u') ? userId : ''
+    if (senderId && userNickname) this.displayNameCache.set(senderId, userNickname)
+    return { senderId, senderNickname: userNickname, bizChatId }
+  }
+
+  private extractXmlTag(xml: string, tag: string): string {
+    const match = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))
+    if (!match) return ''
+    return match[1]
+      .replace(/^<!\[CDATA\[/, '')
+      .replace(/\]\]>$/, '')
+      .trim()
+  }
+
   private shouldHydrateSessionDisplayName(session: Wcdb4Session): boolean {
     const username = String(session.username || '').trim()
     const nickname = String(session.nickname || '').trim()
@@ -4091,6 +4873,93 @@ export class Wcdb4Client {
     if (nickname.endsWith('@chatroom')) return true
     if (nickname.startsWith('Group_') || nickname.startsWith('Unknown_')) return true
     return false
+  }
+
+  /**
+   * 从 bizchat/bizchat.db 的 chat_group 表读取企业群真实群名（chat_name），
+   * 注入 displayNameCache。native wcdbGetDisplayNames 不认识 @qy_g 会话，
+   * 企业群名缺失时会被显示为 raw username，故单独走 SQL 通道补齐。
+   * chat_group.group_id 即完整会话键（`ww{cropid}_{id}@qy_g`）。
+   */
+  /**
+   * 同步解析单个企业群名（冷启动 / 同步快照路径专用）。
+   *
+   * 群名 hydration 是异步批量的，但 `getGroupSnapshot()` 这类同步读路径不能 await；
+   * 若只读 displayNameCache，第一次调用（缓存为空）就会把 `ww...@qy_g` 当成群名。
+   * 这里先查缓存，未命中时按 bizchat 通道同步取一次并回填缓存，使同步与异步两条
+   * 路径的结果与调用顺序无关。
+   */
+  /**
+   * 会话显示名的唯一解析入口：企业群名 → displayNameCache → 原始昵称 → username。
+   *
+   * 同步 `getSessions()` 与异步 hydration 都走这里，保证「冷启动第一次读会话列表」
+   * 与「hydration 之后再读」得到同一个群名，而不是 raw `ww...@qy_g`。
+   */
+  private resolveSessionNickname(session: Wcdb4Session): string {
+    const username = String(session.username || '')
+    const enterpriseName = this.getEnterpriseGroupName(username)
+    return (
+      enterpriseName || this.displayNameCache.get(username) || session.nickname || username
+    )
+  }
+
+  getEnterpriseGroupName(roomId: string): string {
+    if (!roomId || !roomId.endsWith('@qy_g')) return ''
+    const cached = this.displayNameCache.get(roomId)
+    if (cached) return cached
+    if (!this.wcdbExecQuery || this.enterpriseGroupNameMisses.has(roomId)) return ''
+    const bizchatPath = path.join(this.dbStoragePath, 'bizchat', 'bizchat.db')
+    try {
+      const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(
+          handle,
+          'message',
+          bizchatPath,
+          `SELECT chat_name FROM chat_group WHERE group_id = '${roomId.replace(/'/g, "''")}'`,
+          outJson
+        )
+      )
+      const chatName = Array.isArray(rows) && rows.length > 0
+        ? this.pickString(rows[0], ['chat_name', 'chatName'])
+        : ''
+      if (!chatName) {
+        this.enterpriseGroupNameMisses.add(roomId)
+        return ''
+      }
+      this.displayNameCache.set(roomId, chatName)
+      return chatName
+    } catch {
+      // 群名可选；失败时调用方回退到会话昵称或 raw username。
+      return ''
+    }
+  }
+
+  private async hydrateEnterpriseGroupNamesAsync(usernames: string[]): Promise<void> {
+    if (!this.wcdbExecQuery) return
+    const groupIds = this.uniq(usernames).filter((username) => username.endsWith('@qy_g'))
+    if (groupIds.length === 0) return
+
+    const bizchatPath = path.join(this.dbStoragePath, 'bizchat', 'bizchat.db')
+    const inList = groupIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')
+    try {
+      const rows = await this.callJsonAsync<Record<string, unknown>[]>(
+        this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+        'message',
+        bizchatPath,
+        `SELECT group_id, chat_name FROM chat_group WHERE group_id IN (${inList})`
+      )
+      if (!Array.isArray(rows)) return
+      for (const row of rows) {
+        const groupId = this.pickString(row, ['group_id', 'groupId', 'brand_user_name'])
+        const chatName = this.pickString(row, ['chat_name', 'chatName'])
+        if (groupId && chatName) {
+          this.displayNameCache.set(groupId, chatName)
+          this.enterpriseGroupNameMisses.delete(groupId)
+        }
+      }
+    } catch {
+      // 企业群名可选；读取失败时回退到 raw username，不影响消息读取。
+    }
   }
 
   private async hydrateDisplayNamesAsync(usernames: string[]): Promise<void> {
@@ -4121,6 +4990,9 @@ export class Wcdb4Client {
     const generation = this.sessionCacheGeneration
     const sessions = this.cachedSessions
     const request = (async (): Promise<void> => {
+      await this.hydrateEnterpriseGroupNamesAsync(
+        sessions.map((session) => session.username)
+      )
       await this.hydrateDisplayNamesAsync(
         sessions
           .filter((session) => this.shouldHydrateSessionDisplayName(session))
@@ -4129,8 +5001,7 @@ export class Wcdb4Client {
       if (generation !== this.sessionCacheGeneration || this.cachedSessions !== sessions) return
       this.cachedSessions = sessions.map((session) => ({
         ...session,
-        nickname:
-          this.displayNameCache.get(session.username) || session.nickname || session.username
+        nickname: this.resolveSessionNickname(session)
       }))
       this.sessionDisplayNamesHydrated = true
     })()
@@ -4140,6 +5011,116 @@ export class Wcdb4Client {
     } finally {
       if (this.sessionDisplayNamesInFlight === request) this.sessionDisplayNamesInFlight = null
     }
+  }
+
+  /**
+   * 企业微信群成员（bizchat 通道，同步）。
+   *
+   * native wcdbGetGroupMembers 只认 `@chatroom`，对 `@qy_g` 返回空。企业群成员清单
+   * 存在 bizchat.db 的 `chat_group.user_list`（分号分隔的 username 文本），成员显示名
+   * 存在 `user_info.user_name`。这里走既有 `wcdbExecQuery('message', bizchatPath, sql)`
+   * 按路径键式开库读取，与 P1 的群名注入同源。
+   */
+  getEnterpriseGroupMembers(roomId: string): Wcdb4GroupMember[] | null {
+    return this.readEnterpriseGroupMembers(roomId)
+  }
+
+  async getEnterpriseGroupMembersAsync(roomId: string): Promise<Wcdb4GroupMember[] | null> {
+    return this.readEnterpriseGroupMembersAsync(roomId)
+  }
+
+  private readEnterpriseGroupMembers(roomId: string): Wcdb4GroupMember[] | null {
+    if (!this.wcdbExecQuery || !roomId || !roomId.endsWith('@qy_g')) return null
+    const bizchatPath = path.join(this.dbStoragePath, 'bizchat', 'bizchat.db')
+    try {
+      const groupRows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(
+          handle,
+          'message',
+          bizchatPath,
+          `SELECT user_list FROM chat_group WHERE group_id = '${roomId.replace(/'/g, "''")}'`,
+          outJson
+        )
+      )
+      const memberIds = this.enterpriseMemberIdsFromRows(groupRows)
+      if (memberIds.length === 0) return []
+      const inList = memberIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')
+      const nameRows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(
+          handle,
+          'message',
+          bizchatPath,
+          `SELECT user_id, user_name FROM user_info WHERE user_id IN (${inList})`,
+          outJson
+        )
+      )
+      return this.enterpriseMembersFromRows(memberIds, nameRows)
+    } catch (error) {
+      console.warn(`[WCDB4] enterprise group members failed groupId=${roomId}:`, error)
+      return null
+    }
+  }
+
+  private async readEnterpriseGroupMembersAsync(roomId: string): Promise<Wcdb4GroupMember[] | null> {
+    if (!this.wcdbExecQuery || !roomId || !roomId.endsWith('@qy_g')) return null
+    const bizchatPath = path.join(this.dbStoragePath, 'bizchat', 'bizchat.db')
+    try {
+      const groupRows = await this.callJsonAsync<Record<string, unknown>[]>(
+        this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+        'message',
+        bizchatPath,
+        `SELECT user_list FROM chat_group WHERE group_id = '${roomId.replace(/'/g, "''")}'`
+      )
+      const memberIds = this.enterpriseMemberIdsFromRows(groupRows)
+      if (memberIds.length === 0) return []
+      const inList = memberIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')
+      const nameRows = await this.callJsonAsync<Record<string, unknown>[]>(
+        this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+        'message',
+        bizchatPath,
+        `SELECT user_id, user_name FROM user_info WHERE user_id IN (${inList})`
+      )
+      return this.enterpriseMembersFromRows(memberIds, nameRows)
+    } catch (error) {
+      console.warn(`[WCDB4] enterprise group members failed groupId=${roomId}:`, error)
+      return null
+    }
+  }
+
+  private enterpriseMemberIdsFromRows(rows: Record<string, unknown>[] | null | undefined): string[] {
+    if (!Array.isArray(rows) || rows.length === 0) return []
+    const userList = this.pickString(rows[0], ['user_list', 'userList'])
+    return this.uniq(
+      userList
+        .split(';')
+        .map((id) => id.trim())
+        .filter(Boolean)
+    )
+  }
+
+  private enterpriseMembersFromRows(
+    memberIds: string[],
+    nameRows: Record<string, unknown>[] | null | undefined
+  ): Wcdb4GroupMember[] {
+    const names = new Map<string, string>()
+    if (Array.isArray(nameRows)) {
+      for (const row of nameRows) {
+        const userId = this.pickString(row, ['user_id', 'userId', 'brand_user_name'])
+        const name = this.pickString(row, ['user_name', 'userName'])
+        if (userId && name) names.set(userId, name)
+      }
+    }
+    return memberIds.map((memberId) => {
+      const name = names.get(memberId) || ''
+      return {
+        m_nsUsrName: memberId,
+        nickname: name || memberId,
+        groupNickname: '',
+        wechatNickname: name,
+        remark: '',
+        m_nsHeadImgUrl: ''
+      }
+    })
   }
 
   private hydrateAvatarUrls(usernames: string[]): void {

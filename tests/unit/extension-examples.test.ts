@@ -25,9 +25,12 @@ describe('example extensions', () => {
       const root = path.join(EXAMPLES_ROOT, directory)
       const manifestPath = path.join(root, 'manifest.json')
       expect(fs.existsSync(manifestPath), `${directory} 缺少 manifest.json`).toBe(true)
+      const pkg = JSON.parse(
+        fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')
+      ) as { version?: string }
       const parsed = parseExtensionManifest(
         JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as unknown,
-        { appVersion: '2.6.0' }
+        { appVersion: pkg.version || '2.7.0' }
       )
       expect(parsed.ok, `${directory}: ${parsed.message || ''}`).toBe(true)
       const manifest = parsed.manifest

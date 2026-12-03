@@ -1,0 +1,47 @@
+{
+  "manifestVersion": 1,
+  "id": "com.example.video-api-bot",
+  "name": "趣味视频机器人",
+  "version": "1.0.6",
+  "apiVersion": "1",
+  "minAppVersion": "2.6.0",
+  "description": "群友 @我 并发送分类指令（如「汉服」）时，从视频接口取回视频并发送回原会话。默认不监听任何群聊，需要先在配置页填写接口地址模板、选择群聊与分类。",
+  "author": "TraceMemo Examples",
+  "permissions": [
+    "messages.subscribe",
+    "contacts.list",
+    "wechat.send.video",
+    "notifications.create",
+    "storage"
+  ],
+  "entrypoints": {
+    "page": "ui/index.html",
+    "background": "background/index.js"
+  },
+  "subscriptions": {
+    "messageTypes": [
+      "text"
+    ],
+    "conversationIds": [],
+    "requireMentionMe": true,
+    "includeSelf": false
+  },
+  "contributions": {
+    "pages": [
+      {
+        "id": "main",
+        "title": "趣味视频机器人"
+      }
+    ],
+    "navigation": {
+      "label": "趣味视频",
+      "icon": "media",
+      "pageId": "main",
+      "order": 20
+    },
+    "automationActions": [],
+    "routing": {
+      "recommendedMode": "exclusive"
+    }
+  }
+}

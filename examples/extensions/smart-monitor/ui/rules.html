@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>监控规则 · 重要消息监控</title>
+    <link rel="stylesheet" href="./theme.css" />
+  </head>
+  <body data-page="rules">
+    <div class="layout">
+      <div data-topbar></div>
+      <main class="page">
+        <header class="page-header">
+          <div>
+            <p class="eyebrow">TraceMemo 扩展 · 重要消息监控</p>
+            <h1>监控规则</h1>
+            <p>每条规则独立选择群聊与识别方式；默认不监听任何群聊，必须明确选择范围。</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn" id="new-rule-btn">新建规则</button>
+            <button type="button" class="btn primary" id="save-rule-btn">保存规则</button>
+          </div>
+        </header>
+        <div id="banners"></div>
+        <section class="card" aria-label="规则列表">
+          <div class="rule-list" id="rule-list"></div>
+        </section>
+
+        <section class="card" id="editor" aria-label="规则编辑">
+          <div class="card-header">
+            <h2 id="editor-title">规则</h2>
+            <div class="btn-row">
+              <button type="button" class="btn sm" id="duplicate-btn">复制规则</button>
+              <button type="button" class="btn sm danger" id="delete-btn">删除规则</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="rule-name">规则名称</label>
+              <input class="input" id="rule-name" maxlength="40" />
+            </div>
+            <div class="field">
+              <label for="rule-mode">识别模式</label>
+              <select class="select" id="rule-mode">
+                <option value="keyword">关键词（无需 AI）</option>
+                <option value="ai">AI 智能判断</option>
+                <option value="hybrid">混合：先关键词再按配置处理</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="rule-level">消息重要等级</label>
+              <select class="select" id="rule-level">
+                <option value="important">重要</option>
+                <option value="urgent">紧急</option>
+                <option value="normal">普通</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label">启用状态</span>
+              <label class="switch"><input type="checkbox" id="rule-enabled" /><span class="switch-track"></span><span>启用这条规则</span></label>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title">监控范围</div>
+            <div class="toolbar">
+              <input class="input" id="group-search" type="search" placeholder="搜索群聊" />
+            </div>
+            <div id="group-picker" class="check-group" aria-label="选择群聊"></div>
+            <div class="chips" id="group-chips" style="margin-top:8px"></div>
+            <div class="toolbar" style="margin-top:8px">
+              <input class="input" id="manual-group" placeholder="手动添加群 ID（xxx@chatroom）" />
+              <button type="button" class="btn sm" id="add-group-btn">添加</button>
+            </div>
+            <div class="form-grid" style="margin-top:12px">
+              <div class="field span-2">
+                <span class="field-label">消息类型</span>
+                <div class="check-row" id="type-checks">
+                  <label class="check"><input type="checkbox" value="text" />文字</label>
+                  <label class="check"><input type="checkbox" value="image" />图片（经文字识别）</label>
+                  <label class="check"><input type="checkbox" value="voice" />语音（经转写）</label>
+                </div>
+              </div>
+              <div class="field span-2">
+                <label for="rule-senders">指定发送者（可选）</label>
+                <textarea class="textarea" id="rule-senders" placeholder="每行一个：微信 ID 或昵称；留空表示不限制发送者"></textarea>
+                <span class="hint">SDK 事件提供 senderId 与 senderName，这里按其中任一匹配。</span>
+              </div>
+              <div class="field span-2">
+                <div class="check-row">
+                  <label class="switch"><input type="checkbox" id="rule-self" /><span class="switch-track"></span><span>监控自己发送的消息</span></label>
+                  <label class="switch"><input type="checkbox" id="rule-mention" /><span class="switch-track"></span><span>仅监控 @ 自己的消息</span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="section" id="keyword-section">
+            <div class="section-title">关键词</div>
+            <div class="form-grid">
+              <div class="field span-2">
+                <label for="rule-keywords">关键词</label>
+                <textarea class="textarea" id="rule-keywords" placeholder="每行一个，或用逗号分隔"></textarea>
+              </div>
+              <div class="field span-2">
+                <div class="check-row">
+                  <label class="check"><input type="radio" name="match-mode" value="any" />任一命中</label>
+                  <label class="check"><input type="radio" name="match-mode" value="all" />全部命中</label>
+                  <label class="check"><input type="checkbox" id="rule-case" />区分大小写</label>
+                </div>
+              </div>
+              <div class="field span-2">
+                <label for="rule-exclude">排除关键词</label>
+                <textarea class="textarea" id="rule-exclude" placeholder="命中任意一个排除词时不提醒，例如：演习、广告"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="section" id="ai-section">
+            <div class="section-title">AI 判断</div>
+            <div class="form-grid">
+              <div class="field span-2">
+                <span class="field-label">默认关注内容</span>
+                <div class="check-row" id="focus-checks"></div>
+              </div>
+              <div class="field span-2">
+                <label for="rule-prompt">AI 判断 Prompt（可选补充）</label>
+                <textarea class="textarea" id="rule-prompt" placeholder="例如：重点关注合同、付款与客户投诉相关内容"></textarea>
+              </div>
+              <div class="field span-2" id="hybrid-row">
+                <span class="field-label">混合模式</span>
+                <div class="check-row">
+                  <label class="check"><input type="radio" name="hybrid-action" value="notify" />关键词命中后直接通知</label>
+                  <label class="check"><input type="radio" name="hybrid-action" value="aiReview" />关键词命中后进入 AI 复核</label>
+                </div>
+                <label class="switch" style="margin-top:8px"><input type="checkbox" id="rule-ai-miss" /><span class="switch-track"></span><span>关键词未命中时也交给 AI</span></label>
+                <span class="hint">开启后该群每条消息都会调用 AI，受每日限额与每分钟限额约束；默认关闭。</span>
+              </div>
+              <div class="field span-2">
+                <label class="switch"><input type="checkbox" id="rule-vision" /><span class="switch-track"></span><span>对图片使用 AI 图片理解</span></label>
+                <span class="hint">开启后图片会发送到你配置的视觉 AI 服务，默认关闭；还需要在全局设置里打开总开关。</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title">通知与免打扰</div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="switch"><input type="checkbox" id="rule-notify" /><span class="switch-track"></span><span>命中时发送应用内通知</span></label>
+              </div>
+              <div class="field">
+                <label class="check"><input type="checkbox" id="rule-quiet" />免打扰</label>
+                <div class="check-row">
+                  <input class="input inline" type="time" id="rule-quiet-start" aria-label="免打扰开始时间" />
+                  <span>至</span>
+                  <input class="input inline" type="time" id="rule-quiet-end" aria-label="免打扰结束时间" />
+                </div>
+                <span class="hint">免打扰期间仍写入收件箱，只是不发送通知。</span>
+              </div>
+              <div class="field">
+                <label class="switch"><input type="checkbox" id="rule-ocr" /><span class="switch-track"></span><span>识别图片文字</span></label>
+              </div>
+              <div class="field">
+                <label class="switch"><input type="checkbox" id="rule-transcribe" /><span class="switch-track"></span><span>转写语音</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-title">测试规则</div>
+            <div class="form-grid">
+              <div class="field span-2">
+                <label for="test-text">输入测试文字</label>
+                <textarea class="textarea" id="test-text" placeholder="粘贴一段消息文字，检查是否命中"></textarea>
+              </div>
+              <div class="field span-2">
+                <div class="check-row">
+                  <label class="check"><input type="checkbox" id="test-ai" />调用 AI 判断（使用你配置的模型）</label>
+                  <label class="check"><input type="checkbox" id="test-mention" />模拟 @ 我</label>
+                  <button type="button" class="btn" id="test-btn">测试规则</button>
+                </div>
+              </div>
+            </div>
+            <div id="test-result" style="margin-top:10px"></div>
+          </div>
+
+          <div class="section">
+            <div class="section-title">历史消息试运行</div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="dry-group">选择群聊</label>
+                <select class="select" id="dry-group"></select>
+              </div>
+              <div class="field">
+                <label for="dry-hours">时间范围</label>
+                <select class="select" id="dry-hours">
+                  <option value="1">过去 1 小时</option>
+                  <option value="6">过去 6 小时</option>
+                  <option value="24">过去 24 小时</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="check"><input type="checkbox" id="dry-ai" />试运行调用 AI（最多 30 次，计入 AI 调用次数）</label>
+                <button type="button" class="btn" id="dry-btn">开始试运行</button>
+              </div>
+            </div>
+            <p class="hint">试运行使用当前规则（含未保存修改），只读取历史消息试跑：不生成正式通知、不改变实时游标、不写入正式收件箱。宿主没有可靠的离线回补，试运行只覆盖所选时间窗，不承诺离线零遗漏。</p>
+            <div id="dry-result" style="margin-top:10px"></div>
+          </div>
+        </section>
+
+        <section class="card" aria-label="全局设置">
+          <div class="card-header">
+            <h2>全局设置</h2>
+            <button type="button" class="btn primary sm" id="save-settings-btn">保存设置</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label class="switch"><input type="checkbox" id="set-enabled" /><span class="switch-track"></span><span>监控总开关</span></label>
+            </div>
+            <div class="field">
+              <label class="switch"><input type="checkbox" id="set-notify" /><span class="switch-track"></span><span>发送应用内通知与角标</span></label>
+            </div>
+            <div class="field">
+              <label class="switch"><input type="checkbox" id="set-detailed" /><span class="switch-track"></span><span>通知展示详细摘要</span></label>
+              <span class="hint">默认只显示命中规则，不展示消息内容。</span>
+            </div>
+            <div class="field">
+              <label for="set-notify-limit">每分钟通知上限</label>
+              <select class="select" id="set-notify-limit"></select>
+            </div>
+            <div class="field">
+              <label for="set-retention">收件箱保留期限</label>
+              <select class="select" id="set-retention">
+                <option value="7">7 天</option>
+                <option value="30">30 天</option>
+                <option value="90">90 天</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="set-ai-limit">AI 每日调用上限</label>
+              <input class="input" id="set-ai-limit" type="number" min="0" max="5000" />
+            </div>
+            <div class="field">
+              <label for="set-ai-concurrency">AI 并发限制</label>
+              <input class="input" id="set-ai-concurrency" type="number" min="1" max="4" />
+            </div>
+            <div class="field">
+              <label for="set-ai-rate">每条规则每分钟 AI 上限</label>
+              <input class="input" id="set-ai-rate" type="number" min="1" max="120" />
+            </div>
+            <div class="field">
+              <label class="switch"><input type="checkbox" id="set-vision" /><span class="switch-track"></span><span>允许 AI 图片理解</span></label>
+              <span class="hint">开启后，勾选了图片理解的规则会把图片发送到你配置的视觉 AI 服务。</span>
+            </div>
+            <div class="field">
+              <label for="set-queue">处理队列容量</label>
+              <input class="input" id="set-queue" type="number" min="20" max="2000" />
+            </div>
+            <div class="field">
+              <label for="set-inbox">收件箱记录上限</label>
+              <input class="input" id="set-inbox" type="number" min="100" max="10000" />
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script src="../lib/rules.js"></script>
+    <script src="../lib/ai-judge.js"></script>
+    <script src="./bridge.js"></script>
+    <script src="./common.js"></script>
+    <script src="./rules.js"></script>
+  </body>
+</html>

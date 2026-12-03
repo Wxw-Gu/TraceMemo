@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "com.example.keyword-bot",
   "name": "关键词回复机器人",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "apiVersion": "1",
   "minAppVersion": "2.6.0",
   "description": "监听微信文本消息，命中关键词后经 TraceMemo Gateway 回复。",
@@ -39,6 +39,9 @@
         "title": "关键词回复",
         "description": "按机器人配置匹配关键词并返回回复内容"
       }
-    ]
+    ],
+    "routing": {
+      "recommendedMode": "exclusive"
+    }
   }
 }

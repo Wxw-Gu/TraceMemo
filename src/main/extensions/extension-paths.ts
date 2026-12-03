@@ -22,6 +22,8 @@ export interface ExtensionPaths {
   stateDir: string
   stagingDir: string
   registryFile: string
+  pinnedNavigationFile: string
+  notificationsFile: string
   logsDir: string
   installDir: (extensionId: string) => string
   extensionDataDir: (extensionId: string) => string
@@ -42,6 +44,8 @@ export function createExtensionPaths(userData: string): ExtensionPaths {
     stateDir,
     stagingDir,
     registryFile: path.join(stateDir, 'registry.json'),
+    pinnedNavigationFile: path.join(stateDir, 'pinned-navigation.json'),
+    notificationsFile: path.join(stateDir, 'notifications.json'),
     logsDir,
     installDir: (extensionId) => path.join(extensionsDir, extensionId),
     extensionDataDir: (extensionId) => path.join(dataDir, extensionId),

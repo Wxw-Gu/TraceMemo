@@ -1,0 +1,70 @@
+{
+  "manifestVersion": 1,
+  "id": "com.example.morning-digest",
+  "name": "自定义 AI 晨报",
+  "version": "2.0.0",
+  "apiVersion": "1",
+  "minAppVersion": "2.7.0",
+  "description": "选择微信群聊与统计时段，经程序统计、图片 OCR、语音转写与 AI 分析生成可预览的晨报长图，内置三套排版与自定义模板，支持历史记录、运行记录与确认后发送。",
+  "author": "TraceMemo Examples",
+  "permissions": [
+    "messages.query",
+    "media.read",
+    "media.ocr",
+    "media.transcribe",
+    "ai.chat",
+    "ai.vision",
+    "render.html",
+    "notifications.create",
+    "contacts.list",
+    "wechat.send.image",
+    "automation.action",
+    "storage"
+  ],
+  "entrypoints": {
+    "page": "ui/config.html",
+    "background": "background/index.js"
+  },
+  "contributions": {
+    "pages": [
+      {
+        "id": "config",
+        "title": "晨报配置",
+        "entry": "ui/config.html"
+      },
+      {
+        "id": "preview",
+        "title": "晨报预览",
+        "entry": "ui/preview.html"
+      },
+      {
+        "id": "history",
+        "title": "历史晨报",
+        "entry": "ui/history.html"
+      },
+      {
+        "id": "runs",
+        "title": "运行记录",
+        "entry": "ui/runs.html"
+      }
+    ],
+    "navigation": {
+      "label": "自定义 AI 晨报",
+      "icon": "digest",
+      "pageId": "config",
+      "order": 10
+    },
+    "automationActions": [
+      {
+        "id": "morning-digest.generate",
+        "title": "生成自定义 AI 晨报",
+        "description": "按当前选中的晨报任务在后台启动一次生成"
+      },
+      {
+        "id": "morning-digest.run-task",
+        "title": "按周期槽位生成晨报（幂等）",
+        "description": "同一任务同一周期只生成一次，供宿主定时触发器调用"
+      }
+    ]
+  }
+}

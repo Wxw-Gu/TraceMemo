@@ -1,29 +1,73 @@
 {
   "version": 1,
   "templates": {
-    "douyin-sender@1.0.3": {
-      "sha256": "01cd4b1a7af2b9e0208145b64e487af2a17f354ab7344f32cf9ff7565deb11a6",
-      "bytes": 32839
-    },
-    "douyin-sender@1.0.4": {
-      "sha256": "4fd4a478232d6b52a68187d2e0c3f42733acda1e65ce9f9594f99440e6edd3e5",
-      "bytes": 32981
-    },
     "douyin-sender@1.0.5": {
       "sha256": "d33559d6620ca173c97a19aafc8570521bf6426f6420e6fb8f90923333b554c8",
       "bytes": 33471
     },
-    "group-chat-bot@1.0.0": {
-      "sha256": "122a4da7710cf882975f09440819e9dc1b619e4bd6f94153085a7d6fe8a33885",
-      "bytes": 24981
+    "douyin-sender@1.0.6": {
+      "sha256": "3fb9543d918fe3ee6571a2ee736904c879786daaa0fdc4ff0f15470aef94d766",
+      "bytes": 33587
     },
-    "keyword-bot@1.0.0": {
-      "sha256": "3d8e5453e7ae6de7e29c16eb3c9e718a98bae27e9ed2edfd10399fb158e1c87d",
-      "bytes": 19121
+    "douyin-sender@1.0.7": {
+      "sha256": "2edb6ab9aaa31cb1414f1fe271dceb37757d4a2ec99b585dc3ca7840d523c5aa",
+      "bytes": 34312
+    },
+    "group-chat-bot@1.1.0": {
+      "sha256": "be1fb28a2b8a20c95fccd19f6e2229f7166abfffefcf120309febcf3c882f437",
+      "bytes": 25947
+    },
+    "group-chat-bot@1.1.1": {
+      "sha256": "a1bab2e43bdbbad6a0b9a04703ed44e8e4000577a53dc05a9ae63a0840e2973a",
+      "bytes": 27245
     },
     "keyword-bot@1.0.1": {
       "sha256": "ae379a10dac553b60cc8c823186734d917b604b6dff27e2e7d2d62f5cf5e4d41",
       "bytes": 19517
+    },
+    "keyword-bot@1.0.2": {
+      "sha256": "088734883f7d00582122e2237a0792dfc9c22a221b32c6824fefe5ba87b55612",
+      "bytes": 20088
+    },
+    "morning-digest@2.0.0": {
+      "sha256": "cffde9a9662160f79a67d895be59606663cc0c9e4695ad129ffac8329c989605",
+      "bytes": 73219
+    },
+    "smart-monitor@1.0.0": {
+      "sha256": "0700ec8981aac68f337fee43188364cfef79063bd6885ff2fcadfa8850ccb983",
+      "bytes": 64382
+    },
+    "smart-monitor@1.0.1": {
+      "sha256": "26e54cde76f048cef25c281174c236f097ab60ceafaa3589682f9674125aa274",
+      "bytes": 64830
+    },
+    "video-api-bot@1.0.0": {
+      "sha256": "8f65bbe7e83440d98476c9b296fa74c76b988115d9482b87bb3a0ab3079d8358",
+      "bytes": 58769
+    },
+    "video-api-bot@1.0.1": {
+      "sha256": "e47a2e76d773739bd87399d3e2d4f89b255b9cc2952763969d7d5845412b0079",
+      "bytes": 58770
+    },
+    "video-api-bot@1.0.2": {
+      "sha256": "5780936242d06b0590c000f03c483d6d73963754079d05b705873c84d70fcbde",
+      "bytes": 58448
+    },
+    "video-api-bot@1.0.3": {
+      "sha256": "08e4bbd5cb70e0a089238c5640364b107981993b5a92cea9c237399b65b53289",
+      "bytes": 58454
+    },
+    "video-api-bot@1.0.4": {
+      "sha256": "3948bea749e69b54cfaf189e6e2cb68f8e0939681f9216d794bf5e1d85e022da",
+      "bytes": 55879
+    },
+    "video-api-bot@1.0.5": {
+      "sha256": "4decc8e1abe67722cdc0aaba76d67b45da04d9f6784f89c318859f40829ebd76",
+      "bytes": 56496
+    },
+    "video-api-bot@1.0.6": {
+      "sha256": "e0c71d97782724d53a0a2f9c8995d030bcaadc5edc1737caae288490ac7e0166",
+      "bytes": 56900
     }
   }
 }

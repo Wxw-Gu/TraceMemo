@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -8,20 +9,68 @@ import {
   IconButton,
   Separator
 } from '../ui'
+import type { ImageOriginalDownloadOutcome } from '../ImageBubble'
 
 interface ChatImageViewerProps {
   imageUrl: string
   onClose: () => void
+  onDownloadOriginal?: () => Promise<ImageOriginalDownloadOutcome>
+  onImageChange?: (nextUrl: string) => void
 }
 
-export function ChatImageViewer({ imageUrl, onClose }: ChatImageViewerProps): React.ReactElement {
+export function ChatImageViewer({
+  imageUrl,
+  onClose,
+  onDownloadOriginal,
+  onImageChange
+}: ChatImageViewerProps): React.ReactElement {
+  const [displayUrl, setDisplayUrl] = useState(imageUrl)
   const [scale, setScale] = useState(1)
   const [rotation, setRotation] = useState(0)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const [downloadingOriginal, setDownloadingOriginal] = useState(false)
+  const [loadedOriginal, setLoadedOriginal] = useState(false)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
   const dragRef = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const closingRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    setDisplayUrl(imageUrl)
+  }, [imageUrl])
+
+  const handleDownloadOriginal = async (): Promise<void> => {
+    if (!onDownloadOriginal || downloadingOriginal) return
+    setDownloadingOriginal(true)
+    setDownloadError(null)
+    try {
+      const outcome = await onDownloadOriginal()
+      if (!mountedRef.current) return
+      if (!outcome.success || !outcome.data) {
+        setDownloadError(outcome.error || '原图加载失败')
+        return
+      }
+      setDisplayUrl(outcome.data)
+      onImageChange?.(outcome.data)
+      setLoadedOriginal(true)
+      setScale(1)
+      setOffset({ x: 0, y: 0 })
+    } catch (error) {
+      if (!mountedRef.current) return
+      setDownloadError(error instanceof Error ? error.message : '原图加载失败')
+    } finally {
+      if (mountedRef.current) setDownloadingOriginal(false)
+    }
+  }
 
   const closeViewer = (): void => {
     if (closingRef.current) return
@@ -130,6 +179,34 @@ export function ChatImageViewer({ imageUrl, onClose }: ChatImageViewerProps): Re
             >
               <span aria-hidden>⟲</span>
             </IconButton>
+            {onDownloadOriginal && (
+              <>
+                <Separator orientation="vertical" className="mx-1 h-5" />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 shrink-0 px-2.5 text-xs font-medium"
+                  disabled={downloadingOriginal}
+                  onClick={() => void handleDownloadOriginal()}
+                >
+                  {downloadingOriginal
+                    ? '加载原图中...'
+                    : loadedOriginal
+                      ? '已加载原图'
+                      : '加载原图'}
+                </Button>
+                {downloadError && (
+                  <span
+                    className="truncate text-xs text-destructive"
+                    title={downloadError}
+                    role="alert"
+                  >
+                    {downloadError}
+                  </span>
+                )}
+              </>
+            )}
           </div>
         </DialogHeader>
         <div
@@ -146,7 +223,7 @@ export function ChatImageViewer({ imageUrl, onClose }: ChatImageViewerProps): Re
         >
           <img
             className="pointer-events-none h-auto w-auto max-w-none select-none object-contain shadow-floating transition-transform duration-fast ease-out"
-            src={imageUrl}
+            src={displayUrl}
             alt="图片预览"
             draggable={false}
             style={{

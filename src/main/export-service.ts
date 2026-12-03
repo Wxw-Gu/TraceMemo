@@ -26,6 +26,21 @@ import type { VoiceRecognitionUseCase } from './voice-pipeline/voice-recognition
 import { imageFileQuality } from '../shared/image-quality'
 import { resolveMemberName } from '../shared/member-names'
 import { filesystemSafeName } from '../shared/contact-name'
+import { macWechatRuntimeManager } from './services/mac-wechat-runtime-manager'
+import { isReadOnlyMode } from './services/read-only-mode'
+
+const unescapeXmlForExport = (text: string): string =>
+  text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+
+const extractXmlAttrForExport = (xmlText: string, attrName: string): string => {
+  const match = new RegExp(`(?:\\s|^)${attrName}\\s*=\\s*["']([^"']*)["']`, 'i').exec(xmlText)
+  return match?.[1]?.trim() || ''
+}
 
 const jobs = new Set<string>()
 const activeArchives = new Map<string, Archiver>()
@@ -524,11 +539,28 @@ export async function pruneHtmlArchiveResources(
     referenced[directory].add(fileName)
   }
 
+  const addForwardBundleReferences = (
+    items?: Array<{ exportMediaUrl?: string; nested?: Array<{ exportMediaUrl?: string; nested?: unknown[] }> }>
+  ): void => {
+    if (!Array.isArray(items)) return
+    for (const item of items) {
+      addReference(item.exportMediaUrl)
+      if (Array.isArray(item.nested)) {
+        addForwardBundleReferences(
+          item.nested as Array<{ exportMediaUrl?: string; nested?: Array<{ exportMediaUrl?: string; nested?: unknown[] }> }>
+        )
+      }
+    }
+  }
+
   for (const conversation of archive.conversations) addReference(conversation.avatarUrl)
   for (const message of archive.messages) {
     addReference(message.voiceDataUrl)
     addReference(message.exportMediaUrl)
     addReference(message.exportAvatarUrl)
+    if (message.contentData?.type === 'forwardBundle') {
+      addForwardBundleReferences(message.contentData.items)
+    }
   }
 
   for (const [directory, prefixes] of Object.entries(htmlArchiveResourcePrefixes) as [
@@ -1352,6 +1384,11 @@ async function runSingleExport(
           })
           continue
         }
+        const shouldDownloadOriginalMedia = Boolean(
+          request.downloadOriginalMedia &&
+            request.preferOriginal !== false &&
+            process.platform === 'darwin'
+        )
         const reusableMediaType =
           message.contentData.type === 'image' ||
           message.contentData.type === 'video' ||
@@ -1363,6 +1400,8 @@ async function runSingleExport(
         const reusableImageQuality =
           previous?.exportMediaQuality === 'original' ||
           (request.preferOriginal === false && previous?.exportMediaQuality === 'thumbnail')
+        const reusableVideoQuality =
+          !shouldDownloadOriginalMedia || previous?.exportMediaQuality === 'original'
         let reusableMediaExists = false
         if (reusableMediaType && previous?.exportMediaUrl) {
           reusableMediaExists = await resourceExists(previous.exportMediaUrl)
@@ -1384,6 +1423,7 @@ async function runSingleExport(
           previous?.exportMediaUrl &&
           (!previous.exportMediaType || previous.exportMediaType === reusableMediaType) &&
           (reusableMediaType !== 'image' || reusableImageQuality) &&
+          (reusableMediaType !== 'video' || reusableVideoQuality) &&
           reusableMediaExists
         ) {
           message.exportMediaUrl = previous.exportMediaUrl
@@ -1435,6 +1475,69 @@ async function runSingleExport(
               decryptedImage = decrypted
               break
             }
+            let downloadedOriginalImage = false
+            let originalDownloadError = ''
+            if (
+              shouldDownloadOriginalMedia &&
+              (!decryptedImage || imageFileQuality(decryptedImage.filePath) !== 'original') &&
+              message.sessionId &&
+              message.localId != null &&
+              typeof client?.getRawMessageContent === 'function'
+            ) {
+              try {
+                const raw = client.getRawMessageContent(
+                  message.sessionId,
+                  message.localId,
+                  message.createTime || undefined
+                )
+                const xml = raw
+                  ? raw.trim().includes('<')
+                    ? raw.trim()
+                    : unescapeXmlForExport(raw.trim())
+                  : ''
+                if (xml && /<img\b/i.test(xml)) {
+                  const saveDir = join(app.getPath('userData'), 'original-images')
+                  await fs.mkdir(saveDir, { recursive: true })
+                  const hostResult = await macWechatRuntimeManager.downloadOriginalImage({
+                    xml,
+                    ...(message.contentData.md5 ? { md5: message.contentData.md5 } : {}),
+                    save_path: saveDir,
+                    timeout_ms: 45_000
+                  })
+                  if (
+                    hostResult.success &&
+                    hostResult.file_path &&
+                    (await pathExists(hostResult.file_path))
+                  ) {
+                    const decryptedDl = await imageService.decryptImageToBase64WithFallbackAsync(
+                      hostResult.file_path,
+                      false
+                    )
+                    if (decryptedDl) {
+                      decryptedImage = decryptedDl
+                      fileFound = true
+                      downloadedOriginalImage = true
+                    } else {
+                      const rawBuf = await fs.readFile(hostResult.file_path)
+                      const ext = detectAssetExtension(rawBuf)
+                      if (ext) {
+                        const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`
+                        decryptedImage = {
+                          data: `data:${mime};base64,${rawBuf.toString('base64')}`,
+                          filePath: hostResult.file_path
+                        }
+                        fileFound = true
+                        downloadedOriginalImage = true
+                      }
+                    }
+                  } else if (hostResult.error) {
+                    originalDownloadError = hostResult.error
+                  }
+                }
+              } catch (error) {
+                originalDownloadError = error instanceof Error ? error.message : String(error)
+              }
+            }
             const decoded = decryptedImage ? decodeDataUrl(decryptedImage.data) : null
             if (decoded) {
               const name = `image_${bufferHashPart(decoded.buffer)}.${decoded.extension}`
@@ -1445,17 +1548,27 @@ async function runSingleExport(
               }
               message.exportMediaUrl = mediaUrl
               message.exportMediaType = 'image'
-              message.exportMediaQuality = imageFileQuality(decryptedImage!.filePath)
+              message.exportMediaQuality = downloadedOriginalImage
+                ? 'original'
+                : imageFileQuality(decryptedImage!.filePath)
               if (request.preferOriginal !== false && message.exportMediaQuality === 'thumbnail') {
-                keepMediaError(request, message, '原图不可用，已降级使用缩略图')
+                keepMediaError(
+                  request,
+                  message,
+                  originalDownloadError
+                    ? `原图下载失败（${originalDownloadError}），已降级使用缩略图`
+                    : '原图不可用，已降级使用缩略图'
+                )
               }
             } else if (!fileFound) {
               keepMediaError(
                 request,
                 message,
-                request.fallbackThumbnail === false
-                  ? '原图文件缺失，未启用缩略图降级'
-                  : '原图和缩略图文件均缺失'
+                originalDownloadError
+                  ? `原图下载失败（${originalDownloadError}），且本地无图片缓存`
+                  : request.fallbackThumbnail === false
+                    ? '原图文件缺失，未启用缩略图降级'
+                    : '原图和缩略图文件均缺失'
               )
             } else {
               keepMediaError(request, message, '图片解析失败或当前格式不支持')
@@ -1477,9 +1590,144 @@ async function runSingleExport(
               width: message.contentData.width,
               height: message.contentData.height
             })
-            const source = resolved.url ? videoService.pathForUrl(resolved.url) : undefined
-            if (!resolved.success || !source) {
-              keepMediaError(request, message, resolved.error || '视频文件缺失或已移动')
+            let source = resolved.url ? videoService.pathForUrl(resolved.url) : undefined
+            let videoDownloadError = ''
+            if (
+              shouldDownloadOriginalMedia &&
+              (!source || !/_raw\.mp4$/i.test(source)) &&
+              message.sessionId &&
+              message.localId != null &&
+              typeof client?.getRawMessageContent === 'function'
+            ) {
+              try {
+                const raw = client.getRawMessageContent(
+                  message.sessionId,
+                  message.localId,
+                  message.createTime || undefined
+                )
+                const xml = raw
+                  ? raw.trim().includes('<')
+                    ? raw.trim()
+                    : unescapeXmlForExport(raw.trim())
+                  : ''
+                if (xml && /<videomsg\b/i.test(xml)) {
+                  const rawFileId = extractXmlAttrForExport(xml, 'cdnrawvideourl')
+                  const rawAesKey = extractXmlAttrForExport(xml, 'cdnrawvideoaeskey')
+                  const xmlRawMd5 =
+                    extractXmlAttrForExport(xml, 'rawmd5').toLowerCase() ||
+                    message.contentData.rawMd5
+                  const videoFileId = extractXmlAttrForExport(xml, 'cdnvideourl')
+                  const videoAesKey = extractXmlAttrForExport(xml, 'aeskey')
+                  const xmlMd5 =
+                    extractXmlAttrForExport(xml, 'md5').toLowerCase() || message.contentData.md5
+                  const xmlNewMd5 =
+                    extractXmlAttrForExport(xml, 'newmd5').toLowerCase() ||
+                    message.contentData.newMd5
+                  const baseHash =
+                    xmlMd5 ||
+                    xmlNewMd5 ||
+                    xmlRawMd5 ||
+                    `video_${message.localId || Date.now()}`
+
+                  const candidates: Array<{
+                    fileId: string
+                    aesKey: string
+                    md5?: string
+                    isRaw: boolean
+                    targetFileName: string
+                  }> = []
+                  if (rawFileId && rawAesKey) {
+                    candidates.push({
+                      fileId: rawFileId,
+                      aesKey: rawAesKey,
+                      md5: xmlRawMd5 || baseHash,
+                      isRaw: true,
+                      targetFileName: `${baseHash}_raw.mp4`
+                    })
+                  }
+                  if (!source && videoFileId && videoAesKey) {
+                    candidates.push({
+                      fileId: videoFileId,
+                      aesKey: videoAesKey,
+                      md5: xmlMd5 || xmlNewMd5 || baseHash,
+                      isRaw: false,
+                      targetFileName: `${baseHash}.mp4`
+                    })
+                  }
+
+                  if (candidates.length > 0) {
+                    const accountRoot = client.getAccountRoot() || ''
+                    const dateObj =
+                      message.createTime && message.createTime > 0
+                        ? new Date(
+                            message.createTime > 10_000_000_000
+                              ? message.createTime
+                              : message.createTime * 1000
+                          )
+                        : new Date()
+                    const monthFolder = Number.isNaN(dateObj.getTime())
+                      ? 'downloaded'
+                      : `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`
+                    let saveDir = join(app.getPath('userData'), 'downloaded-videos', monthFolder)
+                    if (accountRoot && !isReadOnlyMode()) {
+                      const accountVideoMonthDir = join(accountRoot, 'msg', 'video', monthFolder)
+                      try {
+                        await fs.mkdir(accountVideoMonthDir, { recursive: true })
+                        saveDir = accountVideoMonthDir
+                      } catch {
+                        await fs.mkdir(saveDir, { recursive: true })
+                      }
+                    } else {
+                      await fs.mkdir(saveDir, { recursive: true })
+                    }
+
+                    for (const candidate of candidates) {
+                      const hostResult = await macWechatRuntimeManager.downloadVideo({
+                        fileid: candidate.fileId,
+                        aeskey: candidate.aesKey,
+                        md5: candidate.md5,
+                        save_dir: saveDir,
+                        target_file_name: candidate.targetFileName,
+                        timeout_ms: 90_000
+                      })
+                      if (
+                        hostResult.success &&
+                        hostResult.file_path &&
+                        (await pathExists(hostResult.file_path))
+                      ) {
+                        const allVideoHashes = [
+                          xmlRawMd5,
+                          xmlNewMd5,
+                          xmlMd5,
+                          ...hashes,
+                          hostResult.md5
+                        ].filter((v): v is string => Boolean(v))
+                        videoService.registerDownloadedVideo(
+                          allVideoHashes,
+                          hostResult.file_path,
+                          candidate.isRaw
+                        )
+                        source = hostResult.file_path
+                        videoDownloadError = ''
+                        break
+                      } else if (hostResult.error) {
+                        videoDownloadError = hostResult.error
+                      }
+                    }
+                  }
+                }
+              } catch (error) {
+                videoDownloadError = error instanceof Error ? error.message : String(error)
+              }
+            }
+            if (!source) {
+              keepMediaError(
+                request,
+                message,
+                videoDownloadError
+                  ? `原视频下载失败（${videoDownloadError}），且${resolved.error || '本地未找到该视频文件'}`
+                  : resolved.error || '视频文件缺失或已移动'
+              )
             } else if (extname(source).toLowerCase() !== '.mp4') {
               keepMediaError(request, message, '视频格式不支持，仅支持本地 MP4 文件')
             } else {
@@ -1491,6 +1739,7 @@ async function runSingleExport(
               }
               message.exportMediaUrl = mediaUrl
               message.exportMediaType = 'video'
+              message.exportMediaQuality = /_raw\.mp4$/i.test(source) ? 'original' : 'medium'
             }
           }
         } else if (message.contentData.type === 'sticker' && stickerService) {
@@ -1513,6 +1762,126 @@ async function runSingleExport(
           } else {
             keepMediaError(request, message, result.error || '表情资源缺失或下载失败')
           }
+        } else if (message.contentData.type === 'forwardBundle' && imageService) {
+          const exportForwardItems = async (
+            items: Array<{
+              messageType: number
+              imageMd5?: string
+              thumbMd5?: string
+              imageDatName?: string
+              cdnFileId?: string
+              cdnAesKey?: string
+              exportMediaUrl?: string
+              nested?: unknown[]
+            }>,
+            depth = 0
+          ): Promise<void> => {
+            if (!Array.isArray(items) || depth > 8) return
+            for (const item of items) {
+              if (Array.isArray(item.nested) && item.nested.length > 0) {
+                await exportForwardItems(
+                  item.nested as typeof items,
+                  depth + 1
+                )
+                continue
+              }
+              const isForwardImage =
+                item.messageType === 2 ||
+                Boolean(item.imageMd5 || item.thumbMd5 || item.imageDatName)
+              if (!isForwardImage) continue
+              if (
+                !shouldDownloadOriginalMedia &&
+                item.exportMediaUrl &&
+                (await resourceExists(item.exportMediaUrl))
+              ) {
+                continue
+              }
+              let decryptedImage: { data: string; filePath: string } | null = null
+              for (const attempt of getImageExportAttempts(request)) {
+                const file = await imageService.findImageFileAsync(
+                  item.imageMd5 || item.thumbMd5,
+                  item.imageDatName,
+                  {
+                    allowThumbnail: attempt.allowThumbnail,
+                    preferThumbnail: attempt.preferThumbnail,
+                    sessionId: message.sessionId,
+                    sessionMd5: conversationId,
+                    createTime: message.createTime
+                  }
+                )
+                if (!file) continue
+                let decrypted = await imageService.decryptImageToBase64WithFallbackAsync(
+                  file,
+                  attempt.allowThumbnail
+                )
+                if (!decrypted) {
+                  decrypted = imageService.decryptImageToBase64WithFallback(
+                    file,
+                    attempt.allowThumbnail
+                  )
+                }
+                if (!decrypted) continue
+                decryptedImage = decrypted
+                break
+              }
+              if (
+                shouldDownloadOriginalMedia &&
+                (!decryptedImage || imageFileQuality(decryptedImage.filePath) !== 'original') &&
+                item.cdnFileId &&
+                item.cdnAesKey
+              ) {
+                try {
+                  const saveDir = join(app.getPath('userData'), 'original-images')
+                  await fs.mkdir(saveDir, { recursive: true })
+                  const hostResult = await macWechatRuntimeManager.downloadOriginalImage({
+                    fileid: item.cdnFileId,
+                    aeskey: item.cdnAesKey,
+                    ...(item.imageMd5 || item.thumbMd5
+                      ? { md5: item.imageMd5 || item.thumbMd5 }
+                      : {}),
+                    save_path: saveDir,
+                    timeout_ms: 45_000
+                  })
+                  if (
+                    hostResult.success &&
+                    hostResult.file_path &&
+                    (await pathExists(hostResult.file_path))
+                  ) {
+                    const decryptedDl = await imageService.decryptImageToBase64WithFallbackAsync(
+                      hostResult.file_path,
+                      false
+                    )
+                    if (decryptedDl) {
+                      decryptedImage = decryptedDl
+                    } else {
+                      const rawBuf = await fs.readFile(hostResult.file_path)
+                      const ext = detectAssetExtension(rawBuf)
+                      if (ext) {
+                        const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`
+                        decryptedImage = {
+                          data: `data:${mime};base64,${rawBuf.toString('base64')}`,
+                          filePath: hostResult.file_path
+                        }
+                      }
+                    }
+                  }
+                } catch {
+                  // Ignore and fall back to local decryptedImage
+                }
+              }
+              const decoded = decryptedImage ? decodeDataUrl(decryptedImage.data) : null
+              if (decoded) {
+                const name = `image_${bufferHashPart(decoded.buffer)}.${decoded.extension}`
+                const mediaUrl = `media/${name}`
+                if (!(await resourceExists(mediaUrl))) {
+                  await fs.writeFile(join(outputDir, 'media', name), decoded.buffer)
+                  markResourceExists(mediaUrl)
+                }
+                item.exportMediaUrl = mediaUrl
+              }
+            }
+          }
+          await exportForwardItems(message.contentData.items)
         } else if (message.contentData.type === 'share' && message.contentData.typeVal === '6') {
           if (!fileService) {
             keepMediaError(request, message, '数据库未连接，无法定位本地文件附件')

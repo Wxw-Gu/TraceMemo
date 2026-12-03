@@ -1,6 +1,15 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from 'child_process'
+import { createECDH, createHash } from 'node:crypto'
+import { homedir } from 'node:os'
 import { promisify } from 'node:util'
-import { chmodSync, existsSync } from 'fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync
+} from 'fs'
 import { get, request as httpRequest } from 'http'
 import { join } from 'path'
 
@@ -63,6 +72,65 @@ const CRASH_RESTART_DELAY_MS = 1_500
  * real challenge->sign->check cycle inside the host, which is bounded at 15s. */
 const LICENSE_STATUS_TIMEOUT_MS = 8_000
 const LICENSE_REFRESH_TIMEOUT_MS = 20_000
+const P256_SPKI_PREFIX = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d030107034200', 'hex')
+
+export function ensureLocalMacDeviceId(baseHomeDir: string = homedir()): string | null {
+  if (process.platform !== 'darwin') return null
+  try {
+    const cleanHome = baseHomeDir.includes('/Library/Containers/')
+      ? baseHomeDir.slice(0, baseHomeDir.indexOf('/Library/Containers/'))
+      : baseHomeDir
+    const nativeRoot = join(cleanHome, 'Library', 'Application Support', 'TraceMemoNative')
+    const identityDir = join(nativeRoot, 'identity')
+    const keyPath = join(identityDir, 'device-key.sec1')
+    const cachePath = join(nativeRoot, 'identity.json')
+
+    if (existsSync(keyPath)) {
+      const sec1 = readFileSync(keyPath)
+      if (sec1.length === 97 && sec1[0] === 0x04) {
+        const pubX963 = sec1.subarray(0, 65)
+        const spki = Buffer.concat([P256_SPKI_PREFIX, pubX963])
+        return `mac_${createHash('sha256').update(spki).digest('hex')}`
+      }
+    }
+
+    if (existsSync(cachePath)) {
+      const cached = JSON.parse(readFileSync(cachePath, 'utf8')) as { device_id?: unknown }
+      if (typeof cached.device_id === 'string' && /^mac_[0-9a-f]{64}$/.test(cached.device_id)) {
+        return cached.device_id
+      }
+    }
+
+    mkdirSync(identityDir, { recursive: true, mode: 0o700 })
+    chmodSync(identityDir, 0o700)
+    const ecdh = createECDH('prime256v1')
+    ecdh.generateKeys()
+    const pub = ecdh.getPublicKey()
+    const rawPriv = ecdh.getPrivateKey()
+    const priv =
+      rawPriv.length === 32
+        ? rawPriv
+        : Buffer.concat([Buffer.alloc(Math.max(0, 32 - rawPriv.length)), rawPriv.subarray(-32)])
+    const sec1 = Buffer.concat([pub, priv])
+    writeFileSync(keyPath, sec1, { mode: 0o600 })
+    chmodSync(keyPath, 0o600)
+
+    const spki = Buffer.concat([P256_SPKI_PREFIX, pub])
+    const deviceId = `mac_${createHash('sha256').update(spki).digest('hex')}`
+    const cachePayload = JSON.stringify({
+      version: 1,
+      device_id: deviceId,
+      spki_base64: spki.toString('base64'),
+      key_kind: 'file',
+      exportable: true
+    })
+    writeFileSync(cachePath, cachePayload, { mode: 0o600 })
+    chmodSync(cachePath, 0o600)
+    return deviceId
+  } catch {
+    return null
+  }
+}
 
 /* 仅地址占用可以通过切换端口恢复。 */
 function isPortConflictDiagnostic(diagnostic: string): boolean {
@@ -839,37 +907,66 @@ export class MacWechatRuntimeManager {
   /** Local snapshot. Never attaches to WeChat, never forces a network refresh.
    *  404 means the host predates these endpoints — not "unlicensed". */
   async getMacLicenseStatus(): Promise<MacLicenseStatus> {
+    const localDeviceId = ensureLocalMacDeviceId()
+    const withDeviceId = (result: MacLicenseStatus): MacLicenseStatus => ({
+      ...result,
+      deviceId: result.deviceId || localDeviceId
+    })
+
+    const { status: directStatus, body: directBody } = await this.request(
+      'GET',
+      '/license/status',
+      1_500
+    )
+    if (directStatus === 200) {
+      try {
+        return withDeviceId(parseMacLicenseStatus(JSON.parse(directBody)))
+      } catch {
+        // 继续走后续兜底
+      }
+    }
+
     const availability = this.getSendRuntimeAvailability()
     if (availability.state === 'unavailable') {
-      return offlineMacLicenseStatus('platform_unsupported', '当前构建不包含 Mac 发送能力')
+      return withDeviceId(
+        offlineMacLicenseStatus('platform_unsupported', '当前构建不包含 Mac 发送能力')
+      )
     }
     if (availability.state !== 'available') {
-      return offlineMacLicenseStatus('runtime_missing', availability.message)
+      return withDeviceId(offlineMacLicenseStatus('runtime_missing', availability.message))
     }
     if (this.manuallyStopped) {
-      return offlineMacLicenseStatus(
-        'runtime_missing',
-        'Mac 发送组件已停止，请在发送页点击“绑定微信”重新启动。'
+      return withDeviceId(
+        offlineMacLicenseStatus(
+          'runtime_missing',
+          'Mac 发送组件已停止，请在发送页点击“绑定微信”重新启动。'
+        )
       )
     }
     if (this.lifecycle === 'stopped') await this.ensureStarted()
     const { status, body } = await this.request('GET', '/license/status', LICENSE_STATUS_TIMEOUT_MS)
     if (status === null) {
-      return offlineMacLicenseStatus('runtime_missing', 'Mac 发送组件未运行，请先启动发送组件')
+      return withDeviceId(
+        offlineMacLicenseStatus('runtime_missing', 'Mac 发送组件未运行，请先启动发送组件')
+      )
     }
     if (status === 404) {
-      return offlineMacLicenseStatus(
-        'unsupported',
-        '当前发送组件版本较旧，不支持授权检测。请升级或重启发送组件后再试。'
+      return withDeviceId(
+        offlineMacLicenseStatus(
+          'unsupported',
+          '当前发送组件版本较旧，不支持授权检测。请升级或重启发送组件后再试。'
+        )
       )
     }
     if (status !== 200) {
-      return offlineMacLicenseStatus('runtime_missing', `授权状态查询失败（HTTP ${status}）`)
+      return withDeviceId(
+        offlineMacLicenseStatus('runtime_missing', `授权状态查询失败（HTTP ${status}）`)
+      )
     }
     try {
-      return parseMacLicenseStatus(JSON.parse(body))
+      return withDeviceId(parseMacLicenseStatus(JSON.parse(body)))
     } catch {
-      return offlineMacLicenseStatus('runtime_missing', '授权状态响应无法解析')
+      return withDeviceId(offlineMacLicenseStatus('runtime_missing', '授权状态响应无法解析'))
     }
   }
 
@@ -1160,6 +1257,202 @@ export class MacWechatRuntimeManager {
       return parsed
     } catch {
       return { ok: false, attached: false, state: 'bad_response', message: body.slice(0, 200) }
+    }
+  }
+
+  /**
+   * 调用原生运行时的 `POST /downloadOriginalImage`，让微信进程用原生下载器下载并解密原图。
+   */
+  async downloadOriginalImage(payload: {
+    xml?: string
+    fileid?: string
+    aeskey?: string
+    md5?: string
+    file_type?: number
+    save_path: string
+    task_id?: string
+    timeout_ms?: number
+  }): Promise<{
+    success: boolean
+    task_id?: string
+    status?: string
+    file_path?: string
+    file_type?: string
+    file_size?: number
+    md5?: string
+    width?: number
+    height?: number
+    is_original?: boolean
+    byte_identical?: boolean
+    verification?: string
+    rendition?: string
+    error_code?: string
+    error?: string
+  }> {
+    if (process.platform !== 'darwin') {
+      return {
+        success: false,
+        status: 'failed',
+        error_code: 'PLATFORM_UNSUPPORTED',
+        error: '当前仅支持 macOS 微信原图下载'
+      }
+    }
+    if (this.lifecycle !== 'online') {
+      const snapshot = await this.ensureStarted({ allowManualRestart: true })
+      if (snapshot.lifecycle !== 'online' && !(await this.ping())) {
+        return {
+          success: false,
+          status: 'failed',
+          error_code: 'RUNTIME_OFFLINE',
+          error: snapshot.error || '微信原生运行时未在线，无法下载原图'
+        }
+      }
+    }
+    let binding = (await this.getBindingStatus()) || (await this.refreshBinding().catch(() => null))
+    if (!binding?.bound || !binding?.sessionAttached || !binding?.scriptLoaded) {
+      const bindResult = await this.bind()
+      if (!bindResult.ok) {
+        const fallbackBind = await this.request('POST', '/bindWeChat')
+        binding = await this.refreshBinding().catch(() => null)
+        if (
+          fallbackBind.status !== 200 ||
+          !binding?.bound ||
+          !binding?.sessionAttached ||
+          !binding?.scriptLoaded
+        ) {
+          return {
+            success: false,
+            status: 'failed',
+            error_code: bindResult.state || 'BIND_FAILED',
+            error: bindResult.message || '绑定微信失败，无法下载原图'
+          }
+        }
+      } else {
+        binding = (await this.getBindingStatus()) || (await this.refreshBinding().catch(() => null))
+      }
+    }
+    if (binding && !binding.wechatRunning) {
+      return {
+        success: false,
+        status: 'failed',
+        error_code: 'WECHAT_NOT_RUNNING',
+        error: '微信未运行，请先启动并登录微信'
+      }
+    }
+
+    const timeoutMs =
+      typeof payload.timeout_ms === 'number' && payload.timeout_ms > 0
+        ? payload.timeout_ms
+        : 180_000
+    const { status, body } = await this.request(
+      'POST',
+      '/downloadOriginalImage',
+      timeoutMs + 10_000,
+      JSON.stringify({ ...payload, timeout_ms: timeoutMs })
+    )
+    if (status === null || !body) {
+      return {
+        success: false,
+        status: 'failed',
+        error_code: 'HOST_UNREACHABLE',
+        error: '原图下载服务无响应，请检查微信发送组件状态'
+      }
+    }
+    try {
+      const parsed = JSON.parse(body) as {
+        success?: boolean
+        task_id?: string
+        status?: string
+        file_path?: string
+        file_type?: string
+        file_size?: number
+        md5?: string
+        width?: number
+        height?: number
+        is_original?: boolean
+        byte_identical?: boolean
+        verification?: string
+        rendition?: string
+        error_code?: string
+        error?: string | { code?: string; message?: string }
+      }
+      const errObj = parsed.error && typeof parsed.error === 'object' ? parsed.error : undefined
+      return {
+        ...parsed,
+        success: Boolean(parsed.success),
+        error_code: parsed.error_code || errObj?.code,
+        error: typeof parsed.error === 'string' ? parsed.error : errObj?.message
+      }
+    } catch {
+      return {
+        success: false,
+        status: 'failed',
+        error_code: 'BAD_RESPONSE',
+        error: `媒体下载响应无法解析（HTTP ${status}）`
+      }
+    }
+  }
+
+  /**
+   * 复用 `/downloadOriginalImage`（`file_type=4`）取视频，再 `rename` 成 `target_file_name`。
+   * `rename` 要求与 host 落盘目录同卷，跨卷抛 EXDEV，调用方需保证同盘。
+   */
+  async downloadVideo(payload: {
+    fileid: string
+    aeskey: string
+    md5?: string
+    save_dir: string
+    target_file_name?: string
+    task_id?: string
+    timeout_ms?: number
+  }): Promise<{
+    success: boolean
+    task_id?: string
+    status?: string
+    file_path?: string
+    file_size?: number
+    md5?: string
+    error_code?: string
+    error?: string
+  }> {
+    mkdirSync(payload.save_dir, { recursive: true })
+    const result = await this.downloadOriginalImage({
+      fileid: payload.fileid,
+      aeskey: payload.aeskey,
+      ...(payload.md5 ? { md5: payload.md5 } : {}),
+      file_type: 4,
+      save_path: payload.save_dir,
+      task_id: payload.task_id,
+      timeout_ms: payload.timeout_ms
+    })
+
+    if (!result.success || !result.file_path || !existsSync(result.file_path)) {
+      return {
+        success: false,
+        task_id: result.task_id,
+        status: result.status || 'failed',
+        error_code: result.error_code || 'DOWNLOAD_FAILED',
+        error: result.error || '视频下载失败'
+      }
+    }
+
+    let finalPath = result.file_path
+    const targetName = String(payload.target_file_name || '').trim()
+    if (targetName) {
+      const targetPath = join(payload.save_dir, targetName)
+      if (targetPath !== result.file_path) {
+        renameSync(result.file_path, targetPath)
+        finalPath = targetPath
+      }
+    }
+
+    return {
+      success: true,
+      task_id: result.task_id,
+      status: result.status || 'completed',
+      file_path: finalPath,
+      file_size: result.file_size,
+      md5: result.md5
     }
   }
 

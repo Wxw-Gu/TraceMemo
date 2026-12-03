@@ -1,6 +1,6 @@
 import React from 'react'
 import { Contact, Message } from '../../../../shared/types'
-import { ImageBubble } from '../ImageBubble'
+import { ImageBubble, type ImageClickHandler } from '../ImageBubble'
 import { RichMessageBubble } from '../RichMessageBubble'
 import { VoicePlayer } from '../VoicePlayer'
 import { VideoBubble } from '../VideoBubble'
@@ -13,7 +13,7 @@ interface MessageBubbleProps {
   isGroupChat: boolean
   isMine: boolean
   showAvatarSpace: boolean
-  onImageClick: (imageUrl: string) => void
+  onImageClick: ImageClickHandler
   isJumpTarget?: boolean
 }
 
@@ -84,6 +84,9 @@ export function MessageBubble({
             md5={message.contentData.md5}
             newMd5={message.contentData.newMd5}
             rawMd5={message.contentData.rawMd5}
+            sessionId={message.sessionId}
+            localId={message.localId}
+            serverId={message.serverId}
             createTime={message.createTime}
             byteLength={message.contentData.byteLength}
             duration={message.contentData.duration}
@@ -94,6 +97,9 @@ export function MessageBubble({
           <RichMessageBubble
             contentData={message.contentData}
             sessionId={message.sessionId}
+            localId={message.localId}
+            serverId={message.serverId}
+            createTime={message.createTime}
             onImageClick={onImageClick}
           />
         ) : (

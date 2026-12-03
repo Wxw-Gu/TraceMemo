@@ -37,6 +37,8 @@ interface ExportConfigurationPanelProps {
   includeVoiceTranscripts: boolean
   includeAvatars: boolean
   preferOriginal: boolean
+  hasMacHookMediaDownload?: boolean
+  onOpenSendSettings?: () => void
   fallbackThumbnail: boolean
   keepMissing: boolean
   voiceModelStatus: VoiceModelStatus | null
@@ -90,6 +92,8 @@ export function ExportConfigurationPanel({
   includeVoiceTranscripts,
   includeAvatars,
   preferOriginal,
+  hasMacHookMediaDownload = false,
+  onOpenSendSettings,
   fallbackThumbnail,
   keepMissing,
   voiceModelStatus,
@@ -335,7 +339,14 @@ export function ExportConfigurationPanel({
           >
             {(
               [
-                ['prefer-original', '优先导出原图', preferOriginal, onPreferOriginalChange],
+                [
+                  'prefer-original',
+                  hasMacHookMediaDownload
+                    ? '下载原图原视频替换（如视频或图片过期可导致下载失败）'
+                    : '优先导出原图',
+                  preferOriginal,
+                  onPreferOriginalChange
+                ],
                 [
                   'fallback-thumbnail',
                   '原图缺失时使用缩略图',
@@ -366,6 +377,20 @@ export function ExportConfigurationPanel({
               <span>语音转文字，显示在语音条下方</span>
             </label>
           </div>
+          {onOpenSendSettings && (
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-primary/5 px-3 py-2 text-[11px] leading-[17px] text-muted-foreground">
+              <span>
+                如果有发送能力，可自动下载并导出高清原图、原视频等资源。
+              </span>
+              <button
+                type="button"
+                onClick={onOpenSendSettings}
+                className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-primary hover:underline"
+              >
+                前往设置 · 发送能力 →
+              </button>
+            </div>
+          )}
           <p className={helperClassName}>
             资源文件仅在 HTML 导出中生效，CSV、JSON 和 Markdown 只保留文本内容。
           </p>

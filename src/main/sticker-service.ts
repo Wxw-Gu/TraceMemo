@@ -2,8 +2,8 @@ import crypto from 'crypto'
 import fs from 'fs-extra'
 import http from 'http'
 import https from 'https'
-import os from 'os'
 import path from 'path'
+import { app } from 'electron'
 import { Wcdb4Client } from './wcdb4-client'
 import { classifyStickerHttpFailure, StickerFailureCode } from '../shared/sticker'
 
@@ -22,9 +22,12 @@ export class StickerService {
   private readonly legacyCacheDir: string
 
   constructor(private readonly wcdb4Client?: Wcdb4Client | null) {
-    this.cacheDir = path.join(os.homedir(), 'Documents', 'TraceMemo', 'Emojis')
+    // app.getPath('documents') 跟随 Windows 文档目录重定向（资源管理器"位置"改动）；
+    // os.homedir() 永远指向 %USERPROFILE%，会在原位置新建无人使用的 Documents。
+    const documentsDir = app.getPath('documents')
+    this.cacheDir = path.join(documentsDir, 'TraceMemo', 'Emojis')
     // Keep reading the former directory so existing sticker caches remain usable.
-    this.legacyCacheDir = path.join(os.homedir(), 'Documents', 'WechatExplorer', 'Emojis')
+    this.legacyCacheDir = path.join(documentsDir, 'WechatExplorer', 'Emojis')
   }
 
   async resolveSticker(cdnUrl?: string, md5?: string): Promise<StickerResult> {

@@ -2,6 +2,7 @@ import React from 'react'
 import { AccountSummary } from '../account/AccountSummary'
 import { PrimaryNavigation } from './PrimaryNavigation'
 import { AppPage, PRIMARY_NAV_ITEMS } from './navigation'
+import type { PinnedExtensionNavItem } from '../../../../shared/extensions/types'
 import brandIcon from '../../assets/brand-icon.svg'
 
 interface SelfInfo {
@@ -17,6 +18,8 @@ interface AppShellProps {
   dbReady: boolean
   dbConnecting?: boolean
   onPageChange: (page: AppPage) => void
+  activePinnedExtensionId?: string | null
+  onOpenPinnedExtension?: (item: PinnedExtensionNavItem) => void
   onOpenSettings: () => void
   onOpenGuide: () => void
   appearanceTheme?: 'system' | 'light' | 'dark'
@@ -38,6 +41,8 @@ export function AppShell({
   dbReady,
   dbConnecting = false,
   onPageChange,
+  activePinnedExtensionId,
+  onOpenPinnedExtension,
   onOpenSettings,
   onOpenGuide,
   appearanceTheme = 'system',
@@ -57,7 +62,12 @@ export function AppShell({
     <div className={`app-shell theme-${appearanceTheme} ${compactMode ? 'is-compact' : ''}`}>
       <aside className="app-primary-rail">
         <BrandLogo />
-        <PrimaryNavigation activePage={activePage} onPageChange={onPageChange} />
+        <PrimaryNavigation
+          activePage={activePage}
+          onPageChange={onPageChange}
+          activePinnedExtensionId={activePinnedExtensionId}
+          onOpenPinnedExtension={onOpenPinnedExtension}
+        />
         <button
           type="button"
           className="app-guide-launcher"

@@ -3,6 +3,7 @@ import {
   normalizeExtensionPermissions,
   type ExtensionPermission
 } from './permissions'
+import { isExtensionRoutingMode } from './routing'
 
 /**
  * 扩展 manifest v1。
@@ -53,6 +54,27 @@ export interface ExtensionAutomationActionContribution {
   description?: string
 }
 
+export const EXTENSION_NAVIGATION_ICONS = [
+  'spark',
+  'bot',
+  'digest',
+  'bell',
+  'media',
+  'puzzle',
+  'compass',
+  'message'
+] as const
+
+export type ExtensionNavigationIcon = (typeof EXTENSION_NAVIGATION_ICONS)[number]
+
+export interface ExtensionNavigationContribution {
+  label: string
+  icon?: ExtensionNavigationIcon
+  /** 点击固定入口后打开的页面 id；省略时默认打开第一个页面。 */
+  pageId?: string
+  order?: number
+}
+
 export interface ExtensionSubscriptions {
   messageTypes: ExtensionMessageType[]
   /** 空数组 = 不按会话过滤。非空时只投递这些会话。 */
@@ -81,6 +103,11 @@ export interface ExtensionManifest {
   contributions: {
     pages: ExtensionPageContribution[]
     automationActions: ExtensionAutomationActionContribution[]
+    navigation?: ExtensionNavigationContribution
+    /** 作者只声明"推荐"运行模式；宿主里的用户配置优先，扩展改不动它。 */
+    routing?: {
+      recommendedMode?: import('./routing').ExtensionRoutingMode
+    }
   }
 }
 
@@ -193,7 +220,10 @@ export function isSafeRelativeEntryPath(value: unknown): value is string {
   for (const segment of segments) {
     if (!segment || segment === '.' || segment === '..') return false
     if (segment.length > 64) return false
-    if (!/^[A-Za-z0-9._@+\- ]+$/.test(segment)) return false
+    // 只放行 ASCII 会让中文资源名静默失效（previewUrl 变 undefined、协议直接 404）。
+    // \p{L}\p{N}\p{M} 不含控制字符与格式字符（U+202E RTL override、U+200B 零宽），
+    // 放宽字符集不会把伪装扩展名与隐藏字符带进来。
+    if (!/^[\p{L}\p{N}\p{M}._@+\- ]+$/u.test(segment)) return false
     if (/[. ]$/.test(segment)) return false
     // Windows 对 `con.txt` 与 `con` 一视同仁，保留名按「点前的主干」判断。
     if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(segment)) return false
@@ -281,6 +311,54 @@ function parseAutomationActions(input: unknown): ExtensionAutomationActionContri
   return actions
 }
 
+/** 仅声明推荐模式；实际优先级由用户在本机配置，manifest 不能强制。 */
+function parseRouting(
+  input: unknown
+): ExtensionManifest['contributions']['routing'] | undefined | null {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const object = input as Record<string, unknown>
+  if (object.recommendedMode === undefined) return {}
+  if (!isExtensionRoutingMode(object.recommendedMode)) return null
+  return { recommendedMode: object.recommendedMode }
+}
+
+function parseNavigation(
+  input: unknown,
+  pages: readonly ExtensionPageContribution[]
+): ExtensionNavigationContribution | undefined | null {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const raw = input as Record<string, unknown>
+  const label = asTrimmedString(raw.label, 24)
+  if (!label) return null
+  let icon: ExtensionNavigationIcon | undefined
+  if (raw.icon !== undefined) {
+    const candidate = String(raw.icon).trim()
+    if (!(EXTENSION_NAVIGATION_ICONS as readonly string[]).includes(candidate)) return null
+    icon = candidate as ExtensionNavigationIcon
+  }
+  let pageId: string | undefined
+  if (raw.pageId !== undefined) {
+    const candidate = asTrimmedString(raw.pageId, 32)
+    if (!PAGE_ID_PATTERN.test(candidate)) return null
+    if (pages.length > 0 && !pages.some((page) => page.id === candidate)) return null
+    pageId = candidate
+  }
+  let order: number | undefined
+  if (raw.order !== undefined) {
+    const num = Number(raw.order)
+    if (!Number.isFinite(num) || num < -1000 || num > 1000) return null
+    order = Math.round(num)
+  }
+  return {
+    label,
+    ...(icon ? { icon } : {}),
+    ...(pageId ? { pageId } : {}),
+    ...(order !== undefined ? { order } : {})
+  }
+}
+
 function fail(
   message: string,
   code: ManifestParseResult['code'] = 'EXTENSION_INVALID_MANIFEST'
@@ -359,9 +437,16 @@ export function parseExtensionManifest(
   if (pages === null) return fail('contributions.pages 不合法')
   const automationActions = parseAutomationActions(contributionsObject.automationActions)
   if (automationActions === null) return fail('contributions.automationActions 不合法')
+  const navigation = parseNavigation(contributionsObject.navigation, pages)
+  if (navigation === null) return fail('contributions.navigation 不合法')
+  const routing = parseRouting(contributionsObject.routing)
+  if (routing === null)
+    return fail(
+      'contributions.routing 不合法（recommendedMode 只能是 exclusive / observer / fallback）'
+    )
 
-  if (pages.length > 0 && !entrypoints.page) {
-    return fail('注册了页面但缺少 entrypoints.page')
+  if ((pages.length > 0 || navigation !== undefined) && !entrypoints.page) {
+    return fail('注册了页面或导航入口但缺少 entrypoints.page')
   }
   if ((subscriptions !== null || automationActions.length > 0) && !entrypoints.background) {
     return fail('声明了消息订阅或自动化动作，必须提供 entrypoints.background')
@@ -391,7 +476,12 @@ export function parseExtensionManifest(
     permissions,
     entrypoints,
     ...(subscriptions ? { subscriptions } : {}),
-    contributions: { pages, automationActions }
+    contributions: {
+      pages,
+      automationActions,
+      ...(navigation ? { navigation } : {}),
+      ...(routing ? { routing } : {})
+    }
   }
 
   if (options.appVersion) {

@@ -222,9 +222,7 @@ describe('分段计划：唯一边界、不重不漏', () => {
       // 上一段的上界必须等于下一段的下界：半开区间才既不重叠也不留缝。
       expect(segments[index].endMs).toBe(segments[index - 1].startMs)
     }
-    expect(segments[2].startMs).toBe(
-      ANCHOR_MS - IMAGE_TEXT_BACKFILL_WINDOW_DAYS.recent_1y * DAY_MS
-    )
+    expect(segments[2].startMs).toBe(ANCHOR_MS - IMAGE_TEXT_BACKFILL_WINDOW_DAYS.recent_1y * DAY_MS)
     // 归档段没有下界。
     expect(segments[3].startMs).toBe(Number.NEGATIVE_INFINITY)
   })
@@ -254,16 +252,21 @@ describe('recent-first：合成数据集的真实处理顺序', () => {
     expect(first).toEqual({ sinceMs: ANCHOR_MS - 7 * DAY_MS, beforeMs: ANCHOR_MS })
     expect(second).toEqual({ sinceMs: ANCHOR_MS - 30 * DAY_MS, beforeMs: ANCHOR_MS - 7 * DAY_MS })
     expect(third).toEqual({ sinceMs: ANCHOR_MS - 365 * DAY_MS, beforeMs: ANCHOR_MS - 30 * DAY_MS })
-    expect(fourth).toEqual({ sinceMs: Number.NEGATIVE_INFINITY, beforeMs: ANCHOR_MS - 365 * DAY_MS })
+    expect(fourth).toEqual({
+      sinceMs: Number.NEGATIVE_INFINITY,
+      beforeMs: ANCHOR_MS - 365 * DAY_MS
+    })
 
     // 第一次读就拿到了"最近的图"—— 这正是用户要的价值。
     const ids = bindingIds(harness.databasePath)
     expect(ids).toHaveLength(50)
-    const recentIds = [...byBucket.get('today')!, ...byBucket.get('3d')!]
-    for (const id of recentIds) expect(ids).toContain(sourceMessageId(imageMessage(id, 0)))
+    const expectedIds = [...byBucket.get('today')!, ...byBucket.get('3d')!].map((id) =>
+      sourceMessageId(messages.find((m) => Number(m.localId) === id)!)
+    )
+    for (const id of expectedIds) expect(ids).toContain(id)
     expect(Math.max(...byBucket.get('today')!)).toBeLessThan(Math.min(...byBucket.get('3y')!))
     for (const id of byBucket.get('3y')!) {
-      expect(ids).toContain(sourceMessageId(imageMessage(id, 0)))
+      expect(ids).toContain(sourceMessageId(messages.find((m) => Number(m.localId) === id)!))
     }
   })
 })
@@ -321,8 +324,8 @@ describe('增量优先：历史分段跑着的时候新图片先处理', () => {
 
     await runPass(harness)
 
-    const newMessageId = sourceMessageId(imageMessage(999, 0))
-    expect(bindingIds(harness.databasePath)).toContain(newMessageId)
+    const newMessage = imageMessage(999, Math.floor((ANCHOR_MS + 5_000) / 1000))
+    expect(bindingIds(harness.databasePath)).toContain(sourceMessageId(newMessage))
     /**
      * 新图片必须在"更老的分段"之前被处理。
      *
@@ -398,8 +401,8 @@ describe('兼容性：老索引不被降级，源侧有新增必须补上', () =
       store.putBinding({
         accountId: ACCOUNT,
         conversationId: CONVERSATION,
-        messageId: `local:${localId}`,
-        createTime: ANCHOR_MS - 1000,
+        messageId: `local:${localId * 1000}:${localId}`,
+        createTime: localId * 1000,
         imageIdentity: `sha256:old-${localId}`,
         artifactKey: `sha256:old-${localId}|legacy`,
         state: 'indexed',
@@ -487,9 +490,9 @@ describe('时间范围覆盖度', () => {
       tiers: coverageOf({}).tiers.map((entry) => ({ ...entry, state: 'complete' as const }))
     })
     expect(imageTextRangeCoverage(coverage, {}).state).toBe('complete')
-    expect(
-      imageTextRangeCoverage(coverage, { sinceMs: ANCHOR_MS - 900 * DAY_MS }).state
-    ).toBe('complete')
+    expect(imageTextRangeCoverage(coverage, { sinceMs: ANCHOR_MS - 900 * DAY_MS }).state).toBe(
+      'complete'
+    )
   })
 
   it('D. 在更老的历史里被取消 → 最近一段仍可完整，全历史仍是 partial', () => {
@@ -519,7 +522,14 @@ describe('UI 文案与进度', () => {
     expect(imageTextPhaseLabel('recent_1y')).toBe('正在补齐近一年图片')
     expect(imageTextPhaseLabel('archive')).toBe('正在补齐更早图片')
     expect(imageTextPhaseLabel('complete')).toBe('图片文字索引已完成')
-    const phases = ['incremental', 'recent_7d', 'recent_30d', 'recent_1y', 'archive', 'complete'] as const
+    const phases = [
+      'incremental',
+      'recent_7d',
+      'recent_30d',
+      'recent_1y',
+      'archive',
+      'complete'
+    ] as const
     for (const phase of phases) {
       expect(imageTextPhaseLabel(phase)).not.toMatch(/Tier/i)
     }

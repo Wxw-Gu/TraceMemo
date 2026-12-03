@@ -132,6 +132,11 @@ async function tick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+/** 模板随仓库演进，断言不锁死具体版本号。 */
+const TEMPLATE_VERSION = fs.readJsonSync(
+  path.join(process.cwd(), 'examples/extensions/keyword-bot/manifest.json')
+).version as string
+
 /** 用同一份 examples 生成 1.1.0 的模板，用于「有新版本」的场景。 */
 function rebuildTemplates(version: string): void {
   const work = tempRoot()
@@ -238,7 +243,7 @@ describe('本地改动检测', { timeout: 20_000 }, () => {
     await manager.initialize()
     await manager.installTemplate('keyword-bot')
     const before = manager.get('com.example.keyword-bot')
-    expect(before?.version).toBe('1.0.1')
+    expect(before?.version).toBe(TEMPLATE_VERSION)
 
     rebuildTemplates('1.2.0')
     const restarted = createManager()

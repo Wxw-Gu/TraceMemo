@@ -22,8 +22,11 @@ const HELPER = 'tm-wcdb-config-helper.exe'
 const API = 'wcdb_api.dll'
 const CORE = 'WCDB.dll'
 
+// inspectNativeComponent 按 process.arch 校验 machine 字段；本机是 arm64 时用 arm64 PE。
+const HOST_MACHINE = process.arch === 'arm64' ? 0xaa64 : 0x8664
+
 /** 造一个「PE 头合法、体积够大」的假组件，专门喂给 inspectNativeComponent。 */
-function fakePe(machine = 0x8664, total = 2048): Buffer {
+function fakePe(machine = HOST_MACHINE, total = 2048): Buffer {
   const buf = Buffer.alloc(total)
   buf.write('MZ', 0, 'latin1')
   buf.writeUInt32LE(0x80, 0x3c)

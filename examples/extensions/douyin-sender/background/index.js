@@ -533,10 +533,15 @@ async function waitSendSlot() {
   lastSendAt = Date.now()
 }
 
-async function sendText(to, text, dedupeKey, stage) {
+async function sendText(to, text, dedupeKey, stage, routeClaimToken = '') {
   try {
     await waitSendSlot()
-    await tm.wechat.send({ to, text, dedupeKey })
+    await tm.wechat.send({
+      to,
+      text,
+      dedupeKey,
+      ...(routeClaimToken ? { routeClaimToken } : {})
+    })
     lastSendAt = Date.now()
     return true
   } catch (error) {
@@ -546,14 +551,15 @@ async function sendText(to, text, dedupeKey, stage) {
 }
 
 /** 发视频：走宿主 video 通道，`dedupeKey` 保证同一条消息只发一次。 */
-async function sendVideo(event, filePath) {
+async function sendVideo(event, filePath, routeClaimToken = '') {
   try {
     await waitSendSlot()
     await tm.wechat.send({
       type: 'video',
       to: event.conversationId,
       path: filePath,
-      dedupeKey: `${event.eventId}:video`
+      dedupeKey: `${event.eventId}:video`,
+      ...(routeClaimToken ? { routeClaimToken } : {})
     })
     lastSendAt = Date.now()
     return true
@@ -563,9 +569,9 @@ async function sendVideo(event, filePath) {
   }
 }
 
-async function reportFailure(event, config, message) {
+async function reportFailure(event, config, message, routeClaimToken = '') {
   if (!config.errorReply) return
-  await sendText(event.conversationId, message, `${event.eventId}:error`, 'reply')
+  await sendText(event.conversationId, message, `${event.eventId}:error`, 'reply', routeClaimToken)
 }
 
 /**
@@ -597,7 +603,7 @@ async function processLink(event, config, url, options = {}) {
 
     stage = 'send'
     await setProgress({ jobId, awemeId, stage, status: 'running' })
-    const sent = await sendVideo(event, downloaded.path)
+    const sent = await sendVideo(event, downloaded.path, options.routeClaimToken || '')
     if (!sent) {
       failureCode = 'SEND_FAILED'
       failureMessage = '视频发送失败'
@@ -617,7 +623,7 @@ async function processLink(event, config, url, options = {}) {
       await setProgress({ jobId, awemeId, stage: 'done', status: 'done', errorType: '' })
     } else {
       if (failureMessage && options.replyOnFailure !== false) {
-        await reportFailure(event, config, failureMessage)
+        await reportFailure(event, config, failureMessage, options.routeClaimToken || '')
       }
       await setProgress({
         jobId,
@@ -638,7 +644,38 @@ async function processLink(event, config, url, options = {}) {
   }
 }
 
-async function handleEvent(event) {
+const DOUYIN_SKIP_REASONS = {
+  disabled: '未触发：扩展开关未开启',
+  self: '未触发：不处理自己发出的消息',
+  type: '未触发：只处理文字消息',
+  mention: '未触发：没有 @ 我',
+  no_link: '未触发：未包含抖音链接',
+  scope: '未触发：会话不在监听列表',
+  cooldown: '未触发：会话冷却中'
+}
+
+/** 匹配阶段只做无副作用链接判定，解析与下载留到 handle 执行。 */
+async function matchEvent(event) {
+  try {
+    const config = await loadConfig()
+    if (!config || config.enabled === false) {
+      return { claim: false, reason: DOUYIN_SKIP_REASONS.disabled }
+    }
+    const decision = shouldHandle(event, config, cooldownUntil, Date.now())
+    if (!decision.handle) {
+      return {
+        claim: false,
+        reason: DOUYIN_SKIP_REASONS[decision.reason] || '未触发：不符合条件'
+      }
+    }
+    return { claim: true, reason: `识别到抖音链接 ${decision.url}`, url: decision.url }
+  } catch (error) {
+    safeLog('warn', `匹配失败：${errorType(error)}`)
+    return null
+  }
+}
+
+async function handleEvent(event, context, options = {}) {
   try {
     const config = await loadConfig()
     if (!ensureScriptReady(config)) return
@@ -649,27 +686,43 @@ async function handleEvent(event) {
     const jobKey = `${conversationId}|${decision.url}`
     if (activeConversations.has(conversationId) || activeJobs.has(jobKey)) return
 
-    activeConversations.add(conversationId)
-    activeJobs.add(jobKey)
-    try {
-      await setProgress({
-        jobId: event.eventId,
-        stage: 'accepted',
-        status: 'running',
-        startedAt: Date.now(),
-        awemeId: '',
-        errorType: '',
-        errorMessage: ''
-      })
-      // 先回执再干活：解析/下载要十几秒，用户不该靠猜。
-      if (config.ackText) {
-        await sendText(conversationId, config.ackText, `${event.eventId}:ack`, 'ack')
+    const routeClaimToken = context && typeof context.claimToken === 'string' ? context.claimToken : ''
+    const runTask = async () => {
+      activeConversations.add(conversationId)
+      activeJobs.add(jobKey)
+      try {
+        await setProgress({
+          jobId: event.eventId,
+          stage: 'accepted',
+          status: 'running',
+          startedAt: Date.now(),
+          awemeId: '',
+          errorType: '',
+          errorMessage: ''
+        })
+        if (config.ackText) {
+          await sendText(
+            conversationId,
+            config.ackText,
+            `${event.eventId}:ack`,
+            'ack',
+            routeClaimToken
+          )
+        }
+        await processLink(event, config, decision.url, { routeClaimToken })
+      } finally {
+        activeConversations.delete(conversationId)
+        activeJobs.delete(jobKey)
       }
-      await processLink(event, config, decision.url)
-    } finally {
-      activeConversations.delete(conversationId)
-      activeJobs.delete(jobKey)
     }
+    // 路由执行阶段有 30 秒上限，解析与下载常超过该时长，入队后即交还控制权并透传票据。
+    if (options.detach) {
+      void runTask().catch((error) => {
+        safeLog('warn', `事件处理失败：${errorType(error)}`)
+      })
+      return
+    }
+    await runTask()
   } catch (error) {
     safeLog('warn', `事件处理失败：${errorType(error)}`)
   }
@@ -829,13 +882,31 @@ async function cleanupDownloads() {
 module.exports = function activate(api) {
   tm = api
   // 宿主对 handler 有 10 秒超时；脚本可能要跑几分钟，所以这里只排队不等待。
+  // 路由 handler 与 events.on 同时注册：路由开启时只会走 handle，关闭时退回广播，
+  // 两者互斥，不会对同一条消息重复解析。
+  if (tm.routing && typeof tm.routing.registerHandler === 'function') {
+    tm.routing.registerHandler({
+      id: 'douyin-link',
+      match: (event) => matchEvent(event),
+      handle: (event, context) => handleEvent(event, context, { detach: true })
+    })
+  }
   tm.events.on('message.received', (event) => {
     void handleEvent(event)
   })
   void cleanupDownloads()
+  // 页面只能经 extension.request 转发；下载与发送可能超过页面请求时限，这里只入队不等待，
+  // 结果写 storage 由页面轮询。
+  if (tm.page && typeof tm.page.onRequest === 'function') {
+    tm.page.onRequest('testSend', async (request) => {
+      pendingTestRequest = request
+      void pollTestRequest()
+      return { accepted: true }
+    })
+  }
   globalThis.__tmTestSend = async (request) => {
     pendingTestRequest = request
-    await pollTestRequest()
+    void pollTestRequest()
     return { accepted: true }
   }
   tm.log.info('抖音搬运已加载')

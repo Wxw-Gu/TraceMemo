@@ -78,13 +78,16 @@ import type { SystemOcrCapability, SystemOcrRequest, SystemOcrResult } from '../
 import { KeyServiceMac } from './key-service-mac'
 import { getMacArchSnapshot } from './macos-arch'
 import { shouldProbeIntelEnvironment } from '../shared/macos-arch'
+import { isGroupSession } from '../shared/wechat-identities'
 import { KeyService as KeyServiceWin } from './key-service-win'
 import * as chat from './services/chat-service'
 import {
   apiServer,
+  setAgentTaskInspector,
   setLocalGroupStatsService,
   setLocalQueryApiService,
-  setLocalVoiceTranscriptSnapshotProvider
+  setLocalVoiceTranscriptSnapshotProvider,
+  setMessageEventBroker
 } from './http-server'
 import { skillResourceService } from './services/skill-resource-service'
 import { buildLocalApiCurlCommand, testLocalApiRequest } from './services/local-api-test-service'
@@ -102,7 +105,14 @@ import {
   type ImageDebugPayload,
   type ImageDebugQuality
 } from '../shared/image-debug-info'
-import type { ImageMessageXmlRequest, ImageMessageXmlResult } from '../shared/image-message-xml'
+import type {
+  DownloadOriginalImageRequest,
+  DownloadOriginalImageResult,
+  DownloadVideoRequest,
+  DownloadVideoResult,
+  ImageMessageXmlRequest,
+  ImageMessageXmlResult
+} from '../shared/image-message-xml'
 import {
   loadSettings,
   saveSettings,
@@ -187,6 +197,15 @@ import {
   configureWechatLocalExitNotice,
   wechatLocalExitNoticeService
 } from './services/wechat-local-exit-notice-service'
+import { MessageEventBroker } from './services/message-event-broker'
+import { isReadOnlyMode, logReadOnlySkip } from './services/read-only-mode'
+import { AgentTaskDispatcher } from './services/agent-task-dispatcher'
+import { AgentTaskStore } from './services/agent-task-store'
+import {
+  loadWorkBuddyAgentSettings,
+  loadWorkBuddyCredentials
+} from './services/agent-task-config'
+import { WorkBuddyAgentTaskProvider } from './services/workbuddy-agent-provider'
 
 /** 「微信内退群监控消息」覆盖的群聊数（开关卡片的范围说明用，不是覆盖率）。 */
 function exitNoticeGroupCount(): number {
@@ -390,6 +409,10 @@ let lastMsgInsertReconciledShards = ''
  * 清单记下来。渲染层读状态**不会**走到这里 —— GET 必须是纯读。
  */
 async function reconcileMsgInsertRulesOnStart(): Promise<void> {
+  if (isReadOnlyMode()) {
+    logReadOnlySkip('MsgInsert 启动 reconciliation')
+    return
+  }
   const scope = resolveMsgInsertScopeInput()
   const client = chat.getChatDb()?.getWcdb4Client()
   if (!scope || !client) return
@@ -480,6 +503,10 @@ async function reconcileMsgInsertRulesNow(extraRooms: string[] = []): Promise<bo
  * 只剩一份的副本）；日志只记数量（对象名含 sha1(会话表名) 派生的稳定标识）。
  */
 async function cleanupLegacyRecallResidueOnStart(): Promise<void> {
+  if (isReadOnlyMode()) {
+    logReadOnlySkip('防撤回残留清理')
+    return
+  }
   const client = chat.getChatDb()?.getWcdb4Client()
   if (!client) return
   try {
@@ -610,7 +637,15 @@ import type {
   AskWechatQueryRequest,
   AskWechatQueryResult
 } from '../shared/query-agent'
-import type { KnowledgeSearchIpcRequest, KnowledgeSearchIpcResult } from '../shared/knowledge'
+import type {
+  KnowledgeIndexScope,
+  KnowledgeSearchIpcRequest,
+  KnowledgeSearchIpcResult
+} from '../shared/knowledge'
+import {
+  DEFAULT_KNOWLEDGE_INDEX_SCOPE,
+  normalizeKnowledgeIndexScope
+} from '../shared/knowledge'
 // 消息身份的规范化在 main / renderer 之间必须一致，所以只从 shared 取一份实现。
 import { normalizeMessageIdentity } from '../shared/local-query-api'
 import {
@@ -618,6 +653,7 @@ import {
   WINDOWS_VC_RUNTIME_ERROR_MESSAGE
 } from '../shared/windows-runtime'
 import { KnowledgeSearchService } from './knowledge/knowledge-search-service'
+import { ConversationMessageCountService } from './knowledge/conversation-message-count-service'
 import {
   MESSAGES_AROUND_MAX_WINDOW,
   messagesAroundRadii,
@@ -640,9 +676,7 @@ import type {
 } from '../shared/wechat-share-card'
 
 async function currentPersonalWechatSenderStatus(): Promise<PersonalWechatSenderStatus> {
-  return process.platform === 'darwin'
-    ? macWechatRuntimeManager.buildSenderStatus()
-    : personalWechatSendService.getStatus()
+  return personalWechatSendService.getStatus()
 }
 
 // electron-vite can close the child's stdout/stderr after spawning Electron.
@@ -660,6 +694,7 @@ let voiceService: VoiceService | null = null
 let voiceRecognition: VoiceRecognitionUseCase | null = null
 let voiceBatchService: VoiceBatchService | null = null
 let knowledgeSearchService: KnowledgeSearchService | null = null
+let conversationMessageCountService: ConversationMessageCountService | null = null
 let groupStatsService: GroupStatsService | null = null
 let localQueryApiService: LocalQueryApiService | null = null
 let aiSearchPipelineService: AiSearchPipelineService | null = null
@@ -677,10 +712,207 @@ const keyServiceWin = new KeyServiceWin()
 const wechatShareConfigStore = new WechatShareConfigStore()
 const wechatShareCardService = new WechatShareCardService(wechatShareConfigStore)
 let tray: Tray | null = null
+let primaryWindow: BrowserWindow | null = null
 let recallArchiveMonitor: RecallArchiveMonitor | null = null
 let recallProtectionGeneration = 0
 let recallJournalTimer: NodeJS.Timeout | null = null
 let wcdbBootstrapPromise: Promise<unknown> | null = null
+
+/**
+ * 会话 username → md5。
+ *
+ * `messageRef` 的 `c` 字段是 **contact.md5**（见 `local-query-api-service` 的
+ * `toQueryMessage(contact.md5, ...)`），而 MessageListener 只持有 username。
+ * 事件层必须在这里换一次，否则发出去的 messageRef 无法被
+ * `/api/v1/query/message-context` 反查到会话。
+ */
+function resolveConversationMd5(sessionId: string): string | undefined {
+  try {
+    return chat.getChatDb()?.getWcdb4Client()?.md5(sessionId) || undefined
+  } catch {
+    return undefined
+  }
+}
+
+let messageEventBroker: MessageEventBroker | null = null
+/** 当前绑定的监听器；重开库时先 dispose 再换新，避免重复监听。 */
+let activeMessageListener: MessageListenerService | null = null
+/** Native Monitor 是否已成功挂上（status.monitor 的唯一来源）。 */
+let messageMonitorActive = false
+/** 微信进程状态缓存；undefined 表示还没采样过。 */
+let wechatProcessRunning: boolean | null = null
+/** Automation 的 isListening 闭包读取这个值；重开库后必须跟着更新。 */
+let automationListening = false
+
+/**
+ * 实时事件代理（单例）。
+ *
+ * 复用 MessageListener 已经产生的事件，**不监听数据库**——数据库监控只有
+ * `startMonitor` 一处。DB 句柄通过 `chat.getChatDb()` 动态取得，
+ * 所以切账号 / 重连后不需要重建 broker，已有 SSE 订阅也不会被切断。
+ */
+function ensureMessageEventBroker(): MessageEventBroker {
+  if (messageEventBroker) return messageEventBroker
+  messageEventBroker = new MessageEventBroker({
+    resolveConversationId: resolveConversationMd5,
+    isDatabaseReady: () => chat.isReady(),
+    getMonitorState: () => (messageMonitorActive ? 'running' : 'stopped'),
+    getWechatProcessState: () =>
+      wechatProcessRunning === null ? 'unknown' : wechatProcessRunning ? 'running' : 'stopped',
+    readMessages: async (sessionIdOrMd5, startTimeSec, endTimeSec, limit) => {
+      const client = chat.getChatDb()?.getWcdb4Client()
+      if (!client) return []
+      return client.getMessagesAsync(sessionIdOrMd5, startTimeSec, endTimeSec, { limit })
+    },
+    resolveSessionId: (conversationId) => {
+      const client = chat.getChatDb()?.getWcdb4Client()
+      if (!client) return undefined
+      try {
+        return client.getSessions().find((session) => client.md5(session.username) === conversationId)
+          ?.username
+      } catch {
+        return undefined
+      }
+    }
+  })
+  setMessageEventBroker(messageEventBroker)
+  return messageEventBroker
+}
+
+let agentTaskDispatcher: AgentTaskDispatcher | null = null
+
+/**
+ * `/ai` 任务投递。
+ *
+ * 配置默认 `enabled: false`；没有白名单会话时**不处理任何消息**。
+ * 凭证只从环境变量读取，缺凭证时任务会被记成 `auth_failed`，不会静默跳过。
+ */
+function ensureAgentTaskDispatcher(): AgentTaskDispatcher {
+  if (agentTaskDispatcher) return agentTaskDispatcher
+  const settings = loadWorkBuddyAgentSettings()
+  const store = new AgentTaskStore({
+    filePath: path.join(app.getPath('userData'), 'agent-tasks.json')
+  })
+  const dispatcher = new AgentTaskDispatcher({
+    settings,
+    store,
+    provider: new WorkBuddyAgentTaskProvider({
+      baseUrl: settings.baseUrl,
+      timeoutMs: settings.timeoutMs,
+      credentials: loadWorkBuddyCredentials()
+    }),
+    resolveConversationId: resolveConversationMd5
+  })
+  setAgentTaskInspector({
+    list: (limit) => store.list(limit),
+    get: (id) => store.get(id)
+  })
+  if (settings.enabled) dispatcher.start()
+  agentTaskDispatcher = dispatcher
+  return dispatcher
+}
+
+/**
+ * 把一条 MessageListener 接到所有消费者。
+ *
+ * 数据库重开时旧 listener 必须先 dispose，再对新 listener 调用本函数；
+ * 否则同一条 native event 会被两套监听器各回读一次。
+ */
+function bindMessageConsumers(listener: MessageListenerService): void {
+  listener.onMessage((message) => {
+    // 日志只允许出现「类型 / 群或私聊 / 是否自己发 / @ 数量」这类不可逆标识，
+    // 不含 wxid、昵称、群名、正文与 source。
+    console.log(
+      `[MessageListener] incoming messageType=${message.messageType}` +
+        ` group=${message.isGroup} self=${message.isSelf}` +
+        ` mentions=${message.mentionTargets.length}`
+    )
+    /*
+     * 实时事件是 Automation 之外的第二个消费者，两者互不依赖：
+     * broker 只搬运已经回读并规范化的消息，不触发自动化、不调 AI。
+     * 放在 Automation 之前，保证后者异常不会让 SSE 订阅者漏事件。
+     */
+    ensureMessageEventBroker().publish(message)
+    try {
+      void agentTaskDispatcher?.handleMessage(message).catch((error) => {
+        console.warn(
+          `[AgentTask] handleMessage failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
+      })
+    } catch (error) {
+      console.warn(
+        `[AgentTask] 未初始化，已跳过本次消息: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
+    }
+    // Automation 自带 isSelf / cooldown / 同消息幂等三重闸，不会形成回复循环。
+    // 用 try 包住同步那一段：`getAutomationService()` 在未初始化时会抛，
+    // 而 `.catch()` 只能接住异步拒绝 —— 漏了这层就会把异常抛进 MessageListener 的投递循环。
+    try {
+      void getAutomationService()
+        .handleMessage(message)
+        .catch((error) => {
+          console.warn(
+            `[Automation] handleMessage failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          )
+        })
+    } catch (error) {
+      console.warn(
+        `[Automation] 未初始化，已跳过本次消息: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
+    }
+    /*
+     * 扩展事件分发：与 Automation 并行、互不影响。
+     * 扩展侧的异常不能污染 MessageListener 的投递循环，也不能阻断 Automation。
+     */
+    if (hasExtensionManager()) {
+      try {
+        getExtensionManager().handleMessage(message)
+      } catch (error) {
+        console.warn(
+          `[Extension] handleMessage failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        )
+      }
+    }
+  })
+}
+
+/**
+ * 给指定 client 挂上 Native Monitor，并把事件分发给监听器与既有消费者。
+ *
+ * 只允许一处调用点存活：重开库前先 `stopMonitor()`，否则两条 monitor 会重复喂事件。
+ */
+async function startMessageMonitor(
+  client: Wcdb4Client,
+  listener: MessageListenerService
+): Promise<boolean> {
+  const monitoring = await client.startMonitor((event) => {
+    client.invalidateSessionCache()
+    listener.handleNativeChange(event)
+    groupExitMonitorService.notifyDatabaseChanged(event.raw)
+    recallArchiveMonitor?.handleDatabaseChange(event.raw)
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send('wcdb-change', { type: event.type, json: event.raw })
+      }
+    }
+  })
+  automationListening = monitoring === true
+  messageMonitorActive = monitoring === true
+  // 只读测试模式连本地退群监控状态也不落盘；SSE 不依赖它。
+  if (!isReadOnlyMode()) void groupExitMonitorService.start(monitoring)
+  return monitoring
+}
+
 type ColdImageLoadItem = {
   priority: number
   sequence: number
@@ -750,6 +982,10 @@ function configureRecallProtection(
   enabled: boolean,
   installJournal = false
 ): void {
+  if (enabled && isReadOnlyMode()) {
+    logReadOnlySkip('防撤回保护写入')
+    enabled = false
+  }
   recallProtectionGeneration += 1
   const generation = recallProtectionGeneration
   recallArchiveMonitor?.stop()
@@ -771,7 +1007,7 @@ function configureRecallProtection(
       wcdb4Client.getSessions().map((session) => ({
         md5: wcdb4Client.md5(session.username),
         m_nsUsrName: session.username,
-        type: session.username.endsWith('@chatroom') ? 'group' : 'user',
+        type: isGroupSession(session.username) ? 'group' : 'user',
         activityKey: [
           session.raw['last_timestamp'],
           session.raw['sort_timestamp'],
@@ -1009,6 +1245,10 @@ function createWindow(): void {
       sandbox: false
     }
   })
+  primaryWindow = mainWindow
+  mainWindow.once('closed', () => {
+    if (primaryWindow === mainWindow) primaryWindow = null
+  })
   let closePromptInFlight = false
 
   mainWindow.on('ready-to-show', () => {
@@ -1019,7 +1259,7 @@ function createWindow(): void {
   const minimizeToTray = (): void => {
     setupTray()
     mainWindow.hide()
-    if (process.platform === 'darwin') app.dock?.hide()
+    if (TRAY_MODE && process.platform === 'darwin') app.dock?.hide()
   }
 
   mainWindow.on('close', (event) => {
@@ -1103,6 +1343,26 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   }
 
   try {
+    // 事件代理必须在数据库初始化之前就存在：API server 可能先启动，
+    // 此时 SSE 应当能如实报告 database=unavailable，而不是把连接打回 503。
+    ensureMessageEventBroker()
+    ensureAgentTaskDispatcher()
+    /*
+     * 微信进程状态只用于 SSE status 的区分展示；每 5s 采样一次并缓存，
+     * 避免每次 status() 都去 spawn 探针。
+     */
+    const refreshWechatProcessState = (): void => {
+      void isWechatRunning()
+        .then((running) => {
+          wechatProcessRunning = running
+        })
+        .catch(() => {
+          wechatProcessRunning = null
+        })
+    }
+    refreshWechatProcessState()
+    const wechatProcessTimer = setInterval(refreshWechatProcessState, 5_000)
+    wechatProcessTimer.unref?.()
     const migration = isUserDataIsolated ? null : await runFirstLaunchMigration(appDataRoots)
     apiTokenStore.setAutomaticGenerationBlocked(migration?.tokenBlockReason)
     if (!migration) {
@@ -1169,6 +1429,12 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     app.getPath('userData'),
     join(__dirname, 'knowledgeWorker.js')
   )
+  conversationMessageCountService = new ConversationMessageCountService()
+  conversationMessageCountService.onCountsChange((entries) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('knowledge:conversationCounts', entries)
+    }
+  })
   knowledgeSearchService.setVoiceTranscriptResolver(
     (reference) => voiceRecognition?.getTranscriptSnapshot(reference) || { state: 'pending' }
   )
@@ -1474,8 +1740,11 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       BrowserWindow.getAllWindows().some((window) => window.webContents.id === senderId)
   })
   createWindow()
+  app.on('activate', () => showMainWindow(false))
   void initExtensionSystem({
     appVersion: app.getVersion(),
+    getImageDecryptService: () => ensureImageDecryptService(),
+    voiceTranscriptionGateway,
     onChange: (extensionId, reason) => {
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) {
@@ -1513,6 +1782,9 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   ipcMain.handle('app-update:getState', () => appUpdateService.getState())
   ipcMain.handle('app-update:check', () => appUpdateService.check())
   ipcMain.handle('app-update:download', () => appUpdateService.download())
+  appUpdateService.setBeforeQuitAndInstall(() =>
+    runQuitCleanup({ dbDrainTimeoutMs: 2_000, totalTimeoutMs: 4_000 })
+  )
   ipcMain.handle('app-update:install', () => appUpdateService.install())
   ipcMain.handle('app-update:openDownloadPage', () => appUpdateService.openDownloadPage())
   ipcMain.handle('app-update:getIgnoredVersion', () => loadSettings().skippedUpdateVersion)
@@ -1622,14 +1894,15 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
          * 不匹配关键词、不判断 @我、不出日报、不回复、不调 AI / Agent、不发送。
          * 业务响应由上层消费者自行订阅，不在监听层实现。
          */
+        activeMessageListener?.dispose()
         const messageListener = new MessageListenerService(wcdb4Client)
+        activeMessageListener = messageListener
         /**
          * Automation v1（@我生成日报）。
          *
          * `isListening` 反映 `startMonitor` 的实际结果，因此通过闭包读取，
          * 而不是在初始化时传入快照。
          */
-        let automationListening = false
         initAutomationService(wcdb4Client, { isListening: () => automationListening })
 
         /**
@@ -1719,71 +1992,14 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
         })
         /* 把「微信内退群监控消息」的开关交给 monitor：开着时检测范围扩到全部群聊。 */
         syncExitNoticeScope()
-        messageListener.onMessage((message) => {
-          // 日志只允许出现「类型 / 群或私聊 / 是否自己发 / @ 数量」这类不可逆标识，
-          // 不含 wxid、昵称、群名、正文与 source。
-          console.log(
-            `[MessageListener] incoming messageType=${message.messageType}` +
-              ` group=${message.isGroup} self=${message.isSelf}` +
-              ` mentions=${message.mentionTargets.length}`
-          )
-          // Automation 自带 isSelf / cooldown / 同消息幂等三重闸，不会形成回复循环。
-          // 用 try 包住同步那一段：`getAutomationService()` 在未初始化时会抛，
-          // 而 `.catch()` 只能接住异步拒绝 —— 漏了这层就会把异常抛进 MessageListener 的投递循环。
-          try {
-            void getAutomationService()
-              .handleMessage(message)
-              .catch((error) => {
-                console.warn(
-                  `[Automation] handleMessage failed: ${
-                    error instanceof Error ? error.message : String(error)
-                  }`
-                )
-              })
-          } catch (error) {
-            console.warn(
-              `[Automation] 未初始化，已跳过本次消息: ${
-                error instanceof Error ? error.message : String(error)
-              }`
-            )
-          }
-          /*
-           * 扩展事件分发：与 Automation 并行、互不影响。
-           * 扩展侧的异常不能污染 MessageListener 的投递循环，也不能阻断 Automation。
-           */
-          if (hasExtensionManager()) {
-            try {
-              getExtensionManager().handleMessage(message)
-            } catch (error) {
-              console.warn(
-                `[Extension] handleMessage failed: ${
-                  error instanceof Error ? error.message : String(error)
-                }`
-              )
-            }
-          }
-        })
+        bindMessageConsumers(messageListener)
         const sessions = await wcdb4Client.getSessionsAsync({ hydrateDisplayNames: false })
         configureRecallProtection(wcdb4Client, resolvedRoot, settings.recallProtectionEnabled)
         voiceService = new VoiceService(wcdb4Client, resolvedRoot)
         voiceRecognition?.connect(voiceService, resolvedRoot)
         stickerService = new StickerService(wcdb4Client)
         videoAssetService = new VideoAssetService(wcdb4Client)
-        const monitoring = await wcdb4Client.startMonitor((event) => {
-          wcdb4Client.invalidateSessionCache()
-          // 正式 MessageListener：只做 coalesce + 有界回读 + dedup + 投递，不触发业务。
-          // v2 事件带 sessionId ⇒ 回读不再依赖「最近活跃会话」。
-          messageListener.handleNativeChange(event)
-          groupExitMonitorService.notifyDatabaseChanged(event.raw)
-          recallArchiveMonitor?.handleDatabaseChange(event.raw)
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (!window.isDestroyed()) {
-              window.webContents.send('wcdb-change', { type: event.type, json: event.raw })
-            }
-          }
-        })
-        automationListening = monitoring === true
-        void groupExitMonitorService.start(monitoring)
+        const monitoring = await startMessageMonitor(wcdb4Client, messageListener)
         const recentSession = sessions[0]
         if (recentSession?.username) {
           void wcdb4Client
@@ -2156,6 +2372,323 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
         return { success: true, xml }
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  /**
+   * 触发微信进程下载图片原图，并在校验落盘后更新本地解码缓存与返回可直接渲染的图片 URL。
+   */
+  ipcMain.handle(
+    'image:downloadOriginal',
+    async (_, request: DownloadOriginalImageRequest): Promise<DownloadOriginalImageResult> => {
+      const sessionId = String(request?.sessionId || '').trim()
+      const localId = Math.trunc(Number(request?.localId) || 0)
+      const createTime = Math.trunc(Number(request?.createTime) || 0)
+      const imageMd5 = String(request?.imageMd5 || '').trim() || undefined
+      const imageDatName = String(request?.imageDatName || '').trim() || undefined
+      const fileId = String(request?.fileId || '').trim() || undefined
+      const aesKey = String(request?.aesKey || '').trim() || undefined
+      const rawXml = String(request?.rawXml || '').trim() || undefined
+
+      try {
+        let xml: string | undefined
+        if (sessionId && localId > 0) {
+          const client = chat.getChatDb()?.getWcdb4Client()
+          if (client) {
+            const raw = client.getRawMessageContent(sessionId, localId, createTime || undefined)
+            if (raw) {
+              const candidate = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+              if (/<img\b/i.test(candidate)) {
+                xml = candidate
+              } else if (/<refermsg\b/i.test(candidate)) {
+                const referMatch = /<refermsg\b[^>]*>[\s\S]*?<content>([\s\S]*?)<\/content>/i.exec(
+                  candidate
+                )
+                const inner = referMatch?.[1] ? unescapeXmlText(referMatch[1].trim()) : ''
+                if (/<img\b/i.test(inner)) xml = inner
+              }
+            }
+          }
+        }
+        if (!xml && rawXml && /<img\b/i.test(rawXml)) {
+          xml = rawXml
+        }
+        if (!xml && (!fileId || !aesKey)) {
+          return {
+            success: false,
+            errorCode: 'MISSING_DOWNLOAD_PARAMS',
+            error: '无法定位该图片消息的 XML 或下载参数'
+          }
+        }
+
+        const saveDir = join(app.getPath('userData'), 'original-images')
+        await fsPromises.mkdir(saveDir, { recursive: true })
+
+        const hostResult = await macWechatRuntimeManager.downloadOriginalImage({
+          ...(xml ? { xml } : {}),
+          ...(fileId ? { fileid: fileId } : {}),
+          ...(aesKey ? { aeskey: aesKey } : {}),
+          ...(imageMd5 ? { md5: imageMd5 } : {}),
+          save_path: saveDir,
+          timeout_ms: 180_000
+        })
+
+        if (!hostResult.success || !hostResult.file_path || !existsSync(hostResult.file_path)) {
+          const errorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
+          const friendlyErrorMap: Record<string, string> = {
+            NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一张图片后再试',
+            TEMPLATE_MISSING: '当前微信版本暂未配置原图下载模板',
+            TEMPLATE_INCOMPLETE: '当前微信版本原图下载模板未就绪',
+            WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
+            NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
+            CDN_TIMEOUT: '微信下载原图超时（该原图可能已在服务器过期）'
+          }
+          return {
+            success: false,
+            errorCode,
+            error: friendlyErrorMap[errorCode] || hostResult.error || '原图下载失败'
+          }
+        }
+
+        let service = ensureImageDecryptService()
+        if (!service) {
+          const { xorKey, aesKey: configuredAesKey } = getConfiguredImageKeys()
+          service = new ImageDecryptService(
+            xorKey,
+            configuredAesKey,
+            chat.getChatDb()?.getWcdb4Client(),
+            loadSettings().dbRoot
+          )
+        }
+
+        const decrypted = await service.decryptImageToBase64WithFallbackAsync(
+          hostResult.file_path,
+          false
+        )
+        let responseData = decrypted?.data
+        if (!responseData) {
+          const rawBytes = await fsPromises.readFile(hostResult.file_path)
+          const mimeType = getLocalMediaMimeType(hostResult.file_path)
+          responseData = `data:${mimeType.startsWith('image/') ? mimeType : 'image/png'};base64,${rawBytes.toString('base64')}`
+        }
+
+        const decodedImage: DecodedImage = {
+          data: responseData,
+          filePath: decrypted?.filePath || hostResult.file_path,
+          isThumbnail: false
+        }
+        const resolvedMd5 = imageMd5 || hostResult.md5 || ''
+        for (const mode of ['original', 'thumbnail', 'auto'] as const) {
+          const cacheKey = [resolvedMd5, imageDatName || '', mode].join('|')
+          await service.cacheDecodedImage(cacheKey, decodedImage)
+        }
+        if (imageMd5 && hostResult.md5 && imageMd5 !== hostResult.md5) {
+          for (const mode of ['original', 'thumbnail', 'auto'] as const) {
+            const altCacheKey = [hostResult.md5, imageDatName || '', mode].join('|')
+            await service.cacheDecodedImage(altCacheKey, decodedImage)
+          }
+        }
+
+        const built = buildImageResponse(decodedImage, false)
+        return {
+          success: true,
+          data: built.data,
+          filePath: hostResult.file_path,
+          fileType: hostResult.file_type,
+          fileSize: hostResult.file_size,
+          md5: hostResult.md5 || imageMd5,
+          width: hostResult.width,
+          height: hostResult.height,
+          isOriginal: hostResult.is_original,
+          byteIdentical: hostResult.byte_identical,
+          verification: hostResult.verification,
+          rendition: hostResult.rendition
+        }
+      } catch (error) {
+        return {
+          success: false,
+          errorCode: 'INTERNAL_ERROR',
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  /**
+   * 触发微信进程下载聊天视频（优先尝试 cdnrawvideourl 原视频，回退 cdnvideourl），
+   * 落盘到账号 `msg/video/<YYYY-MM>`（或应用缓存目录）后注册到 `VideoAssetService` 并返回 `wxe-media://` URL。
+   */
+  ipcMain.handle(
+    'video:download',
+    async (_, request: DownloadVideoRequest): Promise<DownloadVideoResult> => {
+      const sessionId = String(request?.sessionId || '').trim()
+      const localId = Math.trunc(Number(request?.localId) || 0)
+      const createTime = Math.trunc(Number(request?.createTime) || 0)
+      const reqMd5 = String(request?.md5 || '').trim().toLowerCase() || undefined
+      const reqNewMd5 = String(request?.newMd5 || '').trim().toLowerCase() || undefined
+      const reqRawMd5 = String(request?.rawMd5 || '').trim().toLowerCase() || undefined
+      const rawXml = String(request?.rawXml || '').trim() || undefined
+
+      const extractXmlAttr = (xmlText: string, attrName: string): string => {
+        const match = new RegExp(`(?:\\s|^)${attrName}\\s*=\\s*["']([^"']*)["']`, 'i').exec(
+          xmlText
+        )
+        return match?.[1]?.trim() || ''
+      }
+
+      try {
+        const client = chat.getChatDb()?.getWcdb4Client()
+        let xml = rawXml || ''
+        if (!xml && sessionId && localId > 0 && client) {
+          const raw = client.getRawMessageContent(sessionId, localId, createTime || undefined)
+          if (raw) {
+            xml = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+          }
+        }
+        if (!xml || !/<videomsg\b/i.test(xml)) {
+          return {
+            success: false,
+            errorCode: 'MISSING_VIDEO_XML',
+            error: '无法定位该视频消息的 XML 下载参数'
+          }
+        }
+
+        const rawFileId = extractXmlAttr(xml, 'cdnrawvideourl')
+        const rawAesKey = extractXmlAttr(xml, 'cdnrawvideoaeskey')
+        const xmlRawMd5 = extractXmlAttr(xml, 'rawmd5').toLowerCase() || reqRawMd5
+        const videoFileId = extractXmlAttr(xml, 'cdnvideourl')
+        const videoAesKey = extractXmlAttr(xml, 'aeskey')
+        const xmlMd5 = extractXmlAttr(xml, 'md5').toLowerCase() || reqMd5
+        const xmlNewMd5 = extractXmlAttr(xml, 'newmd5').toLowerCase() || reqNewMd5
+
+        const baseHash = xmlMd5 || xmlNewMd5 || xmlRawMd5 || `video_${localId || Date.now()}`
+        const candidates: Array<{
+          fileId: string
+          aesKey: string
+          md5?: string
+          isRaw: boolean
+          targetFileName: string
+        }> = []
+
+        if (rawFileId && rawAesKey) {
+          candidates.push({
+            fileId: rawFileId,
+            aesKey: rawAesKey,
+            md5: xmlRawMd5 || baseHash,
+            isRaw: true,
+            targetFileName: `${baseHash}_raw.mp4`
+          })
+        }
+        if (videoFileId && videoAesKey) {
+          candidates.push({
+            fileId: videoFileId,
+            aesKey: videoAesKey,
+            md5: xmlMd5 || xmlNewMd5 || baseHash,
+            isRaw: false,
+            targetFileName: `${baseHash}.mp4`
+          })
+        }
+
+        if (candidates.length === 0) {
+          return {
+            success: false,
+            errorCode: 'NO_VIDEO_DOWNLOAD_SPEC',
+            error: '该视频消息不包含可用的下载凭证（cdnvideourl / aeskey）'
+          }
+        }
+
+        const accountRoot = client?.getAccountRoot() || chat.getCurrentAccountRoot() || ''
+        const dateObj =
+          createTime > 0
+            ? new Date(createTime > 10_000_000_000 ? createTime : createTime * 1000)
+            : new Date()
+        const monthFolder = Number.isNaN(dateObj.getTime())
+          ? 'downloaded'
+          : `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`
+
+        let saveDir = join(app.getPath('userData'), 'downloaded-videos', monthFolder)
+        if (accountRoot && !isReadOnlyMode()) {
+          const accountVideoMonthDir = join(accountRoot, 'msg', 'video', monthFolder)
+          try {
+            await fsPromises.mkdir(accountVideoMonthDir, { recursive: true })
+            saveDir = accountVideoMonthDir
+          } catch {
+            await fsPromises.mkdir(saveDir, { recursive: true })
+          }
+        } else {
+          await fsPromises.mkdir(saveDir, { recursive: true })
+        }
+
+        let lastError = '视频下载失败'
+        let lastErrorCode = 'DOWNLOAD_FAILED'
+
+        for (const candidate of candidates) {
+          const hostResult = await macWechatRuntimeManager.downloadVideo({
+            fileid: candidate.fileId,
+            aeskey: candidate.aesKey,
+            md5: candidate.md5,
+            save_dir: saveDir,
+            target_file_name: candidate.targetFileName,
+            timeout_ms: 180_000
+          })
+
+          if (hostResult.success && hostResult.file_path && existsSync(hostResult.file_path)) {
+            if (!videoAssetService && client) {
+              videoAssetService = new VideoAssetService(client)
+            }
+            const allHashes = [
+              xmlRawMd5,
+              xmlNewMd5,
+              xmlMd5,
+              reqRawMd5,
+              reqNewMd5,
+              reqMd5,
+              hostResult.md5
+            ].filter((v): v is string => Boolean(v))
+
+            const registered = videoAssetService
+              ? videoAssetService.registerDownloadedVideo(
+                  allHashes,
+                  hostResult.file_path,
+                  candidate.isRaw
+                )
+              : { url: `file://${hostResult.file_path}` }
+
+            return {
+              success: true,
+              url: registered.url,
+              poster: registered.poster,
+              filePath: hostResult.file_path,
+              fileSize: hostResult.file_size,
+              md5: hostResult.md5,
+              isRaw: candidate.isRaw
+            }
+          }
+
+          lastErrorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
+          const friendlyErrorMap: Record<string, string> = {
+            NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一张图片或视频后再试',
+            TEMPLATE_MISSING: '当前微信版本暂未配置媒体下载模板',
+            TEMPLATE_INCOMPLETE: '当前微信版本媒体下载模板未就绪',
+            WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
+            NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
+            TIMEOUT: '微信下载视频超时（该视频可能已在微信服务器过期）'
+          }
+          lastError = friendlyErrorMap[lastErrorCode] || hostResult.error || '视频下载失败'
+        }
+
+        return {
+          success: false,
+          errorCode: lastErrorCode,
+          error: lastError
+        }
+      } catch (error) {
+        return {
+          success: false,
+          errorCode: 'INTERNAL_ERROR',
+          error: error instanceof Error ? error.message : String(error)
+        }
       }
     }
   )
@@ -2690,6 +3223,10 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   })
 
   ipcMain.handle('db:search', (_, keyword: string) => chat.searchMessages(keyword))
+  /** 会话最后活跃时间（epoch ms，按 md5 索引）：只用于排序展示，不参与索引判断。 */
+  ipcMain.handle('db:conversationActivity', () =>
+    Object.fromEntries(chat.getConversationActivityMs())
+  )
   ipcMain.handle(
     'knowledge:search',
     (_, request: KnowledgeSearchIpcRequest): Promise<KnowledgeSearchIpcResult> => {
@@ -2718,6 +3255,37 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   ipcMain.handle('knowledge:cancelIndex', () => {
     if (!knowledgeSearchService) throw new Error('本地知识库服务尚未初始化')
     return knowledgeSearchService.cancelCurrentAccountIndex()
+  })
+  /** 保存范围时若正在同步，先让旧任务在安全边界停下再按新范围重启。 */
+  ipcMain.handle('knowledge:getIndexScope', (): KnowledgeIndexScope => {
+    const accountId = chat.getSelfAccountInfo()?.wxid || chat.getCurrentAccountRoot()
+    if (!accountId) return { ...DEFAULT_KNOWLEDGE_INDEX_SCOPE }
+    const scopes = loadSettings().knowledgeIndexScopes ?? {}
+    return normalizeKnowledgeIndexScope(scopes[accountId])
+  })
+  ipcMain.handle('knowledge:setIndexScope', async (_, scope: unknown): Promise<KnowledgeIndexScope> => {
+    const accountId = chat.getSelfAccountInfo()?.wxid || chat.getCurrentAccountRoot()
+    const normalized = normalizeKnowledgeIndexScope(scope)
+    if (!accountId) return normalized
+    const scopes = { ...(loadSettings().knowledgeIndexScopes ?? {}) }
+    scopes[accountId] = normalized
+    updateSettings({ knowledgeIndexScopes: scopes })
+    if (!knowledgeSearchService) return normalized
+    const status = await knowledgeSearchService.getStatus()
+    if (status.state === 'syncing' || status.state === 'building') {
+      await knowledgeSearchService.cancelCurrentAccountIndex()
+      await knowledgeSearchService.waitForIndexingComplete(15_000)
+      knowledgeSearchService.startCurrentAccountIndex()
+    }
+    return normalized
+  })
+  /** 立即返回已知快照，未知项后台补算后推送；绝不为排序去加载正文。 */
+  ipcMain.handle('knowledge:getConversationCounts', (_, conversationIds: string[]) => {
+    if (!conversationMessageCountService) return { entries: [] }
+    return conversationMessageCountService.read(Array.isArray(conversationIds) ? conversationIds : [])
+  })
+  ipcMain.handle('knowledge:cancelConversationCounts', () => {
+    conversationMessageCountService?.cancel()
   })
   // ---- 图片文字索引（本地 System OCR 派生文本，非 AI Provider）----
   ipcMain.handle('image-text-index:getStatus', () => imageTextIndexService.getStatus())
@@ -3419,22 +3987,47 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
   ipcMain.handle('db:reopenWithRoot', async (_, accountRoot: string) => {
     groupExitMonitorService.stop()
+    const previousClient = chat.getChatDb()?.getWcdb4Client()
+    const previousListener = activeMessageListener
+    try {
+      // 先停旧 monitor，避免重开期间两条监听同时喂事件。
+      previousClient?.stopMonitor()
+    } catch (error) {
+      console.warn('[db:reopenWithRoot] 停止旧 monitor 失败:', error)
+    }
+
     const ok = chat.reopenWithRoot(accountRoot)
-    if (!ok) return { success: false, error: '数据库未初始化或重新打开失败' }
+    if (!ok) {
+      // 重开失败：把旧监听恢复，不能让 SSE 因为一次失败的重开而静默停更。
+      if (previousClient && previousListener) {
+        await startMessageMonitor(previousClient, previousListener).catch((error) =>
+          console.warn('[db:reopenWithRoot] 恢复旧 monitor 失败:', error)
+        )
+      }
+      return { success: false, error: '数据库未初始化或重新打开失败' }
+    }
+
+    // 旧 listener 绑定的是旧 WechatDb；必须 dispose，否则同一事件会被回读两次。
+    previousListener?.dispose()
+    activeMessageListener = null
+    messageMonitorActive = false
+    automationListening = false
+    /*
+     * 旧缓冲属于旧库/旧账号，不能再被重放；保留订阅者与序号，
+     * 客户端的旧游标会落到新 buffer 下界之前，从而收到 gap。
+     */
+    messageEventBroker?.resetBuffer()
+
     const client = chat.getChatDb()?.getWcdb4Client()
     if (client) {
       voiceService = new VoiceService(client, client.getAccountRoot())
       voiceRecognition?.connect(voiceService, client.getAccountRoot())
-      const monitoring = await client.startMonitor((event) => {
-        client.invalidateSessionCache()
-        groupExitMonitorService.notifyDatabaseChanged(event.raw)
-        for (const window of BrowserWindow.getAllWindows()) {
-          if (!window.isDestroyed()) {
-            window.webContents.send('wcdb-change', { type: event.type, json: event.raw })
-          }
-        }
-      })
-      void groupExitMonitorService.start(monitoring)
+      // Automation 持有 client 引用；重开库必须重建，否则仍在读旧句柄。
+      initAutomationService(client, { isListening: () => automationListening })
+      const listener = new MessageListenerService(client)
+      activeMessageListener = listener
+      bindMessageConsumers(listener)
+      await startMessageMonitor(client, listener)
     }
     // 同步 imageKeyRoot，避免自动获取扫描到旧目录
     const settings = loadSettings()
@@ -3731,12 +4324,6 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
   setupTray()
   if (TRAY_MODE) app.dock?.hide()
-
-  app.on('activate', function () {
-    // 在 macOS 上点击 Dock 图标且没有其他窗口打开时，
-    // 通常会在应用程序中重新创建一个窗口。
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
 })
 
 // 除 macOS 外，所有窗口关闭时退出应用。在 macOS 上，
@@ -3749,30 +4336,49 @@ app.on('window-all-closed', () => {
   }
 })
 
-let quitCleanupStarted = false
+let quitCleanupPromise: Promise<void> | null = null
 let quitCleanupComplete = false
 
-app.on('before-quit', (event) => {
-  if (quitCleanupComplete) return
+function runQuitCleanup(options?: {
+  dbDrainTimeoutMs?: number
+  totalTimeoutMs?: number
+}): Promise<void> {
+  if (quitCleanupComplete) return Promise.resolve()
+  if (quitCleanupPromise) return quitCleanupPromise
+
   isQuitting = true
   appShutdownRequested = true
-  event.preventDefault()
-  if (quitCleanupStarted) return
-  quitCleanupStarted = true
   voiceBatchService?.cancel()
   console.log('[Shutdown] cleanup started')
 
-  void (async () => {
+  const dbDrainTimeoutMs = options?.dbDrainTimeoutMs ?? 3_000
+  const totalTimeoutMs = options?.totalTimeoutMs ?? 5_000
+
+  quitCleanupPromise = (async () => {
     agentHubService.stop()
     scheduledReportService.stop()
     groupExitMonitorService.stop()
-    await disposeExtensionSystem().catch(() => undefined)
+    if (tray) {
+      tray.destroy()
+      tray = null
+    }
     flushBootstrapCacheWritesSync()
-    const [, nativeCallsDrained] = await Promise.all([
+
+    let timedOut = false
+    let nativeCallsDrained = true
+    const cleanupAll = Promise.allSettled([
+      disposeExtensionSystem().catch(() => undefined),
       apiServer.stop().catch(() => undefined),
-      chat.closeChatDbForQuit().catch(() => false),
+      chat.closeChatDbForQuit(dbDrainTimeoutMs).then(
+        (drained) => {
+          nativeCallsDrained = drained
+        },
+        () => {
+          nativeCallsDrained = false
+        }
+      ),
       voiceRecognition?.dispose().catch(() => undefined),
-      knowledgeSearchService?.dispose().catch(() => undefined),
+      knowledgeSearchService?.dispose().catch(() => undefined)
       /*
        * Deliberately do NOT stop the macOS native runtime here.
        *
@@ -3787,14 +4393,27 @@ app.on('before-quit', (event) => {
        * self-shutdown), and it can be restarted explicitly from the settings
        * card ("重新加载组件").
        */
-      Promise.resolve()
     ])
-    if (!nativeCallsDrained) {
-      console.warn('[Shutdown] WCDB async calls did not fully drain before quit')
+
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      await Promise.race([
+        cleanupAll,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true
+            resolve()
+          }, totalTimeoutMs)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
     }
-    if (tray) {
-      tray.destroy()
-      tray = null
+
+    if (timedOut) {
+      console.warn(`[Shutdown] cleanup timed out after ${totalTimeoutMs}ms`)
+    } else if (!nativeCallsDrained) {
+      console.warn('[Shutdown] WCDB async calls did not fully drain before quit')
     }
     console.log('[Shutdown] cleanup completed')
   })()
@@ -3803,23 +4422,44 @@ app.on('before-quit', (event) => {
     })
     .finally(() => {
       quitCleanupComplete = true
-      // The first quit request has already been cancelled so cleanup can finish safely.
-      // app.exit() avoids starting a second before-quit cycle that can leave Electron alive
-      // on macOS even after every application service has stopped.
-      console.log('[Shutdown] exiting application')
-      app.exit(0)
     })
+
+  return quitCleanupPromise
+}
+
+app.on('before-quit', (event) => {
+  if (quitCleanupComplete) {
+    // 预清理已完成（例如自动更新前）：放行本次退出，并在 Windows 兜底防句柄保活。
+    if (process.platform === 'win32') {
+      setTimeout(() => app.exit(0), 500).unref()
+    }
+    return
+  }
+  isQuitting = true
+  appShutdownRequested = true
+  event.preventDefault()
+
+  void runQuitCleanup().finally(() => {
+    // The first quit request has already been cancelled so cleanup can finish safely.
+    // app.exit() avoids starting a second before-quit cycle that can leave Electron alive
+    // on macOS even after every application service has stopped.
+    console.log('[Shutdown] exiting application')
+    app.exit(0)
+  })
 })
 
-function showMainWindow(): void {
-  if (process.platform === 'darwin') app.dock?.show().catch(() => undefined)
-  const wins = BrowserWindow.getAllWindows()
-  if (wins.length === 0) {
+function showMainWindow(fromTray = true): void {
+  if (isQuitting || appShutdownRequested) return
+  if (fromTray && process.platform === 'darwin' && app.dock && !app.dock.isVisible()) {
+    void app.dock.show().catch(() => undefined)
+  }
+  const win = primaryWindow
+  if (!win || win.isDestroyed()) {
     createWindow()
     return
   }
-  const win = wins[0]
   if (win.isMinimized()) win.restore()
+  else if (win.isVisible() && !fromTray) return
   win.show()
   win.focus()
 }

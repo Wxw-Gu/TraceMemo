@@ -1,6 +1,19 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import type { JSX, KeyboardEvent, MouseEvent } from 'react'
-import { getCachedLoadedImage, requestImage } from './image-loader'
+import { getCachedLoadedImage, requestImage, setCachedLoadedImage } from './image-loader'
+
+export interface ImageOriginalDownloadOutcome {
+  success: boolean
+  data?: string
+  error?: string
+}
+
+export interface ImagePreviewOptions {
+  onDownloadOriginal?: () => Promise<ImageOriginalDownloadOutcome>
+}
+
+export type ImageClickHandler = (imageUrl: string, options?: ImagePreviewOptions) => void
 
 interface ImageBubbleProps {
   imageMd5?: string
@@ -9,9 +22,12 @@ interface ImageBubbleProps {
   localId?: number
   serverId?: string
   createTime?: number
+  fileId?: string
+  aesKey?: string
+  rawXml?: string
   isThumb?: boolean
   fallbackUrl?: string
-  onImageClick?: (imageUrl: string) => void
+  onImageClick?: ImageClickHandler
 }
 
 export function ImageBubble({
@@ -21,6 +37,9 @@ export function ImageBubble({
   localId,
   serverId,
   createTime,
+  fileId,
+  aesKey,
+  rawXml,
   fallbackUrl,
   onImageClick
 }: ImageBubbleProps): JSX.Element {
@@ -30,9 +49,13 @@ export function ImageBubble({
   const [imageUrl, setImageUrl] = useState<string | null>(initialCachedImage?.data || null)
   const [loading, setLoading] = useState(false)
   const [upgrading, setUpgrading] = useState(false)
+  const [downloadingOriginal, setDownloadingOriginal] = useState(false)
+  const [originalReadyNotice, setOriginalReadyNotice] = useState(false)
+  const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [usingFallback, setUsingFallback] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -41,6 +64,30 @@ export function ImageBubble({
       mountedRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    if (!contextMenuPos) return
+    const handlePointerDown = (event: globalThis.MouseEvent): void => {
+      if (menuRef.current && menuRef.current.contains(event.target as Node)) return
+      setContextMenuPos(null)
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setContextMenuPos(null)
+      }
+    }
+    const handleScroll = (): void => {
+      setContextMenuPos(null)
+    }
+    window.addEventListener('mousedown', handlePointerDown, true)
+    window.addEventListener('keydown', handleKeyDown, true)
+    window.addEventListener('scroll', handleScroll, true)
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown, true)
+      window.removeEventListener('keydown', handleKeyDown, true)
+      window.removeEventListener('scroll', handleScroll, true)
+    }
+  }, [contextMenuPos])
 
   const loadImage = useCallback(
     async (priority = 0) => {
@@ -131,11 +178,117 @@ export function ImageBubble({
     alert('图片已复制')
   }
 
-  /** 右键复制消息原始 XML。 */
+  /** 右键打开图片操作菜单（下载原图 / 复制 XML）。 */
+  const handleOpenContextMenu = (event: MouseEvent): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    const menuWidth = 152
+    const menuHeight = 88
+    const maxX =
+      typeof window !== 'undefined'
+        ? Math.max(8, window.innerWidth - menuWidth - 8)
+        : event.clientX
+    const maxY =
+      typeof window !== 'undefined'
+        ? Math.max(8, window.innerHeight - menuHeight - 8)
+        : event.clientY
+    setContextMenuPos({
+      x: Math.min(Math.max(8, event.clientX), maxX),
+      y: Math.min(Math.max(8, event.clientY), maxY)
+    })
+  }
+
+  /** 副作用：无论谁调用，都会写图片缓存并替换气泡里的图。 */
+  const downloadOriginalImageCore = useCallback(async (): Promise<ImageOriginalDownloadOutcome> => {
+    if (downloadingOriginal) {
+      return { success: false, error: '正在下载原图，请稍候' }
+    }
+
+    setDownloadingOriginal(true)
+    setOriginalReadyNotice(false)
+    try {
+      const result = await window.api.downloadOriginalImage({
+        sessionId,
+        localId,
+        serverId,
+        createTime,
+        imageMd5,
+        imageDatName,
+        fileId,
+        aesKey,
+        rawXml
+      })
+      if (!result.success || !result.data) {
+        return {
+          success: false,
+          error: result.error || '原图下载失败'
+        }
+      }
+      setCachedLoadedImage(imageMd5, imageDatName, {
+        data: result.data,
+        isThumbnail: false
+      })
+      if (result.md5 && result.md5 !== imageMd5) {
+        setCachedLoadedImage(result.md5, imageDatName, {
+          data: result.data,
+          isThumbnail: false
+        })
+      }
+      if (mountedRef.current) {
+        setImageUrl(result.data)
+        setUsingFallback(false)
+        setError(null)
+        setOriginalReadyNotice(true)
+        window.setTimeout(() => {
+          if (mountedRef.current) setOriginalReadyNotice(false)
+        }, 2500)
+      }
+      return { success: true, data: result.data }
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : '原图下载失败'
+      }
+    } finally {
+      if (mountedRef.current) setDownloadingOriginal(false)
+    }
+  }, [
+    aesKey,
+    createTime,
+    downloadingOriginal,
+    fileId,
+    imageDatName,
+    imageMd5,
+    localId,
+    rawXml,
+    serverId,
+    sessionId
+  ])
+
+  const handleDownloadOriginalImage = async (event: MouseEvent): Promise<void> => {
+    event.preventDefault()
+    event.stopPropagation()
+    setContextMenuPos(null)
+    if (downloadingOriginal) return
+
+    const outcome = await downloadOriginalImageCore()
+    if (!mountedRef.current) return
+    if (!outcome.success) {
+      alert(outcome.error ? `原图下载失败：${outcome.error}` : '原图下载失败')
+    }
+  }
+
+  /** 复制消息原始 XML。 */
   const handleCopyMessageXml = async (event: MouseEvent): Promise<void> => {
     event.preventDefault()
     event.stopPropagation()
+    setContextMenuPos(null)
     try {
+      if ((!sessionId || !localId) && rawXml) {
+        await navigator.clipboard.writeText(rawXml)
+        alert('图片消息 XML 已复制')
+        return
+      }
       const result = await window.api.getImageMessageXml({
         sessionId,
         localId,
@@ -143,6 +296,11 @@ export function ImageBubble({
         createTime
       })
       if (!result.success || !result.xml) {
+        if (rawXml) {
+          await navigator.clipboard.writeText(rawXml)
+          alert('图片消息 XML 已复制')
+          return
+        }
         alert(result.error ? `XML 获取失败：${result.error}` : 'XML 获取失败')
         return
       }
@@ -153,15 +311,65 @@ export function ImageBubble({
     }
   }
 
+  const renderContextMenu = (): JSX.Element | null => {
+    if (!contextMenuPos || typeof document === 'undefined') return null
+    return createPortal(
+      <div
+        ref={menuRef}
+        className="image-bubble-context-menu"
+        role="menu"
+        aria-label="图片右键菜单"
+        style={{ left: `${contextMenuPos.x}px`, top: `${contextMenuPos.y}px` }}
+        onClick={(event) => event.stopPropagation()}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="image-bubble-context-item"
+          disabled={downloadingOriginal}
+          onClick={(event) => void handleDownloadOriginalImage(event)}
+        >
+          {downloadingOriginal ? '正在下载原图...' : '下载原图'}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="image-bubble-context-item"
+          onClick={(event) => void handleCopyMessageXml(event)}
+        >
+          复制 XML
+        </button>
+      </div>,
+      document.body
+    )
+  }
+
+  const canDownloadOriginal =
+    typeof window !== 'undefined' &&
+    typeof window.api?.downloadOriginalImage === 'function' &&
+    Boolean((sessionId && (localId || serverId)) || (fileId && aesKey) || rawXml)
+
+  const openPreview = (url: string): void => {
+    if (canDownloadOriginal) {
+      onImageClick?.(url, { onDownloadOriginal: downloadOriginalImageCore })
+    } else {
+      onImageClick?.(url)
+    }
+  }
+
   const handleClick = async (): Promise<void> => {
     if (!imageUrl && !error) return
     if (!imageMd5 && !imageDatName) {
-      if (imageUrl) onImageClick?.(imageUrl)
+      if (imageUrl) openPreview(imageUrl)
       return
     }
 
     if (upgrading) {
-      if (imageUrl) onImageClick?.(imageUrl)
+      if (imageUrl) openPreview(imageUrl)
       return
     }
 
@@ -172,7 +380,7 @@ export function ImageBubble({
         setImageUrl(result.data)
         setUsingFallback(false)
         setError(null)
-        onImageClick?.(result.data)
+        openPreview(result.data)
         return
       }
     } catch {
@@ -181,7 +389,7 @@ export function ImageBubble({
       setUpgrading(false)
     }
 
-    if (imageUrl) onImageClick?.(imageUrl)
+    if (imageUrl) openPreview(imageUrl)
   }
 
   const handlePreviewKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -201,10 +409,19 @@ export function ImageBubble({
 
   if (error) {
     return (
-      <div className="image-bubble image-error" onClick={() => void loadImage(0)}>
-        <div className="image-error-text">{error || '图片未缓存'}</div>
-        <div className="image-quality-badge">加载失败</div>
-      </div>
+      <>
+        <div
+          className="image-bubble image-error"
+          onClick={() => void loadImage(0)}
+          onContextMenu={handleOpenContextMenu}
+        >
+          <div className="image-error-text">{error || '图片未缓存'}</div>
+          <div className="image-quality-badge">
+            {downloadingOriginal ? '正在下载原图...' : '加载失败'}
+          </div>
+        </div>
+        {renderContextMenu()}
+      </>
     )
   }
 
@@ -218,26 +435,35 @@ export function ImageBubble({
   }
 
   return (
-    <div
-      className="image-bubble image-loaded"
-      role="button"
-      tabIndex={0}
-      aria-label="查看图片"
-      onClick={handleClick}
-      onContextMenu={handleCopyMessageXml}
-      onKeyDown={handlePreviewKeyDown}
-    >
-      <img
-        src={imageUrl}
-        alt="图片"
-        className={`image-content ${usingFallback ? 'image-fallback' : ''}`}
-      />
-      {upgrading && <div className="image-quality-badge">正在查找原图</div>}
-      <div className="image-actions">
-        <button className="image-action-btn" onClick={handleCopy} title="复制图片">
-          复制
-        </button>
+    <>
+      <div
+        className="image-bubble image-loaded"
+        role="button"
+        tabIndex={0}
+        aria-label="查看图片"
+        onClick={handleClick}
+        onContextMenu={handleOpenContextMenu}
+        onKeyDown={handlePreviewKeyDown}
+      >
+        <img
+          src={imageUrl}
+          alt="图片"
+          className={`image-content ${usingFallback ? 'image-fallback' : ''}`}
+        />
+        {downloadingOriginal ? (
+          <div className="image-quality-badge">正在下载原图...</div>
+        ) : originalReadyNotice ? (
+          <div className="image-quality-badge">已加载原图</div>
+        ) : (
+          upgrading && <div className="image-quality-badge">正在查找原图</div>
+        )}
+        <div className="image-actions">
+          <button className="image-action-btn" onClick={handleCopy} title="复制图片">
+            复制
+          </button>
+        </div>
       </div>
-    </div>
+      {renderContextMenu()}
+    </>
   )
 }

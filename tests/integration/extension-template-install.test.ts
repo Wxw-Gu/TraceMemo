@@ -236,7 +236,10 @@ describe('官方模板安装', { timeout: 20_000 }, () => {
     const { manager } = createManager()
     await manager.initialize()
 
-    const zipPath = path.join(templateRoot, 'keyword-bot-1.0.1.zip')
+    const templateVersion = fs.readJsonSync(
+      path.join(process.cwd(), 'examples/extensions/keyword-bot/manifest.json')
+    ).version as string
+    const zipPath = path.join(templateRoot, `keyword-bot-${templateVersion}.zip`)
     fs.writeFileSync(zipPath, Buffer.concat([fs.readFileSync(zipPath), Buffer.from('x')]))
 
     const result = await manager.installTemplate('keyword-bot')

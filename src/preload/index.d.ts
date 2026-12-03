@@ -7,15 +7,24 @@ import type {
 import type {
   ExtensionInstallResult,
   ExtensionLogEntry,
+  ExtensionNotificationItem,
+  ExtensionNotificationSummary,
   ExtensionOperationResult,
   ExtensionPageDescriptor,
   ExtensionPageResponse,
   ExtensionActionInfo,
   ExtensionProjectResult,
   ExtensionSystemHealth,
-  InstalledExtension
+  InstalledExtension,
+  PinnedExtensionNavItem
 } from '../shared/extensions/types'
 import type { ExtensionTemplateStatus } from '../shared/extensions/templates'
+import type {
+  ExtensionRouteRecord,
+  ExtensionRoutingEntry,
+  ExtensionRoutingMode,
+  ExtensionRoutingSnapshot
+} from '../shared/extensions/routing'
 import {
   GroupReportExportRequest,
   GroupReportExportResult,
@@ -56,7 +65,14 @@ import type {
   TestImageDecryptionRequest
 } from '../shared/image-decryption'
 import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/image-debug-info'
-import type { ImageMessageXmlRequest, ImageMessageXmlResult } from '../shared/image-message-xml'
+import type {
+  DownloadOriginalImageRequest,
+  DownloadOriginalImageResult,
+  DownloadVideoRequest,
+  DownloadVideoResult,
+  ImageMessageXmlRequest,
+  ImageMessageXmlResult
+} from '../shared/image-message-xml'
 import type {
   AIChatRequestOptions,
   AiSearchExternalAuthorizationRequest,
@@ -168,10 +184,15 @@ import type {
   QueryAgentProgressEvent
 } from '../shared/query-agent'
 import type {
+  KnowledgeIndexScope,
   KnowledgeRuntimeStatus,
   KnowledgeSearchIpcRequest,
   KnowledgeSearchIpcResult
 } from '../shared/knowledge'
+import type {
+  ConversationMessageCountEntry,
+  ConversationMessageCountSnapshot
+} from '../shared/conversation-message-count'
 import type {
   PublishWechatShareCardRequest,
   PublishWechatShareCardResult,
@@ -389,9 +410,19 @@ declare global {
       ) => () => void
       forgetAskWechatConversation: () => Promise<void>
       getKnowledgeStatus: () => Promise<KnowledgeRuntimeStatus>
+      getConversationActivity: () => Promise<Record<string, number>>
+      getKnowledgeIndexScope: () => Promise<KnowledgeIndexScope>
+      setKnowledgeIndexScope: (scope: KnowledgeIndexScope) => Promise<KnowledgeIndexScope>
       startKnowledgeIndex: () => Promise<KnowledgeRuntimeStatus>
       cancelKnowledgeIndex: () => Promise<{ cancellable: boolean; cancelled: boolean }>
       onKnowledgeStatus: (callback: (status: KnowledgeRuntimeStatus) => void) => () => void
+      getConversationMessageCounts: (
+        conversationIds: string[]
+      ) => Promise<ConversationMessageCountSnapshot>
+      cancelConversationMessageCounts: () => Promise<void>
+      onConversationMessageCounts: (
+        callback: (entries: ConversationMessageCountEntry[]) => void
+      ) => () => void
       aiChat: (
         messages: { role: string; content: string }[],
         options?: AIChatRequestOptions
@@ -487,6 +518,10 @@ declare global {
       }>
       getImageDebugInfo: (request: ImageDebugInfoRequest) => Promise<ImageDebugInfoResult>
       getImageMessageXml: (request: ImageMessageXmlRequest) => Promise<ImageMessageXmlResult>
+      downloadOriginalImage: (
+        request: DownloadOriginalImageRequest
+      ) => Promise<DownloadOriginalImageResult>
+      downloadVideo: (request: DownloadVideoRequest) => Promise<DownloadVideoResult>
       getVideo: (
         hashes: string[],
         options?: {
@@ -898,6 +933,38 @@ declare global {
       ) => Promise<ExtensionPageDescriptor>
       extensionPageRequest: (request: ExtensionPageRequest) => Promise<ExtensionPageResponse>
       openExtensionDataDir: (extensionId: string) => Promise<{ success: boolean; error?: string }>
+      listPinnedExtensionNav: () => Promise<PinnedExtensionNavItem[]>
+      pinExtensionNav: (extensionId: string, pageId?: string) => Promise<ExtensionOperationResult>
+      unpinExtensionNav: (extensionId: string) => Promise<ExtensionOperationResult>
+      reorderPinnedExtensionNav: (extensionIds: string[]) => Promise<ExtensionOperationResult>
+      listExtensionNotifications: (extensionId?: string) => Promise<ExtensionNotificationItem[]>
+      getExtensionNotificationSummary: () => Promise<ExtensionNotificationSummary>
+      markExtensionNotificationsRead: (payload: {
+        id?: string
+        extensionId?: string
+        all?: boolean
+      }) => Promise<{ changed: number }>
+      clearExtensionNotifications: (extensionId?: string) => Promise<{ removed: number }>
+      getExtensionRoutingSnapshot: () => Promise<ExtensionRoutingSnapshot>
+      setExtensionRoutingEnabled: (enabled: boolean) => Promise<ExtensionRoutingSnapshot>
+      updateExtensionRoutingEntry: (payload: {
+        extensionId: string
+        mode?: ExtensionRoutingMode
+        priority?: number
+      }) => Promise<ExtensionRoutingSnapshot>
+      reorderExtensionRouting: (
+        entries: Array<Pick<ExtensionRoutingEntry, 'extensionId' | 'mode' | 'priority'>>
+      ) => Promise<ExtensionRoutingSnapshot>
+      resetExtensionRouting: () => Promise<ExtensionRoutingSnapshot>
+      listExtensionRoutingRecords: (limit?: number) => Promise<ExtensionRouteRecord[]>
+      clearExtensionRoutingRecords: () => Promise<{ cleared: true }>
+      simulateExtensionRouting: (payload: {
+        conversationId: string
+        text: string
+        mentionsMe: boolean
+        type?: string
+        ignoreScope?: boolean
+      }) => Promise<ExtensionRouteRecord>
       onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => () => void
     }
   }
