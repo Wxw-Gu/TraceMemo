@@ -220,7 +220,10 @@ export function isSafeRelativeEntryPath(value: unknown): value is string {
   for (const segment of segments) {
     if (!segment || segment === '.' || segment === '..') return false
     if (segment.length > 64) return false
-    if (!/^[A-Za-z0-9._@+\- ]+$/.test(segment)) return false
+    // 只放行 ASCII 会让中文资源名静默失效（previewUrl 变 undefined、协议直接 404）。
+    // \p{L}\p{N}\p{M} 不含控制字符与格式字符（U+202E RTL override、U+200B 零宽），
+    // 放宽字符集不会把伪装扩展名与隐藏字符带进来。
+    if (!/^[\p{L}\p{N}\p{M}._@+\- ]+$/u.test(segment)) return false
     if (/[. ]$/.test(segment)) return false
     // Windows 对 `con.txt` 与 `con` 一视同仁，保留名按「点前的主干」判断。
     if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(segment)) return false
