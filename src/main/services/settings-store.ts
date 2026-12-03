@@ -99,7 +99,10 @@ function getDefaultDbRootCandidates(home: string): string[] {
 
   // 仅支持 WeChat 4.0：剔除 V3 时代的 "WeChat Files" 目录，
   // 只认 xwechat_files（含 Documents\ 和 AppData\Roaming\Tencent\ 两种合法位置）。
+  // app.getPath('documents') 跟随用户把文档目录移走（如 D 盘）的重定向，
+  // 保留 %USERPROFILE%\Documents 兜底。
   const candidates = [
+    path.join(app.getPath('documents'), 'xwechat_files'),
     path.join(home, 'Documents', 'xwechat_files'),
     path.join(os.homedir(), 'AppData', 'Roaming', 'Tencent', 'xwechat_files')
   ]

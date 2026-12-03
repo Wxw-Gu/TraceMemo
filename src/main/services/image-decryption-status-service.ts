@@ -1,6 +1,5 @@
 import { app } from 'electron'
 import fs from 'fs-extra'
-import os from 'os'
 import path from 'path'
 import type {
   ImageDecoderStatus,
@@ -28,8 +27,8 @@ export async function inspectImageDecryptionStatus(
   const imageDirectoryFound = hasImageDirectory(accountRoot)
   const stickerCacheFound =
     fs.existsSync(path.join(accountRoot, 'cache')) ||
-    fs.existsSync(path.join(os.homedir(), 'Documents', 'TraceMemo', 'Emojis')) ||
-    fs.existsSync(path.join(os.homedir(), 'Documents', 'WechatExplorer', 'Emojis'))
+    fs.existsSync(path.join(app.getPath('documents'), 'TraceMemo', 'Emojis')) ||
+    fs.existsSync(path.join(app.getPath('documents'), 'WechatExplorer', 'Emojis'))
   const dbConnected = chat.isReady()
   const [wechatRunning, decoder] = await Promise.all([
     isWechatRunning(),

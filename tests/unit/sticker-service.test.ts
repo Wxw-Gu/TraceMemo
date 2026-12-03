@@ -7,8 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StickerService } from '../../src/main/sticker-service'
 import type { Wcdb4Client } from '../../src/main/wcdb4-client'
 
+// 缓存目录跟随 app.getPath('documents')（Windows 下会重定向到用户自定义位置），
+// mock 一个可变路径，指向每个用例的临时 home。
+const mockState = vi.hoisted(() => ({ documentsDir: '' }))
+vi.mock('electron', () => ({
+  app: { getPath: () => mockState.documentsDir }
+}))
+
 const validGif = Buffer.from(
-  '47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b',
+  '47494638396101000100800000ffffff21f90401000000002c00000000010001000002024401003b',
   'hex'
 )
 
@@ -18,6 +25,7 @@ describe('StickerService', () => {
 
   beforeEach(() => {
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sticker-service-'))
+    mockState.documentsDir = path.join(homeDir, 'Documents')
     vi.stubEnv('HOME', homeDir)
     vi.stubEnv('USERPROFILE', homeDir)
   })
