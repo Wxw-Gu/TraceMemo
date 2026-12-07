@@ -43,6 +43,8 @@ Token 由应用生成并保存在本机，**不接受用环境变量覆盖**：A
 | GET    | `/api/v1/chatlog`                                               | 指定会话的聊天记录                     | 必填 `talker`；可选 `time` 或 `startTime`/`endTime`             |
 | GET    | `/api/v1/media/{mediaId}`                                       | 获取图片消息的二进制资源               | 原样使用 `/chatlog` 返回的 `media.url`，不要用消息 `id` 拼接    |
 | GET    | `/api/v1/group_snapshot`                                        | 群成员快照                             | 必填 `md5`                                                      |
+| GET    | `/api/v1/events/messages`                                       | 实时消息 SSE 订阅                      | 可选 `conversation_id` / `conversation_ids`、`backfill`         |
+| GET    | `/api/v1/agent-tasks`                                           | WorkBuddy 任务与回复记录               | 可选 `limit`（1-100，默认 20）                                  |
 | GET    | `/api/v1/resolve`                                               | 将昵称、wxid 或 md5 解析为会话         | 必填 `q`                                                        |
 | POST   | `/api/v1/report`                                                | 将结构化日报渲染为 HTML 与 PNG         | `GroupReportExportRequest` JSON                                 |
 | GET    | `/api/v1/agent/status`                                          | Agent Hub、连接器和数据库状态          | 无                                                              |
@@ -76,6 +78,36 @@ Token 由应用生成并保存在本机，**不接受用环境变量覆盖**：A
 | GET    | `/api/v1/groups/{conversationId}/member-stats`                     | 查询群成员活跃统计                       | 必填 `conversationId`、`start`、`end`                          |
 
 `/api/v1/query/*` 是一组结构化的 Query 端点，见下方[LLM-friendly Query Tool API](#llm-friendly-query-tool-api)。
+
+## 实时消息订阅（SSE）
+
+`GET /api/v1/events/messages` 使用 Server-Sent Events（SSE）订阅 TraceMemo 已监听到的新消息。它是本机事件流，不是公网 webhook，也不会触发自动化、调用 AI 或发送微信消息。请求需要 `Authorization: Bearer <TOKEN>`；未带 Token 返回 `401`，事件服务尚未就绪时返回 `503`。
+
+```bash
+curl -N \\
+  -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \\
+  -H "Accept: text/event-stream" \\
+  "http://127.0.0.1:6131/api/v1/events/messages?conversation_id=<conversation-md5>"
+```
+
+过滤参数可重复传入 `conversation_id`，或传入逗号分隔的 `conversation_ids`；值必须是会话 md5，最多 20 个。省略过滤参数表示订阅所有会话。`backfill=0` 可关闭数据库回补，默认开启。
+
+连接建立后先收到 `status`，之后可能收到以下事件：
+
+| SSE event | 内容 |
+| --- | --- |
+| `status` | 数据库、监听器、微信进程状态及订阅范围。`database` 表示 TraceMemo 数据库句柄是否可用，不代表微信进程状态。 |
+| `message` | 一条消息及 `messageRef`；`origin` 为 `live`、`replay` 或 `db_backfill`。`timestamp` 是 Unix 秒。 |
+| `gap` | 客户端游标不在可重放缓冲区时报告，原因包括 `buffer_overflow`、`invalid_cursor`、`cursor_from_previous_process`。 |
+| `backfill` | 数据库回补完成后的完整性报告；检查 `complete` 和 `truncated`，不要把部分回补当成完整结果。 |
+
+服务端发送 `retry: 3000`，并默认每 15 秒发送一条 SSE 注释作为心跳。客户端断线后应重新连接，并通过标准 `Last-Event-ID` 请求头带回最后一条 `message` 的 SSE `id`；也可使用 `last_event_id` 查询参数。如果游标仍在当前进程的缓冲区内，服务端会发 `origin=replay` 的事件；超出缓冲范围时先发 `gap`，再按条件尝试数据库回补。
+
+该 id 是**进程内单调序号**，不是跨进程持久游标。`cursor_from_previous_process` 只在请求序号大于当前进程已分配的最大序号时报告；新进程的序号增长到相同范围后，旧游标不一定能被明确识别。因此客户端不能依赖该原因判断是否重启，也不能把 SSE 当成跨进程可靠恢复机制；需要完整性时，应处理 `gap` / `backfill` 报告，并通过历史查询核对消息。
+
+数据库回补只对显式指定的会话进行，默认时间窗最多 300 秒、每个会话最多 100 条、最多 20 个会话。未指定会话、数据库不可用、回补被关闭或读取失败时，`gap` / `backfill` 会说明未补齐或被截断；客户端应据此决定是否另行查询历史。全会话订阅不做数据库回补，因此 SSE 不能作为无条件不丢消息的持久队列。
+
+消息只经应用既有的 `MessageListenerService` 分发；SSE 与 Automation 是并列消费者。断线、监听未就绪、会话无法映射或回补边界都可能造成缺口，使用方应保留游标、处理 `gap`，并在需要完整性时主动核对历史。
 
 ## 发送消息 API
 
@@ -277,7 +309,7 @@ curl -G -H "$AUTH" "$BASE/groups/123%40chatroom/member-stats" \
 - `/api/v1/agent/send` 是受 Bearer Token 保护的开发者/测试发送入口，用于通过已经连接的机器人发送文字或本地图片；它不是任意群发能力，也不是实时消息订阅接口；
 - `/api/v1/scheduled-reports*` 会**写入**应用状态：创建、修改、删除、启停定时日报任务，以及立刻执行一次。加上 `/report` 和 `/agent/send`，这个 API 并非只读接口——拿到 Token 就能改配置、生成报告并发送微信消息，请按本机敏感凭据对待；
 - `POST /api/v1/scheduled-reports/{id}/run` 与定时触发共用同一条链路：读取群聊 → 生成报告 → 保存 Report History → 尝试发送；
-- 当前 API 没有对外暴露实时入站 webhook。微信消息由应用内部的 Agent Hub 和微信连接器接收、处理和回复。
+- `/api/v1/events/messages` 提供受 Token 保护的本机 SSE 事件流；它只转发 TraceMemo 已监听到的消息，不是公网 webhook，也不负责机器人回复。
 
 ## 时间查询
 

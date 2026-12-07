@@ -30,6 +30,11 @@ flowchart LR
   GATEWAY --> CAP["本机发送能力"]
   CAP --> AUDIT["执行记录与审计"]
 
+  PARSE --> EXTMSG["实时消息事件"]
+  EXTMSG --> ROUTE["扩展消息路由"]
+  ROUTE --> EXTS["扩展 SDK / 私有数据目录"]
+  EXTS --> EXTAPI["扩展 AI / 外部 API（按配置）"]
+
   PARSE --> API["Local HTTP API"]
   API --> EXTAGENT["外部 Agent / Reader Skill"]
   BOT["微信机器人消息"] --> HUB["Agent Hub"]
@@ -49,6 +54,7 @@ Remember → 图片文字 → Understand → Monitor → Act
 - **图片文字**：在本机识别图片里的文字，把截图、公告、报价图也变成可检索的内容。这一步不联网。
 - **Understand**：Knowledge、AI Search / 问问微信、群聊日报。需要模型时，只把完成这次任务所需的受控上下文交给 Provider。
 - **Monitor**：用成员快照对比发现群成员变化，产出成员退出事件。
+- **扩展**：适配新路由协议的扩展由宿主按优先级交给独占处理器、观察者或兜底扩展；旧扩展仍走传统广播，多个第三方扩展仍可能重复响应。宿主网关会校验 SDK 受控接口的权限，但扩展后台不是操作系统级沙箱。
 - **Act**：自动化规则把前面的步骤串起来（定时日报、退群通知）；动作经过统一执行边界，并留下执行记录。
 
 回答和动作结果都应能回到来源或记录核对。
@@ -89,6 +95,8 @@ Policy blocked 表示策略不允许，Capability unavailable 表示当前发送
 ## 哪些步骤可能调用外部服务
 
 当你主动使用 AI Search、群聊日报或图片理解时，应用会把完成任务所需的受控问题和上下文发送给你配置的 Provider。它不会因为打开软件就自动上传完整数据库，本机 OCR、离线语音转写和普通搜索也不会触发外发。
+
+Extension SDK 的权限控制只约束宿主开放的消息、媒体、AI 和发送等受控接口。扩展后台是以当前系统用户运行的独立 Node 进程，仍可能直接访问其进程权限范围内的本机资源或网络，不受这些 SDK 权限声明限制。扩展也可以根据自身实现调用第三方 API，或调用用户在 TraceMemo 配置的 AI Provider。安装前请审阅扩展来源、代码、权限和外部服务说明。
 
 Agent Hub 收到微信机器人的文字后，也可能为了理解请求或生成总结调用已配置的 Provider。Reader Skill 调用的是本机 API；外部 Agent 是否把读取结果继续交给云端模型，取决于外部 Agent 自己的配置。
 

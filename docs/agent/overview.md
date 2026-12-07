@@ -6,6 +6,7 @@ TraceMemo 提供两条不同路径。先按你实际想做的事选择，不需�
 | ---------------------------------------------------- | ----------------------------- | --------------------------------------------------------- |
 | 直接在微信里发文字，让本机查询聊天并回复             | 微信机器人（Agent Hub）       | 在应用“Agent”页面扫码登录机器人；部分任务需要 AI Provider |
 | 在 Codex、Claude Code、OpenClaw 等工具里查询微信历史 | Reader Skill + Local HTTP API | 安装 Skill，并配置本机 API Token                          |
+| 自行开发实时消息订阅或受控操作集成                    | Local HTTP API                | 配置 API Token，并自行实现 SSE 生命周期或调用流程         |
 
 ## 直接在微信里提问
 
@@ -23,7 +24,7 @@ TraceMemo 提供两条不同路径。先按你实际想做的事选择，不需�
 
 ## 在外部 Agent 中查询历史微信
 
-Reader Skill 是给外部 Agent 的操作说明。安装后，Codex、Claude Code、OpenClaw 或其他本地 Agent 可以通过 TraceMemo Local HTTP API 按需读取联系人、群聊、最近会话、指定时间范围的聊天和群成员信息。
+Reader Skill 是给外部 Agent 的操作说明。安装后，Codex、Claude Code、OpenClaw 或其他 Agent 可以通过 TraceMemo Local HTTP API 按需读取联系人、群聊、最近会话、指定时间范围的聊天和群成员信息。
 
 典型问题包括：
 
@@ -47,6 +48,8 @@ Reader Skill 是给外部 Agent 的操作说明。安装后，Codex、Claude Cod
 ## 不要混淆两条路径
 
 - Agent Hub：微信机器人收到实时文字后处理并回复；
-- Reader Skill/API：外部 Agent 主动查询历史数据；
+- Reader Skill：指导外部 Agent 主动查询历史数据，不会自动建立实时监听；
+- Local HTTP API：另行提供 SSE 事件流，集成方需自行处理连接、游标、缺口与历史核对；
 - `127.0.0.1:6131` 是 Local HTTP API，不是 MCP Server；
-- Local HTTP API 当前没有对外提供实时入站消息订阅。
+- 实时消息事件流是本机 SSE 接口，不是公开 webhook；订阅、游标重连和有界数据库回补见[API 文档](./api.md#实时消息订阅sse)。
+- WorkBuddy 可按配置将符合条件的消息提交为 Agent 任务；它与 Reader Skill 的主动查询是不同的接入路径。

@@ -21,9 +21,9 @@
 - 「自动化」按三类规则执行：**@我生成日报**、**定时日报**、**退群通知**。定时日报会依次生成报告、保存 Report History，再按当前微信发送能力尝试通知；发送失败时可复用已有 PNG 重试。
 - 自动发送和监控动作通过统一执行边界，并保留执行记录；简要说明见[产品工作方式](./concepts/how-it-works.md#动作执行与审计)。
 
-## 退群监控
+## 群聊与监控
 
-退群监控会比较当前成员与上一份有效快照，记录成员退出事件。它支持多群、Last Good Snapshot 和事件历史；监控关闭期间的变化不会在重新开启后补报。成员退出同时是「自动化 → 退群通知」的触发条件。工作方式见[产品工作方式](./concepts/how-it-works.md#退群监控)。
+- [群聊发言统计与退群监控](./user-guide/group-monitoring.md)：查看群成员发言统计，或按成员快照记录退出事件。监控关闭期间的变化不会在重新开启后补报。
 
 ## 语音能力
 
@@ -32,13 +32,23 @@
 
 ## Agent / API
 
-Agent Hub 让微信机器人调用本机 TraceMemo；Reader Skill / Local HTTP API 让外部 Agent 主动查询历史数据。
+Agent Hub 让微信机器人调用本机 TraceMemo；Reader Skill 指导外部 Agent 主动查询历史；Local HTTP API 另行提供 SSE 消息订阅和受控操作，由集成方处理连接与完整性。WorkBuddy 可按配置将符合条件的消息提交为 Agent 任务。
 
 - [Agent 接入概览](./agent/overview.md)
+- [WorkBuddy 消息任务接入](./agent/workbuddy.md)：按会话白名单和命令前缀将消息提交为任务。
 - [Agent Hub](./agent/agent-hub.md)
 - [Reader Skill](./agent/reader-skill.md)
 - [Local HTTP API](./agent/api.md)
 - [API 安全](./agent/api-security.md)
+
+## 扩展中心
+
+- [扩展中心说明](./extensions/overview.md)：安装方式、Extension SDK、官方模板及权限边界。
+- [扩展开发入门](./extensions/getting-started.md)
+- [克隆 TraceMemo 后开发自己的扩展](./extensions/clone-and-customize.md)
+- [扩展 API 参考](./extensions/api-reference.md)
+- [消息路由与优先级](./extensions/message-routing.md)
+- [扩展安全模型](./extensions/security.md)
 
 ## 导出与隐私
 
@@ -50,8 +60,6 @@ Agent Hub 让微信机器人调用本机 TraceMemo；Reader Skill / Local HTTP A
 ## 开发文档
 
 - [开发、测试与构建](./development/overview.md)
-- [克隆 TraceMemo 后开发自己的扩展](./extensions/clone-and-customize.md)
-- [扩展 API 参考](./extensions/api-reference.md)
 - [界面开发规范：按钮与主题色](./development/ui-guidelines.md)
 - [微信系统消息解析与格式兼容](./development/wechat-system-message-parsing.md)
 - [企业微信插件会话只读验收](./development/wecom-enterprise-acceptance.md)
@@ -71,4 +79,4 @@ Agent Hub 让微信机器人调用本机 TraceMemo；Reader Skill / Local HTTP A
 - [v2.2.0 品牌与安全迁移](./agent/release-notes-v2.2.0.md)
 - [v2.1.9 API 鉴权迁移](./agent/release-notes-v2.1.9.md)
 
-文档按当前 develop 已实现的能力维护，不在首页固定写死版本号。版本兼容性、AI Provider 行为和媒体读取结果可能随系统、微信客户端和服务商变化。
+文档按当前正式版和 `main` 已具备的能力维护，不把 develop 中尚未发布的功能写成正式能力。版本兼容性、AI Provider 行为和媒体读取结果可能随系统、微信客户端和服务商变化。

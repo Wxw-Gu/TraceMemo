@@ -15,6 +15,7 @@
 ## 第一次使用
 
 1. 进入“设置 → AI 模型”，添加一个 Provider，填写服务地址、模型和认证信息，然后测试连接。
+   OpenAI 兼容 Provider 可按服务要求选择 `Chat Completions` 或 `Responses API`；Responses API 支持 Query Agent 的工具调用。
 2. 打开“问问微信”。
 3. 选择所有聊天、群聊、单聊或当前会话，并选择今天、近 7 天、近 30 天或不限时间；范围越明确，答案越容易核对。
 4. 输入问题并开始分析。

@@ -6,7 +6,7 @@ Reader Skill 是一份给 Agent 的操作说明。安装后，Codex、Claude Cod
 
 它使用的是 TraceMemo Local HTTP API，不是 MCP Server。
 
-Reader Skill 只负责“外部 Agent 主动查询历史微信数据”。它不负责二维码登录、监听微信实时消息、接收机器人消息或管理 Agent Hub。想让机器人收到微信消息后处理并回复，请阅读[Agent Hub](./agent-hub.md)。
+Reader Skill 主要指导“外部 Agent 主动查询历史微信数据”。Local HTTP API 另有 SSE 实时消息接口，但当前 Reader Skill 没有提供完整的长连接消费、游标恢复和缺口核对工作流；不能仅因 API 支持 SSE，就认为安装 Reader Skill 后会自动监听消息。想自行接入事件流请阅读[Local HTTP API](./api.md#实时消息订阅sse)，想让机器人收到微信消息后处理并回复请阅读[Agent Hub](./agent-hub.md)。
 
 正式 Reader Skill 名称和目录是 `tracememo-reader`，新安装使用 `TRACEMEMO_API_TOKEN`。已安装的旧 `wechatexplorer-reader` 仍可继续使用旧变量 `WECHATEXPLORER_API_TOKEN`（当前没有设定移除时间），但新安装请使用新名称与新变量名。
 
@@ -73,6 +73,8 @@ Reader Skill 可以指导 Agent 使用：
 - `query/*` 一组结构化 Query 端点：`messages`、`search`、`message-context`、`conversation-overview`、`voice-transcribe`；
 - 自身版本查询（`/skill/tracememo-reader`），用于判断是否需要更新；
 - Agent Hub 状态检查与已连接机器人发送测试。这里的发送接口是开发者/测试用途，不是实时机器人入口，也不会让 Reader Skill 自动监听微信消息。
+
+SSE 事件订阅属于 Local HTTP API 的集成能力，不在当前 Reader Skill 的标准操作流程内。自行实现时需处理心跳、`Last-Event-ID`、`gap`、有界回补和历史完整性核对。
 
 注意这个 API 不只是只读的：`/report`、`/agent/send` 和 `/scheduled-reports*` 会写入状态或真的发出微信消息。
 
