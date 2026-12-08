@@ -29,6 +29,7 @@ const { createBuilderConfig } = nodeRequire('../../scripts/build-macos-edition.c
   }) => {
     files: Array<string | { from?: string; to?: string }>
     extraResources: Array<{ from: string; to: string }>
+    asarUnpack: string[]
     dmg: { artifactName: string }
   }
 }

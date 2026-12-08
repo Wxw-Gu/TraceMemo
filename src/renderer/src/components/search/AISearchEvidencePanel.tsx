@@ -5,6 +5,7 @@ import type { EvidenceItem } from './searchTypes'
 import { formatMessageTime, messageIdentity, messageText, senderName } from './searchUtils'
 
 export interface AISearchEvidencePanelProps {
+  className?: string
   evidence: EvidenceItem[]
   collectionCount: number
   selectedEvidence: number
@@ -14,10 +15,12 @@ export interface AISearchEvidencePanelProps {
   onFocusEvidence: (index: number) => void
   onJumpToEvidence: (index: number) => void
   onLoadMoreEvidence: () => void
+  onClose?: () => void
   setEvidenceCardRef: (index: number, node: HTMLElement | null) => void
 }
 
 export function AISearchEvidencePanel({
+  className,
   evidence,
   collectionCount,
   selectedEvidence,
@@ -27,20 +30,38 @@ export function AISearchEvidencePanel({
   onFocusEvidence,
   onJumpToEvidence,
   onLoadMoreEvidence,
+  onClose,
   setEvidenceCardRef
 }: AISearchEvidencePanelProps): React.ReactElement {
   return (
-    <aside className="min-h-0 min-w-0 overflow-y-auto border-l border-border bg-surface-muted px-3.5 py-4 [@media(max-height:820px)]:pt-3">
-      <div className="mb-3.5 flex items-start justify-between gap-2.5">
+    <aside
+      id="ai-search-evidence-panel"
+      className={`ai-search-evidence-panel min-h-0 min-w-0 overflow-y-auto border-l border-border bg-surface-muted px-3.5 py-4 [@media(max-height:820px)]:pt-3 ${className || ''}`}
+    >
+      <div className="ai-search-evidence-heading mb-3.5 flex items-start justify-between gap-2.5">
         <div className="flex flex-col gap-0.5">
           <span className="text-[10px] leading-[15px] text-muted-foreground">可追溯数据</span>
           <strong className="text-sm font-bold leading-5 text-foreground">证据与来源</strong>
         </div>
-        {collectionCount > 0 && (
-          <span className="whitespace-nowrap rounded-md bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-4 text-accent-foreground">
-            {evidence.length}/{collectionCount} 条样本
-          </span>
-        )}
+        <span className="flex items-center gap-1.5">
+          {collectionCount > 0 && (
+            <span className="whitespace-nowrap rounded-md bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-4 text-accent-foreground">
+              {evidence.length}/{collectionCount} 条样本
+            </span>
+          )}
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="ai-search-evidence-close h-7 w-7"
+              aria-label="收起证据面板"
+              title="收起证据面板"
+              onClick={onClose}
+            >
+              <span aria-hidden>×</span>
+            </Button>
+          )}
+        </span>
       </div>
       {evidence.length ? (
         evidence.map((item, index) => {

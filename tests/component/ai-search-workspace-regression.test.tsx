@@ -120,6 +120,7 @@ describe('AISearchWorkspace regression coverage before decomposition', () => {
   it('preserves conversation scope, conversationId, range and the UI time override in a Search Request', async () => {
     renderWorkspace()
     const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /^范围：/ }))
     await user.click(screen.getByRole('button', { name: /当前会话/ }))
     await user.click(screen.getByRole('button', { name: '近 30 天' }))
     await submitQuery('我和测试会话最近聊了什么')
@@ -557,7 +558,7 @@ describe('AISearchWorkspace regression coverage before decomposition', () => {
 
     expect(await screen.findByText('恢复后的答案')).toBeInTheDocument()
     expect(screen.getByText(/当前会话 · 测试会话/)).toBeInTheDocument()
-    expect(screen.getByText('全部历史')).toBeInTheDocument()
+    expect(screen.getAllByText('全部历史').length).toBeGreaterThan(0)
     expect(api.runAiSearch).not.toHaveBeenCalled()
   })
 
@@ -646,7 +647,7 @@ describe('AISearchWorkspace regression coverage before decomposition', () => {
     })
     renderWorkspace()
 
-    expect(await screen.findAllByText(new RegExp(`Knowledge ${label}`))).not.toHaveLength(0)
+    expect(await screen.findAllByText(new RegExp(`知识库 · ${label}`))).not.toHaveLength(0)
     if (state === 'error') expect(screen.getByText('Worker 异常')).toBeInTheDocument()
     // 无论哪种状态，「已同步」这种把两件事混为一谈的笼统说法都不允许出现。
     expect(screen.queryByText('已同步')).toBeNull()
@@ -662,7 +663,7 @@ describe('AISearchWorkspace regression coverage before decomposition', () => {
     })
     renderWorkspace()
 
-    expect(await screen.findByText('Knowledge 可用 · 待追新')).toBeInTheDocument()
+    expect(await screen.findByText('知识库 · 可用 · 待追新')).toBeInTheDocument()
     expect(screen.queryByText(/可用 · 已追至最新/)).toBeNull()
     expect(screen.queryByText('已同步')).toBeNull()
   })
@@ -677,7 +678,7 @@ describe('AISearchWorkspace regression coverage before decomposition', () => {
     })
     renderWorkspace()
 
-    expect(await screen.findByText('Knowledge 未建立')).toBeInTheDocument()
+    expect(await screen.findByText('知识库 · 未建立')).toBeInTheDocument()
     expect(screen.queryByText(/可用 · /)).toBeNull()
   })
 
@@ -695,12 +696,12 @@ describe('AISearchWorkspace regression coverage before decomposition', () => {
     })
     const onNotice = vi.fn()
     renderWorkspace({ onNotice })
-    await screen.findByText('Knowledge 未建立')
+    await screen.findByText('知识库 · 未建立')
     await userEvent.click(screen.getByRole('button', { name: '建立本地知识库' }))
 
     expect(api.startKnowledgeIndex).toHaveBeenCalledOnce()
     expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('开始同步'))
-    expect(await screen.findByText('Knowledge 可用 · 正在补齐历史')).toBeInTheDocument()
+    expect(await screen.findByText('知识库 · 可用 · 正在补齐历史')).toBeInTheDocument()
   })
 
   it('unsubscribes Knowledge and Progress listeners on unmount', () => {
@@ -784,7 +785,7 @@ describe('Knowledge card layout contract', () => {
       status('unavailable', { indexedMessageCount: 0, indexedChunkCount: 0 })
     )
     const view = renderWorkspace()
-    await screen.findByText('Knowledge 未建立')
+    await screen.findByText('知识库 · 未建立')
     expect(queryPassSection()).toBeNull()
     view.unmount()
 
@@ -897,7 +898,7 @@ describe('Knowledge card layout contract', () => {
     api.getKnowledgeStatus.mockResolvedValue(status('cancelled', { pass: makePass('idle') }))
     renderWorkspace()
 
-    expect(await screen.findByText('Knowledge 可用 · 同步已取消')).toBeInTheDocument()
+    expect(await screen.findByText('知识库 · 可用 · 同步已取消')).toBeInTheDocument()
     expect(
       screen.getByText('上一遍同步被取消，已建立的索引仍然可用；下次同步会从断点继续。')
     ).toBeInTheDocument()
@@ -912,7 +913,7 @@ describe('Knowledge card layout contract', () => {
     )
     renderWorkspace()
 
-    expect(await screen.findByText('Knowledge 可用 · 已追至最新')).toBeInTheDocument()
+    expect(await screen.findByText('知识库 · 可用 · 已追至最新')).toBeInTheDocument()
     expect(
       screen.getByText('后台增量同步不会影响原始微信聊天记录，也不会阻塞提问。')
     ).toBeInTheDocument()

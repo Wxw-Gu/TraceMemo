@@ -180,6 +180,7 @@ function NavIcon({ page }: NavIconProps): React.ReactElement {
 
 /** 发送能力探活间隔：轮询只为点亮导航红点，低频足够。 */
 const SEND_CAPABILITY_POLL_MS = 30 * 60 * 1000
+const formatUnreadCount = (count: number): string => (count > 99 ? '99+' : String(count))
 
 export function PrimaryNavigation({
   activePage,
@@ -288,7 +289,12 @@ export function PrimaryNavigation({
     void api.markGroupExitMonitorRead().catch(() => undefined)
   }, [activePage])
 
-  const beforeSettings = PRIMARY_NAV_ITEMS.filter((item) => item.id !== 'settings')
+  const coreItems = PRIMARY_NAV_ITEMS.filter((item) =>
+    ['archive', 'search', 'report', 'exit-monitor'].includes(item.id)
+  )
+  const toolItems = PRIMARY_NAV_ITEMS.filter((item) =>
+    ['automation', 'extensions', 'agent-hub', 'export', 'api'].includes(item.id)
+  )
   const settingsItem = PRIMARY_NAV_ITEMS.find((item) => item.id === 'settings')
 
   const renderBuiltInItem = (item: (typeof PRIMARY_NAV_ITEMS)[number]): React.ReactElement => {
@@ -306,39 +312,59 @@ export function PrimaryNavigation({
       >
         <span className="primary-nav-mark" aria-hidden>
           <NavIcon page={item.id} />
-          {item.id === 'exit-monitor' && unreadExitCount > 0 && (
-            <span className="primary-nav-badge">{Math.min(unreadExitCount, 99)}</span>
-          )}
-          {item.id === 'extensions' && sendUnavailable && (
-            <span
-              className="primary-nav-badge primary-nav-badge-warn"
-              data-badge-kind="send-warning"
-              title="当前暂无发送能力"
-            >
-              !
-            </span>
-          )}
-          {unpinnedUnread > 0 && (
-            <span
-              className={`primary-nav-badge primary-nav-badge-notification ${sendUnavailable ? 'primary-nav-badge-bottom' : ''}`}
-              data-badge-kind="extension-unread"
-              title={`未固定扩展有 ${unpinnedUnread} 条未读通知`}
-            >
-              {Math.min(unpinnedUnread, 99)}
-            </span>
-          )}
         </span>
         <span className="primary-nav-label">{item.label}</span>
+        {(item.id === 'exit-monitor' && unreadExitCount > 0) ||
+        (item.id === 'extensions' && (sendUnavailable || unpinnedUnread > 0)) ? (
+          <span className="primary-nav-item-badges">
+            {item.id === 'exit-monitor' && unreadExitCount > 0 && (
+              <span
+                className="primary-nav-badge"
+                data-overflow={unreadExitCount > 99 || undefined}
+                data-wide={unreadExitCount > 9 || undefined}
+              >
+                {formatUnreadCount(unreadExitCount)}
+              </span>
+            )}
+            {item.id === 'extensions' && sendUnavailable && (
+              <span
+                className="primary-nav-badge primary-nav-badge-warn"
+                data-badge-kind="send-warning"
+                title="当前暂无发送能力"
+              >
+                !
+              </span>
+            )}
+            {unpinnedUnread > 0 && (
+              <span
+                className="primary-nav-badge primary-nav-badge-notification"
+                data-badge-kind="extension-unread"
+                data-overflow={unpinnedUnread > 99 || undefined}
+                data-wide={unpinnedUnread > 9 || undefined}
+                title={`未固定扩展有 ${unpinnedUnread} 条未读通知`}
+              >
+                {formatUnreadCount(unpinnedUnread)}
+              </span>
+            )}
+          </span>
+        ) : null}
       </button>
     )
   }
 
   return (
     <nav className="primary-navigation" aria-label="一级导航">
-      {beforeSettings.map(renderBuiltInItem)}
+      <div className="primary-nav-group">
+        <span className="primary-nav-group-label">工作区</span>
+        {coreItems.map(renderBuiltInItem)}
+      </div>
+      <div className="primary-nav-group">
+        <span className="primary-nav-group-label">工具</span>
+        {toolItems.map(renderBuiltInItem)}
+      </div>
       {pinnedExtensions.length > 0 && (
-        <>
-          <div className="primary-nav-divider" role="separator" aria-hidden />
+        <div className="primary-nav-group primary-nav-pinned-group">
+          <span className="primary-nav-group-label">已固定扩展</span>
           {pinnedExtensions.map((item) => {
             const isActive = activePinnedExtensionId === item.extensionId
             const unread = notificationSummary.unreadByExtension[item.extensionId] ?? 0
@@ -354,25 +380,34 @@ export function PrimaryNavigation({
                     ? `${item.label}（${unread} 条未读通知）`
                     : `${item.label}（已固定扩展）`
                 }
+                aria-label={unread > 0 ? `${item.label}，${unread} 条未读通知` : item.label}
               >
                 <span className="primary-nav-mark" aria-hidden>
                   <ExtensionNavIcon icon={item.icon} />
-                  {unread > 0 && (
+                </span>
+                <span className="primary-nav-label">{item.label}</span>
+                {unread > 0 && (
+                  <span className="primary-nav-item-badges">
                     <span
                       className="primary-nav-badge primary-nav-badge-notification"
                       data-badge-kind="pinned-unread"
+                      data-overflow={unread > 99 || undefined}
+                      data-wide={unread > 9 || undefined}
                     >
-                      {Math.min(unread, 99)}
+                      {formatUnreadCount(unread)}
                     </span>
-                  )}
-                </span>
-                <span className="primary-nav-label">{item.label}</span>
+                  </span>
+                )}
               </button>
             )
           })}
-        </>
+        </div>
       )}
-      {settingsItem && renderBuiltInItem(settingsItem)}
+      {settingsItem && (
+        <div className="primary-nav-group primary-nav-settings-group">
+          {renderBuiltInItem(settingsItem)}
+        </div>
+      )}
     </nav>
   )
 }

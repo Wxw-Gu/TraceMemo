@@ -736,13 +736,34 @@ export function ExtensionWorkspace({
 
   return (
     <div className="extension-workspace">
+      <header className="extension-workspace-toolbar">
+        <div className="extension-workspace-title">
+          <h2>扩展中心</h2>
+          <span className="extension-count">{extensions.length} 个已安装</span>
+        </div>
+        <div className="extension-workspace-actions">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void linkProject()}>
+            链接本地项目
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void installFrom('directory')}
+          >
+            安装目录
+          </Button>
+          <Button size="sm" disabled={busy} onClick={() => void installFrom('package')}>
+            安装 ZIP
+          </Button>
+        </div>
+      </header>
       <aside className="extension-sidebar">
         <header className="extension-sidebar-header">
           <div>
-            <h2>扩展</h2>
-            <p>把二次开发从官方源码里剥离出来</p>
+            <h2>浏览</h2>
+            <p>模板、通知与运行顺序</p>
           </div>
-          <span className="extension-count">{extensions.length}</span>
         </header>
         {health && health.registry.state !== 'ok' && (
           <div className="extension-health-banner">
@@ -763,6 +784,7 @@ export function ExtensionWorkspace({
             )}
           </div>
         )}
+        <span className="extension-sidebar-section-label">资源与管理</span>
         <Button
           size="sm"
           variant={view === 'templates' ? 'default' : 'outline'}
@@ -798,38 +820,12 @@ export function ExtensionWorkspace({
         >
           优先级管理
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="extension-template-entry"
-          disabled={busy}
-          onClick={() => void linkProject()}
-        >
-          链接本地项目
-        </Button>
-        <div className="extension-install-row">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void installFrom('directory')}
-          >
-            安装目录
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void installFrom('package')}
-          >
-            安装 ZIP
-          </Button>
-        </div>
+        <span className="extension-sidebar-section-label extension-installed-label">
+          已安装扩展
+        </span>
         <div className="extension-list" role="listbox" aria-label="已安装扩展">
           {extensions.length === 0 ? (
-            <p className="extension-empty">
-              还没有安装扩展。可以在 <code>examples/extensions</code> 下找到三个可直接安装的示例。
-            </p>
+            <p className="extension-empty">还没有安装扩展。浏览官方模板，或从本地 ZIP 安装扩展。</p>
           ) : (
             extensions.map((extension) => {
               const needsSend = extensionRequiresSend(extension)

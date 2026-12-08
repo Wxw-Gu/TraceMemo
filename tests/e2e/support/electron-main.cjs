@@ -29,6 +29,42 @@ const formatFixtureDateTime = (timestampSeconds) => {
 }
 
 const allFixtureMessages = Object.values(fixture.messages).flat()
+const uiRedesignDemo = process.env.WXE_E2E_UI_REDESIGN_DEMO === '1'
+if (uiRedesignDemo) {
+  fixture.contacts[0].m_nsNickName = '北辰项目交流群'
+  const demoMessages = [
+    ['msg-text', '林澄', '本周版本进入联调，主流程已经跑通，今天先把剩余边界问题收齐。'],
+    ['msg-demo-02', '周屿', 'Windows 安装包在首次启动时仍有约 4 秒白屏，复现只出现在冷启动。'],
+    ['msg-demo-03', '许知遥', '我把冷启动日志和机器信息补到 issue 里，下午给一版定位结果。'],
+    ['msg-demo-04', '陈砚', '数据库增量索引没有发现漏项，最近 7 天抽查的 12 个会话都能对上。'],
+    ['msg-demo-05', '林澄', '提醒一下：权限弹窗的说明文案今天需要产品确认，不要先扩大默认权限。'],
+    ['msg-demo-06', '周屿', '风险是首次索引的磁盘占用在低空间设备上没有预警，阈值方案我先提 2GB。'],
+    ['msg-demo-07', '唐可', 'UI 回归截图我已更新，深色模式的证据面板对比度还差一档。'],
+    ['msg-demo-08', '陈砚', '我来补深色主题 token 检查，确认引用编号和正文链接都能看清。'],
+    ['msg-demo-09', '许知遥', '扩展通知路由通过本地联调，固定扩展入口的未读数也已经接上。'],
+    ['msg-demo-10', '唐可', '二次开发指南缺少权限升级示例，我会补一个只读查询模板。'],
+    ['msg-demo-11', '林澄', '今天的验收范围：冷启动、索引空间提示、通知跳转和深色证据阅读。'],
+    ['msg-demo-12', '周屿', '如果冷启动修复赶不上，先保留启动进度反馈，不阻塞本周候选包。'],
+    ['msg-demo-13', '陈砚', '增量索引回归已完成，重新打开应用后索引游标能从上次位置续跑。'],
+    ['msg-demo-14', '唐可', '文案已确认，危险权限只在用户启用对应能力时请求。'],
+    ['msg-demo-15', '许知遥', '冷启动定位是头像批量解码占用主线程，正在改成分批异步处理。'],
+    ['msg-demo-16', '林澄', '结论：今天可以合入界面和索引修复；冷启动性能留到明早复测。']
+  ]
+  fixture.messages['group-regular-md5'] = demoMessages.map(([id, name, content], index) => ({
+    id,
+    from: 'user',
+    type: '普通文本',
+    datetime: `2026-08-19 10:${String(index * 3).padStart(2, '0')}:00`,
+    content,
+    isSender: false,
+    localId: index + 1,
+    name,
+    senderId: `wxid_demo_${index + 1}`,
+    createTime: 1785549600 + index * 180,
+    sessionId: 'group_regular@chatroom',
+    contentData: { type: 'text', content }
+  }))
+}
 const latestFixtureTime = Math.max(...allFixtureMessages.map((message) => message.createTime || 0))
 const fixtureTimeOffset = Math.floor(fixtureNowMs / 1000) - 3600 - latestFixtureTime
 for (const message of allFixtureMessages) {
@@ -72,25 +108,25 @@ const emptyTimings = () => ({
 
 const aiSearchResult = (request) => {
   const failure = process.env.WXE_E2E_AI_FAILURE
-  const evidence = [
-    {
-      id: 'E1',
-      chunkId: 'fixture-chunk',
-      conversationId: 'group-regular-md5',
-      conversationName: '产品测试群',
-      conversationType: 'group',
-      startTime: fixture.messages['group-regular-md5'][0].createTime * 1000,
-      endTime: fixture.messages['group-regular-md5'][0].createTime * 1000,
-      messageId: 'msg-text',
-      senderId: 'wxid_fixture_member',
-      sender: '测试成员',
-      timestamp: fixture.messages['group-regular-md5'][0].createTime * 1000,
-      messageIds: ['msg-text'],
-      sourceKind: 'text',
-      text: '这是一条脱敏测试消息',
-      score: 1
-    }
-  ]
+  const demoMessages = fixture.messages['group-regular-md5']
+  const evidenceMessages = uiRedesignDemo ? demoMessages.slice(0, 8) : demoMessages.slice(0, 1)
+  const evidence = evidenceMessages.map((message, index) => ({
+    id: `E${index + 1}`,
+    chunkId: `fixture-chunk-${index + 1}`,
+    conversationId: 'group-regular-md5',
+    conversationName: uiRedesignDemo ? '北辰项目交流群' : '产品测试群',
+    conversationType: 'group',
+    startTime: message.createTime * 1000,
+    endTime: message.createTime * 1000,
+    messageId: message.id,
+    senderId: message.senderId || 'wxid_fixture_member',
+    sender: message.name || '测试成员',
+    timestamp: message.createTime * 1000,
+    messageIds: [message.id],
+    sourceKind: 'text',
+    text: message.content,
+    score: 1 - index * 0.04
+  }))
   return {
     requestId: request.requestId,
     status: failure ? 'ai_failed' : 'completed',
@@ -154,7 +190,11 @@ const aiSearchResult = (request) => {
     agent: { mode: 'fallback', toolCalls: 0, trace: [], fallbackReason: 'E2E fixture' },
     citationValidation: { status: 'valid', invalidCitationIds: [] },
     timings: emptyTimings(),
-    answer: failure ? undefined : '固定假回答：测试数据中的核心流程正常。',
+    answer: failure
+      ? undefined
+      : uiRedesignDemo
+        ? '## 结论\n本周版本已进入联调，主流程和增量索引均通过抽查，可以继续推进候选包准备。[E1] [E4]\n\n## 项目进展\n- 增量索引游标可在重启后续跑，抽查的 12 个会话未发现漏项。[E4]\n- Windows 冷启动问题已补齐日志与机器信息，复测定位正在推进。[E2] [E3]\n- 权限提示已确认采用按能力启用时再请求的方式。[E5]\n\n## 风险\n- Windows 冷启动仍有约 4 秒白屏，问题只在冷启动复现。[E2]\n- 低磁盘空间预警阈值尚待确认，当前建议在剩余空间低于 2GB 时提示。[E6]\n- 深色模式证据面板对比度需要复测。[E7]\n\n## 下一步\n1. 今天整理冷启动定位结果，并安排后续复测。[E3]\n2. 确认增量索引抽查结果和按需授权文案。[E4] [E5]\n3. 复测深色模式证据阅读并确认低空间提示阈值。[E6] [E7]\n\n演示数据：以上内容来自隔离的北辰项目交流群合成消息，不读取或发送真实微信内容。'
+        : '固定假回答：测试数据中的核心流程正常。',
     ai: {
       providerName: '本地假服务',
       modelName: '固定响应模型',
@@ -281,6 +321,244 @@ const groupExitEvent = {
   message: '测试成员退出了产品测试群',
   detectedAt: fixtureNowMs - 60 * 1000
 }
+
+const extensionFixtures = [
+  {
+    id: 'com.example.keyword-bot',
+    name: '关键词回复机器人',
+    version: '1.0.1',
+    apiVersion: '1',
+    description: '在指定群聊中识别关键词，并通过受控发送能力回复固定内容。',
+    author: 'TraceMemo',
+    enabled: true,
+    installedAt: fixtureNowMs - 86400000,
+    updatedAt: fixtureNowMs - 3600000,
+    compatibility: { compatible: true },
+    source: 'template',
+    template: { id: 'keyword-bot', version: '1.0.1' },
+    permissions: ['messages.subscribe', 'wechat.send.text', 'notifications.create', 'storage'],
+    grantedPermissions: [
+      'messages.subscribe',
+      'wechat.send.text',
+      'notifications.create',
+      'storage'
+    ],
+    pendingPermissions: [],
+    runtime: { state: 'active', since: fixtureNowMs - 3600000, restarts: 0 },
+    pages: [{ id: 'settings', title: '机器人设置' }],
+    navigation: { label: '关键词机器人', icon: 'bot', pageId: 'settings' },
+    pinnedToNav: true,
+    automationActions: [
+      { id: 'reply', title: '发送关键词回复', description: '发送预设回复', registered: true }
+    ],
+    filesPresent: true,
+    storage: { state: 'ok' }
+  },
+  {
+    id: 'com.example.morning-digest',
+    name: '早间摘要',
+    version: '2.0.0',
+    apiVersion: '1',
+    description: '按计划整理群聊摘要，并在 TraceMemo 内生成可追溯通知。',
+    author: 'TraceMemo',
+    enabled: false,
+    installedAt: fixtureNowMs - 172800000,
+    updatedAt: fixtureNowMs - 7200000,
+    compatibility: { compatible: true },
+    source: 'template',
+    template: { id: 'morning-digest', version: '2.0.0' },
+    permissions: ['messages.query', 'ai.chat', 'notifications.create', 'storage'],
+    grantedPermissions: ['storage'],
+    pendingPermissions: ['messages.query', 'ai.chat', 'notifications.create'],
+    runtime: { state: 'inactive', since: 0, restarts: 0 },
+    pages: [{ id: 'settings', title: '摘要设置' }],
+    automationActions: [],
+    filesPresent: true,
+    storage: { state: 'ok' }
+  }
+]
+
+const extensionTemplateFixtures = [
+  {
+    template: {
+      templateId: 'keyword-bot',
+      extensionId: 'com.example.keyword-bot',
+      name: '关键词回复机器人',
+      version: '1.0.1',
+      description: '命中关键词后，通过 TraceMemo 受控发送能力回复。',
+      permissions: ['messages.subscribe', 'wechat.send.text', 'notifications.create', 'storage'],
+      file: 'keyword-bot-1.0.1.zip',
+      sha256: 'a'.repeat(64),
+      bytes: 18240,
+      fileCount: 8,
+      platforms: ['darwin', 'win32'],
+      requires: {}
+    },
+    state: 'installed',
+    installedVersion: '1.0.1',
+    installedSource: 'template',
+    dependencies: { ready: true, checks: [] }
+  },
+  {
+    template: {
+      templateId: 'smart-monitor',
+      extensionId: 'com.example.smart-monitor',
+      name: '智能群聊监控',
+      version: '1.1.0',
+      description: '根据自然语言条件监控群聊，并生成带来源的应用内提醒。',
+      permissions: ['messages.subscribe', 'ai.chat', 'notifications.create', 'storage'],
+      file: 'smart-monitor-1.1.0.zip',
+      sha256: 'b'.repeat(64),
+      bytes: 26480,
+      fileCount: 12,
+      platforms: ['darwin', 'win32'],
+      requires: {}
+    },
+    state: 'not-installed',
+    dependencies: { ready: true, checks: [] }
+  }
+]
+
+const extensionNotifications = [
+  {
+    id: 'fixture-extension-notification',
+    extensionId: 'com.example.keyword-bot',
+    extensionName: '关键词回复机器人',
+    title: '已处理一条匹配消息',
+    body: '产品测试群 · 规则「项目进度」',
+    level: 'success',
+    pageId: 'settings',
+    read: false,
+    createdAt: fixtureNowMs - 300000,
+    updatedAt: fixtureNowMs - 300000
+  }
+]
+if (uiRedesignDemo) {
+  for (const [extensionId, count] of [
+    ['com.example.morning-digest', 9],
+    ['com.example.demo-99', 99],
+    ['com.example.demo-100', 100]
+  ]) {
+    for (let index = 0; index < count; index += 1) {
+      extensionNotifications.push({
+        id: `fixture-${extensionId}-${index}`,
+        extensionId,
+        extensionName: extensionId,
+        title: '隔离演示未读通知',
+        body: '视觉布局测试数据',
+        level: 'info',
+        pageId: 'settings',
+        read: false,
+        createdAt: fixtureNowMs - index,
+        updatedAt: fixtureNowMs - index
+      })
+    }
+  }
+}
+const pinnedExtensionFixtures = [
+  {
+    extensionId: 'com.example.keyword-bot',
+    extensionName: '关键词回复机器人',
+    label: '关键词机器人',
+    icon: 'bot',
+    pageId: 'settings',
+    order: 0,
+    enabled: true
+  },
+  ...(uiRedesignDemo
+    ? [
+        {
+          extensionId: 'com.example.morning-digest',
+          extensionName: '早间摘要',
+          label: '早间摘要',
+          icon: 'digest',
+          pageId: 'settings',
+          order: 1,
+          enabled: false
+        },
+        {
+          extensionId: 'com.example.demo-99',
+          extensionName: '演示扩展 99',
+          label: '演示扩展 99',
+          icon: 'spark',
+          pageId: 'settings',
+          order: 2,
+          enabled: true
+        },
+        {
+          extensionId: 'com.example.demo-100',
+          extensionName: '演示扩展 100',
+          label: '演示扩展 100',
+          icon: 'bot',
+          pageId: 'settings',
+          order: 3,
+          enabled: true
+        }
+      ]
+    : [])
+]
+const extensionNotificationSummary = () => ({
+  totalUnread: extensionNotifications.filter((item) => !item.read).length,
+  unpinnedUnread: extensionNotifications.filter(
+    (item) =>
+      !item.read && !pinnedExtensionFixtures.some((nav) => nav.extensionId === item.extensionId)
+  ).length,
+  unreadByExtension: extensionNotifications.reduce((summary, item) => {
+    if (!item.read) summary[item.extensionId] = (summary[item.extensionId] || 0) + 1
+    return summary
+  }, {})
+})
+handle('extension:list', () => structuredClone(extensionFixtures))
+handle('extension:get', (extensionId) =>
+  structuredClone(extensionFixtures.find((extension) => extension.id === extensionId) || null)
+)
+handle('extension:health', () => ({ registry: { state: 'ok' } }))
+handle('extension:templates', () => structuredClone(extensionTemplateFixtures))
+handle('extension:getLogs', ({ id }) => [
+  {
+    id: `${id}-log-1`,
+    at: fixtureNowMs - 120000,
+    level: 'info',
+    source: 'core',
+    message: '扩展已加载并完成权限检查'
+  }
+])
+handle('extension:pinnedNavigation', () => structuredClone(pinnedExtensionFixtures))
+handle('extension:notificationsList', (extensionId) =>
+  structuredClone(
+    extensionId
+      ? extensionNotifications.filter((item) => item.extensionId === extensionId)
+      : extensionNotifications
+  )
+)
+handle('extension:notificationsSummary', () => extensionNotificationSummary())
+handle('extension:notificationsMarkRead', (payload = {}) => {
+  let changed = 0
+  for (const item of extensionNotifications) {
+    const matches =
+      payload.all || payload.id === item.id || payload.extensionId === item.extensionId
+    if (matches && !item.read) {
+      item.read = true
+      item.updatedAt = fixtureNowMs
+      changed += 1
+    }
+  }
+  return { changed }
+})
+handle('extension:notificationsClear', (extensionId) => {
+  const removed = extensionNotifications.filter(
+    (item) => !extensionId || item.extensionId === extensionId
+  ).length
+  if (!extensionId) extensionNotifications.splice(0, extensionNotifications.length)
+  else {
+    for (let index = extensionNotifications.length - 1; index >= 0; index -= 1) {
+      if (extensionNotifications[index].extensionId === extensionId) {
+        extensionNotifications.splice(index, 1)
+      }
+    }
+  }
+  return { removed }
+})
 let groupExitMonitorState = {
   enabled: connected,
   events: [groupExitEvent],
@@ -1182,6 +1460,13 @@ handle('knowledge:getStatus', () => ({
   shmBytes: 0
 }))
 handle('knowledge:startIndex', () => ({ success: true }))
+handle('image-text-index:count', () => ({
+  totalImageMessages: 2,
+  scannedConversations: 3,
+  failedConversations: 0,
+  typeColumn: 'local_type',
+  durationMs: 1
+}))
 handle('knowledge:search', () => ({
   source: 'knowledge',
   state: 'ready',
@@ -1207,6 +1492,65 @@ handle('ai-search:getProviderStatus', () => ({ configured: true, requiresConsent
 handle('ai-search:authorizeExternalProvider', () => ({ success: true }))
 handle('ai-search:run', (request) => aiSearchResult(request))
 handle('ai-search:cancel', () => ({ cancelled: true }))
+handle('ask-wechat:getConfig', () => ({ queryAgentEnabled: true }))
+handle('ask-wechat:query', (request) => {
+  if (!uiRedesignDemo) {
+    return {
+      engine: 'legacy',
+      status: 'legacy',
+      reason: 'runtime_error',
+      result: aiSearchResult(request.legacy || request)
+    }
+  }
+  const demoResult = aiSearchResult(request)
+  const evidence = demoResult.evidence.map((item) => {
+    const message = fixture.messages['group-regular-md5'].find(
+      (candidate) => candidate.id === item.messageId
+    )
+    return {
+      citationId: item.id,
+      source: 'query_messages',
+      messageType: '普通文本',
+      ...item,
+      conversationName: '北辰项目交流群',
+      messageRef: Buffer.from(
+        JSON.stringify({ c: 'group-regular-md5', m: item.messageId })
+      ).toString('base64url'),
+      timestamp: message.createTime * 1000
+    }
+  })
+  return {
+    engine: 'query-agent',
+    status: 'answered',
+    answer: demoResult.answer,
+    evidence,
+    stats: {
+      reads: {
+        messageCount: 16,
+        matchedCount: 8,
+        overviewSourceCount: 0,
+        evidenceCount: evidence.length
+      },
+      scope: { kind: 'all', label: '所有聊天记录' },
+      modelCallCount: 1,
+      toolCallCount: 2,
+      tools: ['query_messages', 'search_messages'],
+      totalMs: 640,
+      outcome: 'answered',
+      timings: { modelMs: 410, localQueryMs: 230, totalMs: 640 }
+    },
+    diagnostics: {
+      entry: 'desktop',
+      provider: '本地演示服务',
+      model: '合成演示模型',
+      modelCallCount: 1,
+      toolCallCount: 2,
+      tools: ['query_messages', 'search_messages'],
+      totalMs: 640,
+      outcome: 'answered'
+    }
+  }
+})
 
 handle('report:export', () => {
   const htmlPath = path.join(userData, 'fixture-report.html')

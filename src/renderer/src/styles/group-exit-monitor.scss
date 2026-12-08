@@ -20,6 +20,24 @@
   text-align: center;
 }
 
+.app-shell:not(.is-navigation-compact) .primary-nav-item-badges {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.app-shell:not(.is-navigation-compact) .primary-nav-item-badges .primary-nav-badge {
+  position: static;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 9px;
+  line-height: 18px;
+}
+
 .primary-nav-badge-notification {
   background: var(--wxex-accent, #2563eb);
 }

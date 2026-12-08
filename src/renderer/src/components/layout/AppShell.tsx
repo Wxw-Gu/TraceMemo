@@ -49,6 +49,8 @@ export function AppShell({
   compactMode = false,
   children
 }: AppShellProps): React.ReactElement {
+  const [navigationCompact, setNavigationCompact] = React.useState(compactMode)
+
   React.useEffect(() => {
     document.documentElement.dataset.theme = appearanceTheme
     return () => {
@@ -56,12 +58,33 @@ export function AppShell({
     }
   }, [appearanceTheme])
 
+  React.useEffect(() => {
+    setNavigationCompact(compactMode)
+  }, [compactMode])
+
   const activeItem = PRIMARY_NAV_ITEMS.find((item) => item.id === activePage)
 
   return (
-    <div className={`app-shell theme-${appearanceTheme} ${compactMode ? 'is-compact' : ''}`}>
+    <div
+      className={`app-shell theme-${appearanceTheme} ${navigationCompact ? 'is-navigation-compact' : ''}`}
+    >
       <aside className="app-primary-rail">
-        <BrandLogo />
+        <div className="app-brand-row">
+          <BrandLogo />
+          <span className="app-brand-copy">
+            <strong>TraceMemo</strong>
+            <span>本地智能工作台</span>
+          </span>
+          <button
+            type="button"
+            className="app-sidebar-toggle"
+            onClick={() => setNavigationCompact((value) => !value)}
+            aria-label={navigationCompact ? '展开一级导航' : '收起一级导航'}
+            title={navigationCompact ? '展开侧栏' : '收起侧栏'}
+          >
+            <span aria-hidden>{navigationCompact ? '›' : '‹'}</span>
+          </button>
+        </div>
         <PrimaryNavigation
           activePage={activePage}
           onPageChange={onPageChange}
@@ -86,13 +109,21 @@ export function AppShell({
             selfInfo={selfInfo}
             dbReady={dbReady}
             dbConnecting={dbConnecting}
-            compact
+            compact={navigationCompact}
             onClick={onOpenSettings}
           />
         </div>
       </aside>
       <main className="app-shell-main" aria-label={activeItem?.label || '工作区'}>
-        {children}
+        <header className="app-shell-toolbar">
+          <div className="app-shell-toolbar-status">
+            <span className={`app-shell-connection ${dbReady ? 'is-ready' : ''}`} aria-hidden />
+            <span>
+              {dbReady ? '本地数据已连接' : dbConnecting ? '正在连接本地数据' : '本地数据未连接'}
+            </span>
+          </div>
+        </header>
+        <div className="app-shell-content">{children}</div>
       </main>
     </div>
   )

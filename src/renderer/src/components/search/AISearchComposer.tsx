@@ -36,7 +36,7 @@ export function AISearchComposer({
 }: AISearchComposerProps): React.ReactElement {
   return (
     <form
-      className="relative border-t border-border bg-surface px-[18px] pb-3.5 pt-3 [@media(max-height:820px)]:pb-2.5 [@media(max-height:820px)]:pt-[9px]"
+      className="ai-search-composer relative border-t border-border bg-surface px-[14px] pb-2 pt-2 [@media(max-height:820px)]:pb-1.5 [@media(max-height:820px)]:pt-1.5"
       onSubmit={(event) => {
         event.preventDefault()
         onSubmit()
@@ -51,7 +51,7 @@ export function AISearchComposer({
             <Button
               variant="outline"
               size="sm"
-              className="ml-auto h-6 rounded-full bg-background px-2 text-[10px] text-primary shadow-none"
+              className="ml-auto h-6 rounded-md bg-background px-2 text-[10px] text-primary shadow-none"
             >
               历史提问{history.length ? ` · ${history.length}` : ''}
             </Button>
@@ -118,7 +118,7 @@ export function AISearchComposer({
             event.preventDefault()
             onSubmit()
           }}
-          className="min-h-[56px] min-w-0 flex-1 resize-none bg-background px-2.5 py-2 text-xs leading-[18px]"
+          className="min-h-[38px] min-w-0 flex-1 resize-none bg-background px-2.5 py-1.5 text-xs leading-[18px]"
           placeholder="例如：技术交流群最近讨论了哪些 Windows 性能问题？"
           rows={2}
         />

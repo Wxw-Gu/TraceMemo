@@ -231,7 +231,7 @@ describe('AISearchWorkspace — 搜索范围 / 时间 UI / 真实统计与证据
     expect(screen.queryByText('时间范围')).toBeNull()
     expect(screen.queryByText('不限时间')).toBeNull()
     expect(screen.queryByText('近 30 天')).toBeNull()
-    expect(screen.getByText('时间由问题决定')).toBeTruthy()
+    expect(screen.getAllByText('时间由问题决定').length).toBeGreaterThan(0)
   })
 
   it('Query Agent 关闭时恢复 Legacy 的时间范围控件', async () => {
@@ -417,6 +417,7 @@ describe('AISearchWorkspace — 查询进度与耗时拆解', () => {
         })
     )
     render(<AISearchWorkspace {...makeProps()} />)
+    await userEvent.click(screen.getByRole('button', { name: /^范围：/ }))
     await userEvent.click(screen.getByRole('button', { name: /当前会话/ }))
     await userEvent.type(screen.getByRole('textbox'), '最近聊了什么')
     await userEvent.click(screen.getByRole('button', { name: /开始分析/ }))

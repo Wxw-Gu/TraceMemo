@@ -390,7 +390,7 @@ describe('AISearchWorkspace cache privacy boundary', () => {
 
     await userEvent.type(screen.getByRole('textbox'), '同步时也要能分析')
     // 等状态真的落地（同步中）再点，否则测的是"状态还没到"的竞态而不是产品行为。
-    await screen.findByText('Knowledge 可用 · 正在追新')
+    await screen.findByText('知识库 · 可用 · 正在追新')
     // 同步中**不允许**禁用提问：按钮必须可用，文案也不能变成"暂不可分析"。
     const button = screen.getByRole('button', { name: /开始分析/ })
     expect(button).toBeEnabled()

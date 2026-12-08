@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { aiSearchIntentLabel, aiSearchRangeStart } from '../../../../shared/ai-search'
 import type {
   AiSearchPipelineResult,
@@ -81,16 +81,28 @@ export function AISearchWorkspace({
   const [stage, setStage] = useState<SearchStage>('idle')
   const [answer, setAnswer] = useState('')
   const [analysisError, setAnalysisError] = useState('')
-  const [messageCount, setMessageCount] = useState(0)
+  const [, setMessageCount] = useState(0)
   const [senderNames, setSenderNames] = useState<Record<string, string>>({})
   const [cachedAt, setCachedAt] = useState(0)
   const [searchTrace, setSearchTrace] = useState<SearchTrace | null>(null)
   const [searchDetailsOpen, setSearchDetailsOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [scopePanelOpen, setScopePanelOpen] = useState(false)
+  const [evidencePanelOpen, setEvidencePanelOpen] = useState(false)
+  const [evidencePanelCollapsed, setEvidencePanelCollapsed] = useState(false)
   const [debugEnabled, setDebugEnabled] = useState(false)
   const [debugPanelOpen, setDebugPanelOpen] = useState(false)
   const [debugEntries, setDebugEntries] = useState<string[]>([])
   const [appLogPath, setAppLogPath] = useState('')
+  // 筛选面板是覆盖式浮层，Esc 必须能关掉，否则键盘用户只能靠再点一次按钮。
+  useEffect(() => {
+    if (!scopePanelOpen) return undefined
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setScopePanelOpen(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [scopePanelOpen])
   const composerRef = useRef<HTMLTextAreaElement>(null)
   /** Query Agent 主路径的当前请求 id（它不走 useAiSearchRun，需要自己的失效判断）。 */
   const askRequestRef = useRef('')
@@ -913,72 +925,72 @@ export function AISearchWorkspace({
           {askStats ? (
             <>
               <p>已生成回答</p>
-              <div className="ai-search-trace" aria-label="本次查询真实统计">
-                {formatAskWechatStats(askStats).map((chip) => (
-                  <span key={chip}>{chip}</span>
-                ))}
-                {askWechatToolLabels(askStats.tools).map((label) => (
-                  <span key={label}>能力：{label}</span>
-                ))}
-                {/* 与 Legacy 同一措辞：Host 侧已把无法对应证据的引用从正文移除。
+              <details className="ai-search-details ai-search-run-details">
+                <summary>本次查询详情</summary>
+                <div className="ai-search-trace" aria-label="本次查询真实统计">
+                  {formatAskWechatStats(askStats).map((chip) => (
+                    <span key={chip}>{chip}</span>
+                  ))}
+                  {askWechatToolLabels(askStats.tools).map((label) => (
+                    <span key={label}>能力：{label}</span>
+                  ))}
+                  {/* 与 Legacy 同一措辞：Host 侧已把无法对应证据的引用从正文移除。
                     这里只做告知，不把它渲染成可点击的引用。 */}
-                {askInvalidCitationIds.length > 0 && (
-                  <span data-testid="query-invalid-citations">
-                    已移除无效引用：{askInvalidCitationIds.join('、')}
-                  </span>
-                )}
-              </div>
-              {/* 耗时拆解：把总耗时还原成"AI 花了多少 / 本地查询花了多少"。
-                  普通 UI 只出现这三个用户能理解的名字，不出现 firstModelMs / toolTotalMs
-                  这类工程字段；逐次调用的细节只在 dev 模式展开，供排障用。 */}
-              {askStats.timings && (
-                <div className="ai-search-trace" aria-label="本次查询耗时拆解">
-                  <span data-testid="query-timing-total">
-                    总耗时 {formatDuration(askStats.timings.totalMs)}
-                  </span>
-                  <span data-testid="query-timing-model">
-                    AI {formatDuration(askStats.timings.modelMs)}
-                  </span>
-                  <span data-testid="query-timing-local">
-                    本地查询 {formatDuration(askStats.timings.localQueryMs)}
-                  </span>
-                  {import.meta.env.DEV && (
-                    <span data-testid="query-timing-dev-detail">
-                      dev 逐次调用：AI [
-                      {askStats.timings.modelDurationsMs?.map((v) => Math.round(v)).join(', ') ||
-                        '-'}
-                      ] ms · 本地 [
-                      {askStats.timings.toolDurationsMs?.map((v) => Math.round(v)).join(', ') ||
-                        '-'}
-                      ] ms
+                  {askInvalidCitationIds.length > 0 && (
+                    <span data-testid="query-invalid-citations">
+                      已移除无效引用：{askInvalidCitationIds.join('、')}
                     </span>
                   )}
                 </div>
-              )}
+                {/* 耗时拆解：把总耗时还原成"AI 花了多少 / 本地查询花了多少"。
+                  普通 UI 只出现这三个用户能理解的名字，不出现 firstModelMs / toolTotalMs
+                  这类工程字段；逐次调用的细节只在 dev 模式展开，供排障用。 */}
+                {askStats.timings && (
+                  <div className="ai-search-trace" aria-label="本次查询耗时拆解">
+                    <span data-testid="query-timing-total">
+                      总耗时 {formatDuration(askStats.timings.totalMs)}
+                    </span>
+                    <span data-testid="query-timing-model">
+                      AI {formatDuration(askStats.timings.modelMs)}
+                    </span>
+                    <span data-testid="query-timing-local">
+                      本地查询 {formatDuration(askStats.timings.localQueryMs)}
+                    </span>
+                    {import.meta.env.DEV && (
+                      <span data-testid="query-timing-dev-detail">
+                        dev 逐次调用：AI [
+                        {askStats.timings.modelDurationsMs?.map((v) => Math.round(v)).join(', ') ||
+                          '-'}
+                        ] ms · 本地 [
+                        {askStats.timings.toolDurationsMs?.map((v) => Math.round(v)).join(', ') ||
+                          '-'}
+                        ] ms
+                      </span>
+                    )}
+                  </div>
+                )}
+              </details>
             </>
           ) : (
             <>
               <p>
-                知识库已收录 {messageCount.toLocaleString()} 条消息 →{' '}
-                {cachedAt
-                  ? `缓存中保留 ${evidenceCollection.length} 条 Evidence`
-                  : searchTrace?.retrievedEvidence !== undefined
-                    ? `读取 ${searchTrace.retrievedEvidence} 条范围消息`
-                    : `读取 ${evidence.length} 条消息`}{' '}
-                → {evidence.length} 条 Evidence → 已生成回答{cachedAt ? ' · 已使用缓存' : ''}
+                已根据 {evidence.length} 条原始消息生成回答{cachedAt ? ' · 已使用缓存' : ''}
               </p>
-              {searchTrace &&
-                (() => {
-                  const overview = formatSearchTraceOverview(searchTrace)
-                  return (
-                    <div className="ai-search-trace" aria-label="本次检索追踪">
-                      <span>总耗时 {overview.totalDuration}</span>
-                      <span>本地检索 {overview.knowledgeDuration}</span>
-                      <span>AI {overview.aiDuration}</span>
-                      <span>上下文 {overview.contextEvidence}</span>
-                    </div>
-                  )
-                })()}
+              <details className="ai-search-details ai-search-run-details">
+                <summary>本次查询详情</summary>
+                {searchTrace &&
+                  (() => {
+                    const overview = formatSearchTraceOverview(searchTrace)
+                    return (
+                      <div className="ai-search-trace" aria-label="本次检索追踪">
+                        <span>总耗时 {overview.totalDuration}</span>
+                        <span>本地检索 {overview.knowledgeDuration}</span>
+                        <span>AI {overview.aiDuration}</span>
+                        <span>上下文 {overview.contextEvidence}</span>
+                      </div>
+                    )
+                  })()}
+              </details>
             </>
           )}
           {renderSearchDetails()}
@@ -1017,10 +1029,6 @@ export function AISearchWorkspace({
         </div>
       </div>
       <section className="ai-search-summary-block">
-        <div className="ai-search-section-heading">
-          <span />
-          摘要
-        </div>
         <div className="ai-search-answer">
           {renderMarkdown(answer, {
             evidenceCount: evidence.length,
@@ -1103,28 +1111,87 @@ export function AISearchWorkspace({
     </div>
   )
 
+  const scopeDisplayLabel =
+    scope === 'global'
+      ? '全部聊天'
+      : scope === 'groups'
+        ? '群聊'
+        : scope === 'contacts'
+          ? '单聊'
+          : scope === 'selected'
+            ? `指定会话 · ${selectedConversationIds.length}`
+            : activeContact
+              ? contactLabel(activeContact)
+              : '当前会话'
+
   return (
     <div className="ai-search-workspace">
       <header className="ai-search-header">
-        <div>
-          <span className="ai-search-kicker">TraceMemo 本地搜索</span>
-          <h1>问问你的微信</h1>
-          <p>在本地聊天记录中提炼主题、结论和可追溯证据</p>
+        <div className="ai-search-title-block">
+          <h1>问问微信</h1>
+        </div>
+        <div className="ai-search-filter-strip" aria-label="当前查询范围">
+          <button
+            type="button"
+            className="ai-search-filter-button"
+            aria-label={`范围：${scopeDisplayLabel}`}
+            aria-expanded={scopePanelOpen}
+            aria-controls="ai-search-scope-panel"
+            onClick={() => setScopePanelOpen((open) => !open)}
+          >
+            <span aria-hidden>⌕</span>
+            {scopeDisplayLabel}
+          </button>
+          <span className="ai-search-filter-chip">
+            {queryAgentEnabled ? '时间由问题决定' : RANGE_LABELS[range]}
+          </span>
+          <button
+            type="button"
+            className="ai-search-advanced-filter"
+            onClick={() => setScopePanelOpen((open) => !open)}
+          >
+            高级筛选
+          </button>
         </div>
         <div className="ai-search-header-actions">
-          <div className="ai-search-knowledge-pill">
-            <span className="ai-search-knowledge-dot" aria-hidden />
-            Knowledge {knowledgeStateLabel(knowledgeStatus)}
-          </div>
-          <div className="ai-search-model-status">
-            <span className={aiModelConfig.configured ? 'ready' : 'warning'} />
-            <span>{modelLabel}</span>
-            {!aiModelConfig.configured && (
-              <Button variant="link" size="sm" onClick={onOpenAISettings}>
-                配置模型
-              </Button>
-            )}
-          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ai-search-inspector-button"
+            aria-expanded={!evidencePanelCollapsed}
+            aria-controls="ai-search-evidence-panel"
+            onClick={() => {
+              setEvidencePanelCollapsed(false)
+              setEvidencePanelOpen((open) => !open)
+            }}
+          >
+            证据{visibleEvidence.length ? ` · ${visibleEvidence.length}` : ''}
+          </Button>
+          <details className="ai-search-status-details">
+            <summary>
+              <span className="ai-search-knowledge-dot" aria-hidden />
+              知识库 · {knowledgeStateLabel(knowledgeStatus)}
+            </summary>
+            <div className="ai-search-status-popover">
+              <span className={aiModelConfig.configured ? 'ready' : 'warning'} />
+              <span>{modelLabel}</span>
+              {!aiModelConfig.configured && (
+                <Button variant="link" size="sm" onClick={onOpenAISettings}>
+                  配置模型
+                </Button>
+              )}
+              {knowledgeStatus?.state === 'unavailable' && (
+                <Button
+                  variant="link"
+                  size="sm"
+                  disabled={syncStarting}
+                  onClick={() => void startKnowledgeSync()}
+                >
+                  {syncStarting ? '启动中…' : '建立本地知识库'}
+                </Button>
+              )}
+            </div>
+          </details>
           {debugEnabled && (
             <Button
               variant="outline"
@@ -1162,7 +1229,18 @@ export function AISearchWorkspace({
         </section>
       )}
       <div className="ai-search-grid">
-        <aside className="ai-search-scope-panel">
+        {scopePanelOpen && (
+          <div
+            className="ai-search-scope-backdrop"
+            aria-hidden
+            onClick={() => setScopePanelOpen(false)}
+          />
+        )}
+        <aside
+          id="ai-search-scope-panel"
+          className={`ai-search-scope-panel ${scopePanelOpen ? 'is-responsive-open' : ''}`}
+          hidden={!scopePanelOpen}
+        >
           <section className="ai-search-filter-section">
             <span className="ai-search-field-label">搜索范围</span>
             <div className="ai-search-secondary-menu">
@@ -1500,6 +1578,7 @@ export function AISearchWorkspace({
           />
         </main>
         <AISearchEvidencePanel
+          className={`${evidencePanelOpen ? 'is-responsive-open' : ''} ${evidencePanelCollapsed ? 'is-collapsed' : ''}`}
           evidence={visibleEvidence}
           collectionCount={evidenceCollection.length}
           selectedEvidence={selectedEvidence}
@@ -1509,6 +1588,10 @@ export function AISearchWorkspace({
           onFocusEvidence={focusEvidence}
           onJumpToEvidence={jumpToEvidence}
           onLoadMoreEvidence={loadMoreEvidence}
+          onClose={() => {
+            setEvidencePanelCollapsed(true)
+            setEvidencePanelOpen(false)
+          }}
           setEvidenceCardRef={setEvidenceCardRef}
         />
       </div>
