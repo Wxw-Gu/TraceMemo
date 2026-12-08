@@ -2,7 +2,9 @@ import { createHash } from 'crypto'
 import { Wcdb4Client } from './wcdb4-client'
 import {
   createDefaultAudioDecoderRegistry,
-  type EncodedVoiceSource
+  detectVoiceCodec,
+  type EncodedVoiceSource,
+  type VoiceAudioCodec
 } from './voice-pipeline/audio-decoder'
 import { voiceAccountIdentity, voiceMessageIdentity } from './voice-pipeline/voice-message-identity'
 
@@ -16,7 +18,7 @@ export interface ResolvedPcmAudio {
   pcm: Buffer
   sampleRate: number
   channels: number
-  codec: 'silk'
+  codec: VoiceAudioCodec
   sourceHash: string
 }
 
@@ -134,9 +136,10 @@ export class VoiceService {
         continue
       }
       try {
+        const codec = detectVoiceCodec(silkData)
         const decoded = await this.decoderRegistry.decode({
           data: silkData,
-          codec: 'silk',
+          codec,
           sourceHash: createHash('sha256').update(silkData).digest('hex')
         })
         const wavData = this.createWavBuffer(
@@ -147,12 +150,12 @@ export class VoiceService {
         const data = wavData.toString('base64')
         const cacheKey = this.buildCacheKey(reference)
         this.voiceCache.set(cacheKey, data)
-        this.pcmCache.set(cacheKey, { ...decoded, codec: 'silk' })
+        this.pcmCache.set(cacheKey, { ...decoded, codec })
         results[index] = { success: true, data }
       } catch (error) {
         results[index] = {
           success: false,
-          error: error instanceof Error ? error.message : 'Silk 解码失败'
+          error: error instanceof Error ? error.message : '语音解码失败'
         }
       }
     }
@@ -187,12 +190,15 @@ export class VoiceService {
 
     try {
       const decoded = await this.decoderRegistry.decode(sourceResult.source)
-      const audio: ResolvedPcmAudio = { ...decoded, codec: 'silk' }
+      const audio: ResolvedPcmAudio = {
+        ...decoded,
+        codec: detectVoiceCodec(sourceResult.source.data)
+      }
       this.pcmCache.set(cacheKey, audio)
       return { success: true, audio }
     } catch (error) {
       console.error('[VoiceService] audio decode failed:', error)
-      return { success: false, error: error instanceof Error ? error.message : 'Silk 解码失败' }
+      return { success: false, error: error instanceof Error ? error.message : '语音解码失败' }
     }
   }
 
@@ -221,7 +227,7 @@ export class VoiceService {
       success: true,
       source: {
         data: silkData,
-        codec: 'silk',
+        codec: detectVoiceCodec(silkData),
         sourceHash: createHash('sha256').update(silkData).digest('hex')
       }
     }

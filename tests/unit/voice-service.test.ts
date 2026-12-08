@@ -113,4 +113,33 @@ describe('VoiceService batch lookup', () => {
     expect([...firstCache.keys()][0]).not.toBe([...secondCache.keys()][0])
     expect(client.getVoiceDataBatch).toHaveBeenCalledTimes(2)
   })
+
+  it('routes #!OPUS_RAW_V1 payloads to the opus decoder and caches the resolved codec', async () => {
+    const silentFrame = Buffer.from([0xf8, 0xff, 0xfe])
+    const len = Buffer.alloc(2)
+    len.writeUInt16LE(silentFrame.length, 0)
+    const opusBlob = Buffer.concat([
+      Buffer.from('#!OPUS_RAW_V1', 'latin1'),
+      Buffer.from([0x02, 0x01, 0x00]),
+      len,
+      silentFrame
+    ])
+    const getVoiceDataBatch = vi
+      .fn()
+      .mockResolvedValue([{ success: true, hex: opusBlob.toString('hex') }])
+    const service = new VoiceService({ getVoiceDataBatch } as never, '/accounts/fixture-opus')
+
+    const [batchResult] = await service.resolveVoices([
+      { sessionId: 'session', localId: 12, createTime: 200, svrId: '2000' }
+    ])
+    expect(batchResult.success).toBe(true)
+
+    const pcmResult = await service.resolvePcm('session', 12, 200, '2000')
+    expect(pcmResult.success).toBe(true)
+    if (pcmResult.success) {
+      expect(pcmResult.audio.codec).toBe('opus')
+      expect(pcmResult.audio.sampleRate).toBe(16_000)
+      expect(pcmResult.audio.pcm.length).toBe(320 * 2)
+    }
+  })
 })

@@ -13,6 +13,11 @@ import {
   findSilkWasmRuntimeLocation,
   getSilkWasmRuntimeLocations
 } from '../../src/main/voice-service'
+import {
+  OpusAudioDecoder,
+  detectVoiceCodec,
+  splitWxOpusFrames
+} from '../../src/main/voice-pipeline/audio-decoder'
 
 function writeWasm(packagePath: string): void {
   mkdirSync(join(packagePath, 'lib'), { recursive: true })
@@ -45,5 +50,70 @@ describe('silk-wasm runtime discovery', () => {
         packagePath: join(appPath, 'node_modules', 'silk-wasm')
       })
     ])
+  })
+})
+
+function buildWxOpusPayload(frames: Buffer[]): Buffer {
+  const header = Buffer.concat([Buffer.from('#!OPUS_RAW_V1', 'latin1'), Buffer.from([0x02, 0x01, 0x00])])
+  const parts: Buffer[] = [header]
+  for (const frame of frames) {
+    const length = Buffer.alloc(2)
+    length.writeUInt16LE(frame.length, 0)
+    parts.push(length, frame)
+  }
+  return Buffer.concat(parts)
+}
+
+describe('voice codec detection and Opus decoding', () => {
+  it('detects opus and silk headers with or without leading 0x02 byte', () => {
+    expect(detectVoiceCodec(Buffer.from('#!OPUS_RAW_V1\x02\x01\x00', 'latin1'))).toBe('opus')
+    expect(detectVoiceCodec(Buffer.from('\x02#!SILK_V3\x10\x00', 'latin1'))).toBe('silk')
+    expect(detectVoiceCodec(Buffer.from('#!SILK_V3\x10\x00', 'latin1'))).toBe('silk')
+    expect(detectVoiceCodec(Buffer.from([0x00, 0x01]))).toBe('silk')
+  })
+
+  it('splits length-prefixed Opus frames with 3-byte DTX packets and stops on invalid tails', () => {
+    const dtxFrame = Buffer.from([0xb8, 0xff, 0xfe])
+    const largerFrame = Buffer.from([0xb8, 0x01, 0x02, 0x03, 0x04, 0x05])
+    const expectedFrames = [
+      ...Array.from({ length: 6 }, () => dtxFrame),
+      largerFrame,
+      Buffer.from([0xf8, 0xff, 0xfe])
+    ]
+    const withTrailingByte = Buffer.concat([buildWxOpusPayload(expectedFrames), Buffer.from([0x01])])
+    expect(splitWxOpusFrames(withTrailingByte)).toEqual(expectedFrames)
+
+    const withZeroLengthTerminator = Buffer.concat([
+      buildWxOpusPayload([dtxFrame]),
+      Buffer.from([0x00, 0x00, 0x03, 0x00, 0xb8, 0xff, 0xfe])
+    ])
+    expect(splitWxOpusFrames(withZeroLengthTerminator)).toEqual([dtxFrame])
+
+    const withTruncatedFrame = Buffer.concat([
+      buildWxOpusPayload([dtxFrame]),
+      Buffer.from([0x10, 0x00, 0xb8, 0xff])
+    ])
+    expect(splitWxOpusFrames(withTruncatedFrame)).toEqual([dtxFrame])
+  })
+
+  it('decodes #!OPUS_RAW_V1 streams containing 3-byte DTX packets to 16kHz mono PCM', async () => {
+    const dtxFrame = Buffer.from([0xb8, 0xff, 0xfe])
+    const celtSilentFrame = Buffer.from([0xf8, 0xff, 0xfe])
+    const frames = [
+      ...Array.from({ length: 6 }, () => dtxFrame),
+      celtSilentFrame,
+      celtSilentFrame
+    ]
+    const payload = buildWxOpusPayload(frames)
+    const decoded = await new OpusAudioDecoder().decode({
+      data: payload,
+      codec: 'opus',
+      sourceHash: 'fixture-opus-hash'
+    })
+
+    expect(decoded.sampleRate).toBe(16_000)
+    expect(decoded.channels).toBe(1)
+    expect(decoded.sourceHash).toBe('fixture-opus-hash')
+    expect(decoded.pcm.length).toBe(frames.length * 320 * 2)
   })
 })

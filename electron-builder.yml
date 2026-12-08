@@ -17,6 +17,8 @@ asarUnpack:
   - resources/**
   - node_modules/ffmpeg-static/**
   - node_modules/silk-wasm/**
+  # Opus 语音（#!OPUS_RAW_V1）走纯 wasm 解码，ESM 包在 asar 内 require 不稳定，直接 unpack。
+  - node_modules/opus-decoder/**
   - node_modules/sherpa-onnx-node/**
   - node_modules/sherpa-onnx-*/**
   # System OCR（@napi-rs/system-ocr）的 native binding 必须 unpacked，否则

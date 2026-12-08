@@ -54,6 +54,25 @@ function validateSilkWasmRuntime(runtimeResources) {
   }
 }
 
+function validateOpusDecoderRuntime(runtimeResources) {
+  const packagePath = path.join(
+    runtimeResources,
+    'app.asar.unpacked',
+    'node_modules',
+    'opus-decoder'
+  )
+  const requiredFiles = [
+    path.join(packagePath, 'package.json'),
+    path.join(packagePath, 'index.js'),
+    path.join(packagePath, 'src', 'OpusDecoder.js'),
+    path.join(packagePath, 'src', 'EmscriptenWasm.js')
+  ]
+  const missingFiles = requiredFiles.filter((filePath) => !existsSync(filePath))
+  if (missingFiles.length > 0) {
+    throw new Error(`Missing unpacked opus-decoder runtime: ${missingFiles.join(', ')}`)
+  }
+}
+
 function validateFfmpegRuntime(
   runtimeResources,
   platform = process.platform,
@@ -838,6 +857,7 @@ exports.default = async function afterPack(context) {
   validateReaderSkillRuntime(runtimeResources)
   validateExtensionTemplates(runtimeResources)
   validateSilkWasmRuntime(runtimeResources)
+  validateOpusDecoderRuntime(runtimeResources)
   const ffmpegPath = validateFfmpegRuntime(runtimeResources, context.electronPlatformName)
   validateElectronMainBinary(
     context.appOutDir,
@@ -890,6 +910,7 @@ exports.validateAsarRuntimeDependencies = validateAsarRuntimeDependencies
 exports.validateReaderSkillRuntime = validateReaderSkillRuntime
 exports.validateFfmpegRuntime = validateFfmpegRuntime
 exports.validateSilkWasmRuntime = validateSilkWasmRuntime
+exports.validateOpusDecoderRuntime = validateOpusDecoderRuntime
 exports.validateSherpaRuntime = validateSherpaRuntime
 exports.validateSystemOcrRuntime = validateSystemOcrRuntime
 exports.validateKoffiRuntime = validateKoffiRuntime

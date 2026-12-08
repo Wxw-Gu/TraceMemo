@@ -53,6 +53,7 @@ function createBuilderConfig({ edition, stageRoot, buildOutput, outputRoot, appV
       'resources/**',
       'node_modules/ffmpeg-static/**',
       'node_modules/silk-wasm/**',
+      'node_modules/opus-decoder/**',
       'node_modules/sherpa-onnx-node/**',
       'node_modules/sherpa-onnx-*/**',
       'node_modules/@napi-rs/system-ocr/**',

@@ -66,6 +66,7 @@ specifiers:
   jsonrepair: ^3.15.0
   koffi: ^3.1.0
   openai: ^6.10.0
+  opus-decoder: ^0.7.12
   parse5: ^8.0.0
   pinyin-pro: ^3.26.0
   postcss: ^8.5.26
@@ -123,6 +124,7 @@ dependencies:
   jsonrepair: 3.15.0
   koffi: 3.1.0
   openai: 6.10.0
+  opus-decoder: 0.7.12
   parse5: 8.0.1
   pinyin-pro: 3.29.3
   qrcode: 1.5.4
@@ -1155,6 +1157,10 @@ packages:
     os: [win32]
     dev: true
     optional: true
+
+  /@eshaz/web-worker/1.2.2:
+    resolution: {integrity: sha512-WxXiHFmD9u/owrzempiDlBB1ZYqiLnm9s6aPc8AlFQalq2tKmqdmMr9GXOupDgzXtqnBipj8Un0gkIm7Sjf8mw==}
+    dev: false
 
   /@eslint-community/eslint-utils/4.9.0_eslint@9.39.1:
     resolution: {integrity: sha512-ayVFHdtZ+hsq1t2Dy24wCmGXGe4q9Gu3smhLYALJrr473ZH27MsnSL+LKUlimp4BWJqMDMLmPpx/Q9R3OAlL4g==}
@@ -3488,6 +3494,13 @@ packages:
       convert-source-map: 2.0.0
       tinyrainbow: 3.1.1
     dev: true
+
+  /@wasm-audio-decoders/common/9.0.7:
+    resolution: {integrity: sha512-WRaUuWSKV7pkttBygml/a6dIEpatq2nnZGFIoPTc5yPLkxL6Wk4YaslPM98OPQvWacvNZ+Py9xROGDtrFBDzag==}
+    dependencies:
+      '@eshaz/web-worker': 1.2.2
+      simple-yenc: 1.0.4
+    dev: false
 
   /@xmldom/xmldom/0.8.11:
     resolution: {integrity: sha512-cQzWCtO6C8TQiYl1ruKNn2U6Ao4o4WBBcbL61yJl84x+j5sOWWFU9X7DpND8XZG3daDppSsigMdfAIl2upQBRw==}
@@ -6762,6 +6775,12 @@ packages:
       word-wrap: 1.2.5
     dev: true
 
+  /opus-decoder/0.7.12:
+    resolution: {integrity: sha512-6zpHFDi/MhYvMwyYiuJPqJ2lcRkfm7wHblSvT3lUtx/kLvHkunoe/rhTn1dLKxqVGLeQj3gQi7CnR0N2p3RuOg==}
+    dependencies:
+      '@wasm-audio-decoders/common': 9.0.7
+    dev: false
+
   /ora/5.4.1:
     resolution: {integrity: sha512-5b6Y85tPxZZ7QytO+BQzysW31HJku27cRIlkbAXaNx+BdcVi+LlRFmVXzeF6a7JCwJpyw5c4b+YSVImQIrBpuQ==}
     engines: {node: '>=10'}
@@ -7701,6 +7720,10 @@ packages:
     dependencies:
       semver: 7.7.3
     dev: true
+
+  /simple-yenc/1.0.4:
+    resolution: {integrity: sha512-5gvxpSd79e9a3V4QDYUqnqxeD4HGlhCakVpb6gMnDD7lexJggSBJRBO5h52y/iJrdXRilX9UCuDaIJhSWm5OWw==}
+    dev: false
 
   /slice-ansi/3.0.0:
     resolution: {integrity: sha512-pSyv7bSTC7ig9Dcgbw9AuRNUb5k5V6oDudjZoMBSr13qpLBG7tB+zgCkARjq7xIUgdz5P1Qe8u+rSGdouOOIyQ==}
