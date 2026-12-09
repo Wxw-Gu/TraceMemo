@@ -129,6 +129,10 @@ interface ConversationMultiSelectProps {
   emptyHint?: string
   /** 触发器上的说明文案，两个页面语义不同，必须各自写清楚。 */
   triggerLabel?: string
+  /** 摘要展示口径：`messages` 显示消息条数；`breakdown` 显示群聊/联系人数量分布。 */
+  summaryMode?: 'messages' | 'breakdown'
+  /** 是否在文档流内展开下拉面板（避免浮层遮挡下方提示与保存按钮）。 */
+  inlinePanel?: boolean
 }
 
 /** 选择状态由父组件持有：两个页面的语义不同（单次查询 vs 长期索引），组件不持久化。 */
@@ -138,14 +142,36 @@ export function ConversationMultiSelect({
   onChange,
   disabled,
   emptyHint = '没有匹配的会话',
-  triggerLabel = '选择会话'
+  triggerLabel = '选择会话',
+  summaryMode = 'messages',
+  inlinePanel = false
 }: ConversationMultiSelectProps): React.ReactElement {
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState('')
   const [sortMode, setSortMode] = React.useState<ConversationSortMode>('messages-desc')
   const [typeFilter, setTypeFilter] = React.useState<ConversationTypeFilter>('all')
   const [onlySelected, setOnlySelected] = React.useState(false)
+  const containerRef = React.useRef<HTMLDivElement | null>(null)
   const scrollRef = React.useRef<HTMLDivElement | null>(null)
+
+  React.useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (event: MouseEvent): void => {
+      if (inlinePanel) return
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [inlinePanel, open])
 
   const selectedSet = React.useMemo(() => new Set(selectedIds), [selectedIds])
   const visible = React.useMemo(
@@ -159,6 +185,20 @@ export function ConversationMultiSelect({
   const summary = React.useMemo(
     () => summarizeSelection(options, selectedIds),
     [options, selectedIds]
+  )
+  const breakdown = React.useMemo(() => {
+    let groups = 0
+    let users = 0
+    for (const option of options) {
+      if (!selectedSet.has(option.conversationId)) continue
+      if (option.type === 'group') groups += 1
+      else users += 1
+    }
+    return { groups, users }
+  }, [options, selectedSet])
+  const hasVisibleSelected = React.useMemo(
+    () => visible.some((option) => selectedSet.has(option.conversationId)),
+    [selectedSet, visible]
   )
 
   const toggle = React.useCallback(
@@ -177,6 +217,11 @@ export function ConversationMultiSelect({
     onChange(Array.from(next))
   }, [onChange, selectedIds, visible])
 
+  const deselectVisible = React.useCallback((): void => {
+    const visibleIds = new Set(visible.map((option) => option.conversationId))
+    onChange(selectedIds.filter((id) => !visibleIds.has(id)))
+  }, [onChange, selectedIds, visible])
+
   const virtualize = visible.length > VIRTUALIZE_THRESHOLD
   const virtualizer = useVirtualizer({
     count: virtualize ? visible.length : 0,
@@ -189,8 +234,14 @@ export function ConversationMultiSelect({
     ? `已选 ${summary.conversations} 个会话`
     : triggerLabel
 
+  const triggerMetaText = !summary.conversations
+    ? '未选择'
+    : summaryMode === 'breakdown'
+      ? `${breakdown.groups} 个群聊 · ${breakdown.users} 个联系人`
+      : `${summary.unknownCount ? '至少 ' : ''}${summary.messages.toLocaleString()} 条消息`
+
   return (
-    <div className="conversation-multi-select">
+    <div className="conversation-multi-select" ref={containerRef}>
       <button
         type="button"
         className={cn('cms-trigger', open && 'is-open')}
@@ -200,15 +251,20 @@ export function ConversationMultiSelect({
         onClick={() => setOpen((value) => !value)}
       >
         <span className="cms-trigger-label">{triggerText}</span>
-        <span className="cms-trigger-count">
-          {summary.conversations
-            ? `${summary.unknownCount ? '至少 ' : ''}${summary.messages.toLocaleString()} 条消息`
-            : '未选择'}
+        <span className="cms-trigger-right">
+          <span className="cms-trigger-count">{triggerMetaText}</span>
+          <span className="cms-trigger-chevron" aria-hidden="true">
+            ▾
+          </span>
         </span>
       </button>
 
       {open ? (
-        <div className="cms-panel" role="dialog" aria-label="选择会话">
+        <div
+          className={cn('cms-panel', inlinePanel && 'is-inline')}
+          role="dialog"
+          aria-label="选择会话"
+        >
           <div className="cms-toolbar">
             <input
               className="cms-search"
@@ -261,8 +317,21 @@ export function ConversationMultiSelect({
               )
             })}
             <span className="cms-filter-spacer" />
-            <button type="button" className="cms-link" onClick={selectVisible}>
+            <button
+              type="button"
+              className="cms-link"
+              onClick={selectVisible}
+              disabled={!visible.length}
+            >
               选择当前结果
+            </button>
+            <button
+              type="button"
+              className="cms-link"
+              onClick={deselectVisible}
+              disabled={!hasVisibleSelected}
+            >
+              取消当前
             </button>
             <button
               type="button"
@@ -317,10 +386,19 @@ export function ConversationMultiSelect({
 
           <div className="cms-footer">
             <span>
-              已选 {summary.conversations} 个 · 共{' '}
-              {summary.unknownCount ? '至少 ' : ''}
-              {summary.messages.toLocaleString()} 条消息
-              {summary.unknownCount ? ` · ${summary.unknownCount} 个会话数量未知` : ''}
+              {summaryMode === 'breakdown' ? (
+                <>
+                  已选 {summary.conversations} 个会话（{breakdown.groups} 个群聊 ·{' '}
+                  {breakdown.users} 个联系人）
+                </>
+              ) : (
+                <>
+                  已选 {summary.conversations} 个 · 共{' '}
+                  {summary.unknownCount ? '至少 ' : ''}
+                  {summary.messages.toLocaleString()} 条消息
+                  {summary.unknownCount ? ` · ${summary.unknownCount} 个会话数量未知` : ''}
+                </>
+              )}
             </span>
             <button type="button" className="cms-link" onClick={() => setOpen(false)}>
               完成

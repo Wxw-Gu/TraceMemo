@@ -98,12 +98,17 @@ import type { ExportRequest, ExportJobProgress } from '../shared/export'
 import type { ImageDecoderSelectionResult, ImageDecoderStatus } from '../shared/image-decryption'
 import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/image-debug-info'
 import type {
+  AutoDownloadOriginalImageScope,
+  AutoDownloadOriginalImageStatus,
   DownloadOriginalImageRequest,
   DownloadOriginalImageResult,
   DownloadVideoRequest,
   DownloadVideoResult,
   ImageMessageXmlRequest,
-  ImageMessageXmlResult
+  ImageMessageXmlResult,
+  OriginalImageDownloadedEvent,
+  SetAutoDownloadOriginalImageResult,
+  VideoDownloadedEvent
 } from '../shared/image-message-xml'
 import type { AccountDiscoveryResult } from '../shared/database-key'
 import type {
@@ -632,6 +637,36 @@ const api = {
   downloadOriginalImage: (
     request: DownloadOriginalImageRequest
   ): Promise<DownloadOriginalImageResult> => ipcRenderer.invoke('image:downloadOriginal', request),
+  /** 查询自动下载原图开关状态与发送能力门禁。 */
+  getAutoDownloadOriginalImageStatus: (): Promise<AutoDownloadOriginalImageStatus> =>
+    ipcRenderer.invoke('image:getAutoDownloadOriginalStatus'),
+  /** 切换自动下载原图开关（开启时主进程强校验发送能力）。 */
+  setAutoDownloadOriginalImage: (enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
+    ipcRenderer.invoke('image:setAutoDownloadOriginal', enabled),
+  /** 切换自动下载视频开关（开启时主进程强校验发送能力）。 */
+  setAutoDownloadVideo: (enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
+    ipcRenderer.invoke('image:setAutoDownloadVideo', enabled),
+  /** 保存自动下载原图的群聊/联系人过滤范围。 */
+  setAutoDownloadOriginalImageScope: (
+    scope: AutoDownloadOriginalImageScope
+  ): Promise<SetAutoDownloadOriginalImageResult> =>
+    ipcRenderer.invoke('image:setAutoDownloadOriginalScope', scope),
+  /** 订阅后台自动下载原图完成事件，实时升级已渲染的图片气泡。 */
+  onOriginalImageDownloaded: (
+    callback: (event: OriginalImageDownloadedEvent) => void
+  ): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: OriginalImageDownloadedEvent) =>
+      callback(payload)
+    ipcRenderer.on('image:originalDownloaded', listener)
+    return () => ipcRenderer.removeListener('image:originalDownloaded', listener)
+  },
+  /** 订阅后台自动下载视频完成事件，实时更新已渲染的视频气泡。 */
+  onVideoDownloaded: (callback: (event: VideoDownloadedEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: VideoDownloadedEvent) =>
+      callback(payload)
+    ipcRenderer.on('video:downloaded', listener)
+    return () => ipcRenderer.removeListener('video:downloaded', listener)
+  },
   /** 触发微信进程下载聊天视频并刷新本地视频索引。 */
   downloadVideo: (request: DownloadVideoRequest): Promise<DownloadVideoResult> =>
     ipcRenderer.invoke('video:download', request),

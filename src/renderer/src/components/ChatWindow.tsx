@@ -57,6 +57,7 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const [previewImage, setPreviewImage] = useState<{
     url: string
+    isOriginal?: boolean
     onDownloadOriginal?: ImagePreviewOptions['onDownloadOriginal']
   } | null>(null)
   const [hasMacHookMediaDownload, setHasMacHookMediaDownload] = useState(false)
@@ -142,6 +143,7 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   const openImagePreview = (imageUrl: string, options?: ImagePreviewOptions): void => {
     setPreviewImage({
       url: imageUrl,
+      isOriginal: options?.isOriginal,
       onDownloadOriginal: options?.onDownloadOriginal
     })
   }
@@ -263,9 +265,14 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
       {previewImage && (
         <ChatImageViewer
           imageUrl={previewImage.url}
-          onDownloadOriginal={hasMacHookMediaDownload ? previewImage.onDownloadOriginal : undefined}
+          isOriginal={previewImage.isOriginal}
+          onDownloadOriginal={
+            hasMacHookMediaDownload && !previewImage.isOriginal
+              ? previewImage.onDownloadOriginal
+              : undefined
+          }
           onImageChange={(nextUrl) =>
-            setPreviewImage((prev) => (prev ? { ...prev, url: nextUrl } : prev))
+            setPreviewImage((prev) => (prev ? { ...prev, url: nextUrl, isOriginal: true } : prev))
           }
           onClose={closeImagePreview}
         />

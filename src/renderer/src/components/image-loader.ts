@@ -1,3 +1,5 @@
+import type { OriginalImageDownloadedEvent } from '../../../shared/image-message-xml'
+
 export type LoadedImage = {
   data: string
   isThumbnail: boolean
@@ -203,4 +205,42 @@ export function requestImage(
     () => imageRequests.delete(requestKey)
   )
   return request
+}
+
+type OriginalImageDownloadedListener = (event: OriginalImageDownloadedEvent) => void
+
+const originalImageListeners = new Set<OriginalImageDownloadedListener>()
+let ipcOriginalImageBound = false
+
+function ensureOriginalImageSubscription(): void {
+  if (ipcOriginalImageBound) return
+  if (typeof window === 'undefined' || typeof window.api?.onOriginalImageDownloaded !== 'function') {
+    return
+  }
+  ipcOriginalImageBound = true
+  window.api.onOriginalImageDownloaded((event) => {
+    if (!isSupportedImageUrl(event.data)) return
+    const loaded: LoadedImage = { data: event.data, isThumbnail: false }
+    if (event.md5) setCachedLoadedImage(event.md5, undefined, loaded)
+    if (event.altMd5 && event.altMd5 !== event.md5) {
+      setCachedLoadedImage(event.altMd5, undefined, loaded)
+    }
+    for (const listener of originalImageListeners) {
+      try {
+        listener(event)
+      } catch {
+        // 单个气泡更新异常不影响其他订阅者
+      }
+    }
+  })
+}
+
+export function subscribeOriginalImageDownloaded(
+  listener: OriginalImageDownloadedListener
+): () => void {
+  ensureOriginalImageSubscription()
+  originalImageListeners.add(listener)
+  return () => {
+    originalImageListeners.delete(listener)
+  }
 }

@@ -105,13 +105,19 @@ import {
   type ImageDebugPayload,
   type ImageDebugQuality
 } from '../shared/image-debug-info'
-import type {
-  DownloadOriginalImageRequest,
-  DownloadOriginalImageResult,
-  DownloadVideoRequest,
-  DownloadVideoResult,
-  ImageMessageXmlRequest,
-  ImageMessageXmlResult
+import {
+  normalizeAutoDownloadOriginalImageScope,
+  type AutoDownloadOriginalImageScope,
+  type AutoDownloadOriginalImageStatus,
+  type DownloadOriginalImageRequest,
+  type DownloadOriginalImageResult,
+  type DownloadVideoRequest,
+  type DownloadVideoResult,
+  type ImageMessageXmlRequest,
+  type ImageMessageXmlResult,
+  type OriginalImageDownloadedEvent,
+  type SetAutoDownloadOriginalImageResult,
+  type VideoDownloadedEvent
 } from '../shared/image-message-xml'
 import {
   loadSettings,
@@ -590,6 +596,7 @@ import { toPersonalWechatSendResult, wechatActionGateway } from './services/wech
 import { personalWechatSendService } from './services/personal-wechat-send-service'
 import { macWechatRuntimeManager } from './services/mac-wechat-runtime-manager'
 import { getPersonalWechatSendCapability } from './services/personal-wechat-capability-service'
+import { autoDownloadOriginalImageService } from './services/auto-download-original-image-service'
 import { scheduledReportService } from './services/scheduled-report-service'
 import { personalWechatVoiceEnvironmentService } from './services/personal-wechat-voice-environment-service'
 import type {
@@ -891,6 +898,19 @@ function bindMessageConsumers(listener: MessageListenerService): void {
           }`
         )
       }
+    }
+    /*
+     * 自动下载原图：仅在设置已开启且实时发送能力就绪时对新收到的图片消息（type=3）
+     * 后台静默拉取原图并写入本地缓存；异常被隔离，绝不阻塞消息投递。
+     */
+    try {
+      autoDownloadOriginalImageService.handleIncomingMessage(message)
+    } catch (error) {
+      console.warn(
+        `[AutoDownloadOriginalImage] handleIncomingMessage failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
     }
   })
 }
@@ -2656,145 +2676,507 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
   /**
    * 触发微信进程下载图片原图，并在校验落盘后更新本地解码缓存与返回可直接渲染的图片 URL。
+   * 供右键手动「下载原图」与新消息自动下载原图共用。
    */
-  ipcMain.handle(
-    'image:downloadOriginal',
-    async (_, request: DownloadOriginalImageRequest): Promise<DownloadOriginalImageResult> => {
-      const sessionId = String(request?.sessionId || '').trim()
-      const localId = Math.trunc(Number(request?.localId) || 0)
-      const createTime = Math.trunc(Number(request?.createTime) || 0)
-      const imageMd5 = String(request?.imageMd5 || '').trim() || undefined
-      const imageDatName = String(request?.imageDatName || '').trim() || undefined
-      const fileId = String(request?.fileId || '').trim() || undefined
-      const aesKey = String(request?.aesKey || '').trim() || undefined
-      const rawXml = String(request?.rawXml || '').trim() || undefined
+  const downloadAndCacheOriginalImage = async (
+    request: DownloadOriginalImageRequest
+  ): Promise<DownloadOriginalImageResult> => {
+    const sessionId = String(request?.sessionId || '').trim()
+    const localId = Math.trunc(Number(request?.localId) || 0)
+    const createTime = Math.trunc(Number(request?.createTime) || 0)
+    const imageMd5 = String(request?.imageMd5 || '').trim() || undefined
+    const imageDatName = String(request?.imageDatName || '').trim() || undefined
+    const fileId = String(request?.fileId || '').trim() || undefined
+    const aesKey = String(request?.aesKey || '').trim() || undefined
+    const rawXml = String(request?.rawXml || '').trim() || undefined
 
-      try {
-        let xml: string | undefined
-        if (sessionId && localId > 0) {
-          const client = chat.getChatDb()?.getWcdb4Client()
-          if (client) {
-            const raw = client.getRawMessageContent(sessionId, localId, createTime || undefined)
-            if (raw) {
-              const candidate = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
-              if (/<img\b/i.test(candidate)) {
-                xml = candidate
-              } else if (/<refermsg\b/i.test(candidate)) {
-                const referMatch = /<refermsg\b[^>]*>[\s\S]*?<content>([\s\S]*?)<\/content>/i.exec(
-                  candidate
-                )
-                const inner = referMatch?.[1] ? unescapeXmlText(referMatch[1].trim()) : ''
-                if (/<img\b/i.test(inner)) xml = inner
-              }
+    try {
+      let xml: string | undefined
+      if (sessionId && localId > 0) {
+        const client = chat.getChatDb()?.getWcdb4Client()
+        if (client) {
+          const raw = client.getRawMessageContent(sessionId, localId, createTime || undefined)
+          if (raw) {
+            const candidate = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+            if (/<img\b/i.test(candidate)) {
+              xml = candidate
+            } else if (/<refermsg\b/i.test(candidate)) {
+              const referMatch = /<refermsg\b[^>]*>[\s\S]*?<content>([\s\S]*?)<\/content>/i.exec(
+                candidate
+              )
+              const inner = referMatch?.[1] ? unescapeXmlText(referMatch[1].trim()) : ''
+              if (/<img\b/i.test(inner)) xml = inner
             }
           }
         }
-        if (!xml && rawXml && /<img\b/i.test(rawXml)) {
-          xml = rawXml
+      }
+      if (!xml && rawXml && /<img\b/i.test(rawXml)) {
+        xml = rawXml
+      }
+      if (!xml && (!fileId || !aesKey)) {
+        return {
+          success: false,
+          errorCode: 'MISSING_DOWNLOAD_PARAMS',
+          error: '无法定位该图片消息的 XML 或下载参数'
         }
-        if (!xml && (!fileId || !aesKey)) {
-          return {
-            success: false,
-            errorCode: 'MISSING_DOWNLOAD_PARAMS',
-            error: '无法定位该图片消息的 XML 或下载参数'
+      }
+
+      const saveDir = join(app.getPath('userData'), 'original-images')
+      await fsPromises.mkdir(saveDir, { recursive: true })
+
+      const hostResult = await macWechatRuntimeManager.downloadOriginalImage({
+        ...(xml ? { xml } : {}),
+        ...(fileId ? { fileid: fileId } : {}),
+        ...(aesKey ? { aeskey: aesKey } : {}),
+        ...(imageMd5 ? { md5: imageMd5 } : {}),
+        save_path: saveDir,
+        timeout_ms: 180_000
+      })
+
+      if (!hostResult.success || !hostResult.file_path || !existsSync(hostResult.file_path)) {
+        const errorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
+        const friendlyErrorMap: Record<string, string> = {
+          NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一张图片后再试',
+          RUNTIME_NOT_READY: '微信下载组件尚未就绪，请确认微信已登录后再试',
+          LICENSE_REQUIRED: '微信插件未授权，请先在授权管理器中激活授权',
+          HOST_UNREACHABLE: '原图下载服务无响应，请确认微信已启动并加载插件',
+          TEMPLATE_MISSING: '当前微信版本暂未配置原图下载模板',
+          TEMPLATE_INCOMPLETE: '当前微信版本原图下载模板未就绪',
+          WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
+          NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
+          TIMEOUT: '微信下载原图超时（该原图可能已在服务器过期）',
+          CDN_TIMEOUT: '微信下载原图超时（该原图可能已在服务器过期）'
+        }
+        return {
+          success: false,
+          errorCode,
+          error: friendlyErrorMap[errorCode] || hostResult.error || '原图下载失败'
+        }
+      }
+
+      let service = ensureImageDecryptService()
+      if (!service) {
+        const { xorKey, aesKey: configuredAesKey } = getConfiguredImageKeys()
+        service = new ImageDecryptService(
+          xorKey,
+          configuredAesKey,
+          chat.getChatDb()?.getWcdb4Client(),
+          loadSettings().dbRoot
+        )
+      }
+
+      const decrypted = await service.decryptImageToBase64WithFallbackAsync(
+        hostResult.file_path,
+        false
+      )
+      let responseData = decrypted?.data
+      if (!responseData) {
+        const rawBytes = await fsPromises.readFile(hostResult.file_path)
+        const mimeType = getLocalMediaMimeType(hostResult.file_path)
+        responseData = `data:${mimeType.startsWith('image/') ? mimeType : 'image/png'};base64,${rawBytes.toString('base64')}`
+      }
+
+      const decodedImage: DecodedImage = {
+        data: responseData,
+        filePath: decrypted?.filePath || hostResult.file_path,
+        isThumbnail: false
+      }
+      const xmlMd5Match = xml ? /(?:\s|^)md5\s*=\s*["']([0-9a-fA-F]{32})["']/i.exec(xml) : null
+      const xmlMd5 = xmlMd5Match?.[1]?.toLowerCase()
+      const resolvedMd5 = imageMd5 || xmlMd5 || hostResult.md5 || ''
+      const md5Keys = Array.from(
+        new Set([resolvedMd5, xmlMd5 || '', hostResult.md5 || ''].filter(Boolean))
+      )
+      const datVariants = imageDatName ? [imageDatName, ''] : ['']
+      for (const md5Key of md5Keys) {
+        for (const datKey of datVariants) {
+          for (const mode of ['original', 'thumbnail', 'auto'] as const) {
+            const cacheKey = [md5Key, datKey, mode].join('|')
+            await service.cacheDecodedImage(cacheKey, decodedImage)
           }
         }
+      }
 
-        const saveDir = join(app.getPath('userData'), 'original-images')
+      const built = buildImageResponse(decodedImage, false)
+      return {
+        success: true,
+        data: built.data,
+        filePath: hostResult.file_path,
+        fileType: hostResult.file_type,
+        fileSize: hostResult.file_size,
+        md5: hostResult.md5 || resolvedMd5 || imageMd5,
+        width: hostResult.width,
+        height: hostResult.height,
+        isOriginal: hostResult.is_original,
+        byteIdentical: hostResult.byte_identical,
+        verification: hostResult.verification,
+        rendition: hostResult.rendition
+      }
+    } catch (error) {
+      return {
+        success: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
+  const downloadAndRegisterVideo = async (
+    request: DownloadVideoRequest
+  ): Promise<DownloadVideoResult> => {
+    const sessionId = String(request?.sessionId || '').trim()
+    const localId = Math.trunc(Number(request?.localId) || 0)
+    const createTime = Math.trunc(Number(request?.createTime) || 0)
+    const reqMd5 = String(request?.md5 || '').trim().toLowerCase() || undefined
+    const reqNewMd5 = String(request?.newMd5 || '').trim().toLowerCase() || undefined
+    const reqRawMd5 = String(request?.rawMd5 || '').trim().toLowerCase() || undefined
+    const rawXml = String(request?.rawXml || '').trim() || undefined
+
+    const extractXmlAttr = (xmlText: string, attrName: string): string => {
+      const match = new RegExp(`(?:\\s|^)${attrName}\\s*=\\s*["']([^"']*)["']`, 'i').exec(xmlText)
+      return match?.[1]?.trim() || ''
+    }
+
+    try {
+      const client = chat.getChatDb()?.getWcdb4Client()
+      let xml = rawXml || ''
+      if (!xml && sessionId && localId > 0 && client) {
+        const raw = client.getRawMessageContent(sessionId, localId, createTime || undefined)
+        if (raw) {
+          xml = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+        }
+      }
+      if (!xml || !/<videomsg\b/i.test(xml)) {
+        return {
+          success: false,
+          errorCode: 'MISSING_VIDEO_XML',
+          error: '无法定位该视频消息的 XML 下载参数'
+        }
+      }
+
+      const rawFileId = extractXmlAttr(xml, 'cdnrawvideourl')
+      const rawAesKey = extractXmlAttr(xml, 'cdnrawvideoaeskey')
+      const xmlRawMd5 = extractXmlAttr(xml, 'rawmd5').toLowerCase() || reqRawMd5
+      const videoFileId = extractXmlAttr(xml, 'cdnvideourl')
+      const videoAesKey = extractXmlAttr(xml, 'aeskey')
+      const xmlMd5 = extractXmlAttr(xml, 'md5').toLowerCase() || reqMd5
+      const xmlNewMd5 = extractXmlAttr(xml, 'newmd5').toLowerCase() || reqNewMd5
+
+      const baseHash = xmlMd5 || xmlNewMd5 || xmlRawMd5 || `video_${localId || Date.now()}`
+      const candidates: Array<{
+        fileId: string
+        aesKey: string
+        md5?: string
+        isRaw: boolean
+        targetFileName: string
+      }> = []
+
+      if (rawFileId && rawAesKey) {
+        candidates.push({
+          fileId: rawFileId,
+          aesKey: rawAesKey,
+          md5: xmlRawMd5 || baseHash,
+          isRaw: true,
+          targetFileName: `${baseHash}_raw.mp4`
+        })
+      }
+      if (videoFileId && videoAesKey) {
+        candidates.push({
+          fileId: videoFileId,
+          aesKey: videoAesKey,
+          md5: xmlMd5 || xmlNewMd5 || baseHash,
+          isRaw: false,
+          targetFileName: `${baseHash}.mp4`
+        })
+      }
+
+      if (candidates.length === 0) {
+        return {
+          success: false,
+          errorCode: 'NO_VIDEO_DOWNLOAD_SPEC',
+          error: '该视频消息不包含可用的下载凭证（cdnvideourl / aeskey）'
+        }
+      }
+
+      const accountRoot = client?.getAccountRoot() || chat.getCurrentAccountRoot() || ''
+      const dateObj =
+        createTime > 0
+          ? new Date(createTime > 10_000_000_000 ? createTime : createTime * 1000)
+          : new Date()
+      const monthFolder = Number.isNaN(dateObj.getTime())
+        ? 'downloaded'
+        : `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`
+
+      let saveDir = join(app.getPath('userData'), 'downloaded-videos', monthFolder)
+      if (accountRoot && !isReadOnlyMode()) {
+        const accountVideoMonthDir = join(accountRoot, 'msg', 'video', monthFolder)
+        try {
+          await fsPromises.mkdir(accountVideoMonthDir, { recursive: true })
+          saveDir = accountVideoMonthDir
+        } catch {
+          await fsPromises.mkdir(saveDir, { recursive: true })
+        }
+      } else {
         await fsPromises.mkdir(saveDir, { recursive: true })
+      }
 
-        const hostResult = await macWechatRuntimeManager.downloadOriginalImage({
-          ...(xml ? { xml } : {}),
-          ...(fileId ? { fileid: fileId } : {}),
-          ...(aesKey ? { aeskey: aesKey } : {}),
-          ...(imageMd5 ? { md5: imageMd5 } : {}),
-          save_path: saveDir,
+      let lastError = '视频下载失败'
+      let lastErrorCode = 'DOWNLOAD_FAILED'
+
+      for (const candidate of candidates) {
+        const hostResult = await macWechatRuntimeManager.downloadVideo({
+          fileid: candidate.fileId,
+          aeskey: candidate.aesKey,
+          md5: candidate.md5,
+          save_dir: saveDir,
+          target_file_name: candidate.targetFileName,
           timeout_ms: 180_000
         })
 
-        if (!hostResult.success || !hostResult.file_path || !existsSync(hostResult.file_path)) {
-          const errorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
-          const friendlyErrorMap: Record<string, string> = {
-            NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一张图片后再试',
-            RUNTIME_NOT_READY: '微信下载组件尚未就绪，请确认微信已登录后再试',
-            LICENSE_REQUIRED: '微信插件未授权，请先在授权管理器中激活授权',
-            HOST_UNREACHABLE: '原图下载服务无响应，请确认微信已启动并加载插件',
-            TEMPLATE_MISSING: '当前微信版本暂未配置原图下载模板',
-            TEMPLATE_INCOMPLETE: '当前微信版本原图下载模板未就绪',
-            WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
-            NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
-            TIMEOUT: '微信下载原图超时（该原图可能已在服务器过期）',
-            CDN_TIMEOUT: '微信下载原图超时（该原图可能已在服务器过期）'
+        if (hostResult.success && hostResult.file_path && existsSync(hostResult.file_path)) {
+          if (!videoAssetService && client) {
+            videoAssetService = new VideoAssetService(client)
           }
+          const allHashes = [
+            xmlRawMd5,
+            xmlNewMd5,
+            xmlMd5,
+            reqRawMd5,
+            reqNewMd5,
+            reqMd5,
+            hostResult.md5
+          ].filter((v): v is string => Boolean(v))
+
+          const registered = videoAssetService
+            ? videoAssetService.registerDownloadedVideo(
+                allHashes,
+                hostResult.file_path,
+                candidate.isRaw
+              )
+            : { url: `file://${hostResult.file_path}` }
+
           return {
-            success: false,
-            errorCode,
-            error: friendlyErrorMap[errorCode] || hostResult.error || '原图下载失败'
+            success: true,
+            url: registered.url,
+            poster: registered.poster,
+            filePath: hostResult.file_path,
+            fileSize: hostResult.file_size,
+            md5: hostResult.md5,
+            isRaw: candidate.isRaw
           }
         }
 
-        let service = ensureImageDecryptService()
-        if (!service) {
-          const { xorKey, aesKey: configuredAesKey } = getConfiguredImageKeys()
-          service = new ImageDecryptService(
-            xorKey,
-            configuredAesKey,
-            chat.getChatDb()?.getWcdb4Client(),
-            loadSettings().dbRoot
-          )
+        lastErrorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
+        const friendlyErrorMap: Record<string, string> = {
+          NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一张图片或视频后再试',
+          TEMPLATE_MISSING: '当前微信版本暂未配置媒体下载模板',
+          TEMPLATE_INCOMPLETE: '当前微信版本媒体下载模板未就绪',
+          WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
+          NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
+          TIMEOUT: '微信下载视频超时（该视频可能已在微信服务器过期）'
         }
+        lastError = friendlyErrorMap[lastErrorCode] || hostResult.error || '视频下载失败'
+      }
 
-        const decrypted = await service.decryptImageToBase64WithFallbackAsync(
-          hostResult.file_path,
-          false
+      return {
+        success: false,
+        errorCode: lastErrorCode,
+        error: lastError
+      }
+    } catch (error) {
+      return {
+        success: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
+  autoDownloadOriginalImageService.bind({
+    getSendCapability: getPersonalWechatSendCapability,
+    resolveConversationId: resolveConversationMd5,
+    downloadForMessage: async (message) => {
+      const localIdNum = Math.trunc(Number(message.localId) || 0)
+      if (!message.sessionId || localIdNum <= 0) return { skipped: true }
+
+      let xml: string | undefined
+      const client = chat.getChatDb()?.getWcdb4Client()
+      if (client) {
+        const raw = client.getRawMessageContent(
+          message.sessionId,
+          localIdNum,
+          message.createTime || undefined
         )
-        let responseData = decrypted?.data
-        if (!responseData) {
-          const rawBytes = await fsPromises.readFile(hostResult.file_path)
-          const mimeType = getLocalMediaMimeType(hostResult.file_path)
-          responseData = `data:${mimeType.startsWith('image/') ? mimeType : 'image/png'};base64,${rawBytes.toString('base64')}`
+        if (raw) {
+          const candidate = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+          if (/<img\b/i.test(candidate)) xml = candidate
         }
+      }
+      if (!xml && message.content) {
+        const candidate = message.content.trim().includes('<')
+          ? message.content.trim()
+          : unescapeXmlText(message.content.trim())
+        if (/<img\b/i.test(candidate)) xml = candidate
+      }
+      if (!xml) return { skipped: true }
 
-        const decodedImage: DecodedImage = {
-          data: responseData,
-          filePath: decrypted?.filePath || hostResult.file_path,
-          isThumbnail: false
-        }
-        const resolvedMd5 = imageMd5 || hostResult.md5 || ''
-        for (const mode of ['original', 'thumbnail', 'auto'] as const) {
-          const cacheKey = [resolvedMd5, imageDatName || '', mode].join('|')
-          await service.cacheDecodedImage(cacheKey, decodedImage)
-        }
-        if (imageMd5 && hostResult.md5 && imageMd5 !== hostResult.md5) {
-          for (const mode of ['original', 'thumbnail', 'auto'] as const) {
-            const altCacheKey = [hostResult.md5, imageDatName || '', mode].join('|')
-            await service.cacheDecodedImage(altCacheKey, decodedImage)
-          }
-        }
+      const md5Match = /(?:\s|^)md5\s*=\s*["']([0-9a-fA-F]{32})["']/i.exec(xml)
+      const md5 = md5Match?.[1]?.toLowerCase()
 
-        const built = buildImageResponse(decodedImage, false)
-        return {
-          success: true,
-          data: built.data,
-          filePath: hostResult.file_path,
-          fileType: hostResult.file_type,
-          fileSize: hostResult.file_size,
-          md5: hostResult.md5 || imageMd5,
-          width: hostResult.width,
-          height: hostResult.height,
-          isOriginal: hostResult.is_original,
-          byteIdentical: hostResult.byte_identical,
-          verification: hostResult.verification,
-          rendition: hostResult.rendition
+      // 若本地磁盘或持久缓存中已存在该图的非缩略图原图，跳过重复下载
+      const service = ensureImageDecryptService()
+      if (service && md5) {
+        const cached = await service.getCachedDecodedImage([md5, '', 'original'].join('|'), {
+          includeData: false
+        })
+        if (cached && !cached.isThumbnail) {
+          return { skipped: true }
         }
-      } catch (error) {
-        return {
-          success: false,
-          errorCode: 'INTERNAL_ERROR',
-          error: error instanceof Error ? error.message : String(error)
+        const existingOriginal = await service.findImageFileAsync(md5, undefined, {
+          allowThumbnail: false,
+          sessionId: message.sessionId
+        })
+        if (existingOriginal && !service.isThumbnailFile(existingOriginal)) {
+          return { skipped: true }
+        }
+      }
+
+      const result = await downloadAndCacheOriginalImage({
+        sessionId: message.sessionId,
+        localId: localIdNum,
+        createTime: message.createTime,
+        imageMd5: md5,
+        rawXml: xml
+      })
+      if (!result.success || !result.data) {
+        return { result }
+      }
+      const resolvedMd5 = md5 || result.md5 || ''
+      const event: OriginalImageDownloadedEvent = {
+        sessionId: message.sessionId,
+        localId: localIdNum,
+        md5: resolvedMd5,
+        ...(result.md5 && result.md5 !== resolvedMd5 ? { altMd5: result.md5 } : {}),
+        data: result.data
+      }
+      return { result, event }
+    },
+    downloadVideoForMessage: async (message) => {
+      const localIdNum = Math.trunc(Number(message.localId) || 0)
+      if (!message.sessionId || localIdNum <= 0) return { skipped: true }
+
+      let xml: string | undefined
+      const client = chat.getChatDb()?.getWcdb4Client()
+      if (client) {
+        const raw = client.getRawMessageContent(
+          message.sessionId,
+          localIdNum,
+          message.createTime || undefined
+        )
+        if (raw) {
+          const candidate = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+          if (/<videomsg\b/i.test(candidate)) xml = candidate
+        }
+      }
+      if (!xml && message.content) {
+        const candidate = message.content.trim().includes('<')
+          ? message.content.trim()
+          : unescapeXmlText(message.content.trim())
+        if (/<videomsg\b/i.test(candidate)) xml = candidate
+      }
+      if (!xml) return { skipped: true }
+
+      const attr = (name: string): string | undefined => {
+        const m = new RegExp(`(?:\\s|^)${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(xml!)
+        const v = m?.[1]?.trim().toLowerCase()
+        return v || undefined
+      }
+      const md5 = attr('md5')
+      const newMd5 = attr('newmd5')
+      const rawMd5 = attr('rawmd5')
+      const knownHashes = [rawMd5, newMd5, md5].filter((v): v is string => Boolean(v))
+
+      // 若本地已存在该视频文件，跳过重复下载
+      if (client && knownHashes.length > 0) {
+        if (!videoAssetService) {
+          videoAssetService = new VideoAssetService(client)
+        }
+        const existing = await videoAssetService.resolve(knownHashes, {
+          createTime: message.createTime
+        })
+        if (existing.success && existing.url) {
+          return { skipped: true }
+        }
+      }
+
+      const result = await downloadAndRegisterVideo({
+        sessionId: message.sessionId,
+        localId: localIdNum,
+        createTime: message.createTime,
+        md5,
+        newMd5,
+        rawMd5,
+        rawXml: xml
+      })
+      if (!result.success || !result.url) {
+        return { result }
+      }
+      const eventHashes = Array.from(
+        new Set([...knownHashes, ...(result.md5 ? [result.md5.toLowerCase()] : [])])
+      )
+      const event: VideoDownloadedEvent = {
+        sessionId: message.sessionId,
+        localId: localIdNum,
+        hashes: eventHashes,
+        url: result.url,
+        ...(result.poster ? { poster: result.poster } : {})
+      }
+      return { result, event }
+    },
+    onDownloaded: (event) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send('image:originalDownloaded', event)
+        }
+      }
+    },
+    onVideoDownloaded: (event) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send('video:downloaded', event)
         }
       }
     }
+  })
+
+  ipcMain.handle(
+    'image:getAutoDownloadOriginalStatus',
+    async (): Promise<AutoDownloadOriginalImageStatus> =>
+      autoDownloadOriginalImageService.getStatus()
+  )
+
+  ipcMain.handle(
+    'image:setAutoDownloadOriginal',
+    async (_, enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
+      autoDownloadOriginalImageService.setEnabled(Boolean(enabled))
+  )
+
+  ipcMain.handle(
+    'image:setAutoDownloadVideo',
+    async (_, enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
+      autoDownloadOriginalImageService.setVideoEnabled(Boolean(enabled))
+  )
+
+  ipcMain.handle(
+    'image:setAutoDownloadOriginalScope',
+    async (_, scope: AutoDownloadOriginalImageScope): Promise<SetAutoDownloadOriginalImageResult> =>
+      autoDownloadOriginalImageService.setScope(scope)
+  )
+
+  ipcMain.handle(
+    'image:downloadOriginal',
+    async (_, request: DownloadOriginalImageRequest): Promise<DownloadOriginalImageResult> =>
+      downloadAndCacheOriginalImage(request)
   )
 
   /**
@@ -2803,176 +3185,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
    */
   ipcMain.handle(
     'video:download',
-    async (_, request: DownloadVideoRequest): Promise<DownloadVideoResult> => {
-      const sessionId = String(request?.sessionId || '').trim()
-      const localId = Math.trunc(Number(request?.localId) || 0)
-      const createTime = Math.trunc(Number(request?.createTime) || 0)
-      const reqMd5 = String(request?.md5 || '').trim().toLowerCase() || undefined
-      const reqNewMd5 = String(request?.newMd5 || '').trim().toLowerCase() || undefined
-      const reqRawMd5 = String(request?.rawMd5 || '').trim().toLowerCase() || undefined
-      const rawXml = String(request?.rawXml || '').trim() || undefined
-
-      const extractXmlAttr = (xmlText: string, attrName: string): string => {
-        const match = new RegExp(`(?:\\s|^)${attrName}\\s*=\\s*["']([^"']*)["']`, 'i').exec(
-          xmlText
-        )
-        return match?.[1]?.trim() || ''
-      }
-
-      try {
-        const client = chat.getChatDb()?.getWcdb4Client()
-        let xml = rawXml || ''
-        if (!xml && sessionId && localId > 0 && client) {
-          const raw = client.getRawMessageContent(sessionId, localId, createTime || undefined)
-          if (raw) {
-            xml = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
-          }
-        }
-        if (!xml || !/<videomsg\b/i.test(xml)) {
-          return {
-            success: false,
-            errorCode: 'MISSING_VIDEO_XML',
-            error: '无法定位该视频消息的 XML 下载参数'
-          }
-        }
-
-        const rawFileId = extractXmlAttr(xml, 'cdnrawvideourl')
-        const rawAesKey = extractXmlAttr(xml, 'cdnrawvideoaeskey')
-        const xmlRawMd5 = extractXmlAttr(xml, 'rawmd5').toLowerCase() || reqRawMd5
-        const videoFileId = extractXmlAttr(xml, 'cdnvideourl')
-        const videoAesKey = extractXmlAttr(xml, 'aeskey')
-        const xmlMd5 = extractXmlAttr(xml, 'md5').toLowerCase() || reqMd5
-        const xmlNewMd5 = extractXmlAttr(xml, 'newmd5').toLowerCase() || reqNewMd5
-
-        const baseHash = xmlMd5 || xmlNewMd5 || xmlRawMd5 || `video_${localId || Date.now()}`
-        const candidates: Array<{
-          fileId: string
-          aesKey: string
-          md5?: string
-          isRaw: boolean
-          targetFileName: string
-        }> = []
-
-        if (rawFileId && rawAesKey) {
-          candidates.push({
-            fileId: rawFileId,
-            aesKey: rawAesKey,
-            md5: xmlRawMd5 || baseHash,
-            isRaw: true,
-            targetFileName: `${baseHash}_raw.mp4`
-          })
-        }
-        if (videoFileId && videoAesKey) {
-          candidates.push({
-            fileId: videoFileId,
-            aesKey: videoAesKey,
-            md5: xmlMd5 || xmlNewMd5 || baseHash,
-            isRaw: false,
-            targetFileName: `${baseHash}.mp4`
-          })
-        }
-
-        if (candidates.length === 0) {
-          return {
-            success: false,
-            errorCode: 'NO_VIDEO_DOWNLOAD_SPEC',
-            error: '该视频消息不包含可用的下载凭证（cdnvideourl / aeskey）'
-          }
-        }
-
-        const accountRoot = client?.getAccountRoot() || chat.getCurrentAccountRoot() || ''
-        const dateObj =
-          createTime > 0
-            ? new Date(createTime > 10_000_000_000 ? createTime : createTime * 1000)
-            : new Date()
-        const monthFolder = Number.isNaN(dateObj.getTime())
-          ? 'downloaded'
-          : `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`
-
-        let saveDir = join(app.getPath('userData'), 'downloaded-videos', monthFolder)
-        if (accountRoot && !isReadOnlyMode()) {
-          const accountVideoMonthDir = join(accountRoot, 'msg', 'video', monthFolder)
-          try {
-            await fsPromises.mkdir(accountVideoMonthDir, { recursive: true })
-            saveDir = accountVideoMonthDir
-          } catch {
-            await fsPromises.mkdir(saveDir, { recursive: true })
-          }
-        } else {
-          await fsPromises.mkdir(saveDir, { recursive: true })
-        }
-
-        let lastError = '视频下载失败'
-        let lastErrorCode = 'DOWNLOAD_FAILED'
-
-        for (const candidate of candidates) {
-          const hostResult = await macWechatRuntimeManager.downloadVideo({
-            fileid: candidate.fileId,
-            aeskey: candidate.aesKey,
-            md5: candidate.md5,
-            save_dir: saveDir,
-            target_file_name: candidate.targetFileName,
-            timeout_ms: 180_000
-          })
-
-          if (hostResult.success && hostResult.file_path && existsSync(hostResult.file_path)) {
-            if (!videoAssetService && client) {
-              videoAssetService = new VideoAssetService(client)
-            }
-            const allHashes = [
-              xmlRawMd5,
-              xmlNewMd5,
-              xmlMd5,
-              reqRawMd5,
-              reqNewMd5,
-              reqMd5,
-              hostResult.md5
-            ].filter((v): v is string => Boolean(v))
-
-            const registered = videoAssetService
-              ? videoAssetService.registerDownloadedVideo(
-                  allHashes,
-                  hostResult.file_path,
-                  candidate.isRaw
-                )
-              : { url: `file://${hostResult.file_path}` }
-
-            return {
-              success: true,
-              url: registered.url,
-              poster: registered.poster,
-              filePath: hostResult.file_path,
-              fileSize: hostResult.file_size,
-              md5: hostResult.md5,
-              isRaw: candidate.isRaw
-            }
-          }
-
-          lastErrorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
-          const friendlyErrorMap: Record<string, string> = {
-            NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一张图片或视频后再试',
-            TEMPLATE_MISSING: '当前微信版本暂未配置媒体下载模板',
-            TEMPLATE_INCOMPLETE: '当前微信版本媒体下载模板未就绪',
-            WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
-            NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
-            TIMEOUT: '微信下载视频超时（该视频可能已在微信服务器过期）'
-          }
-          lastError = friendlyErrorMap[lastErrorCode] || hostResult.error || '视频下载失败'
-        }
-
-        return {
-          success: false,
-          errorCode: lastErrorCode,
-          error: lastError
-        }
-      } catch (error) {
-        return {
-          success: false,
-          errorCode: 'INTERNAL_ERROR',
-          error: error instanceof Error ? error.message : String(error)
-        }
-      }
-    }
+    async (_, request: DownloadVideoRequest): Promise<DownloadVideoResult> =>
+      downloadAndRegisterVideo(request)
   )
 
   ipcMain.handle('image:getStatus', async () =>
@@ -4014,10 +4228,25 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
         force ? 'original' : preferThumbnail ? 'thumbnail' : 'auto'
       ].join('|')
       const mediaService = getImageMediaService()
-      const cachedImage = await service.getCachedDecodedImage(imageCacheKey, {
-        includeData: includeData || !mediaService
-      })
-      if (cachedImage && (!force || !cachedImage.isThumbnail)) {
+      const lookupCached = async (
+        svc: ImageDecryptService,
+        wantData: boolean
+      ): Promise<DecodedImage | null> => {
+        const direct = await svc.getCachedDecodedImage(imageCacheKey, { includeData: wantData })
+        if (direct && (!force || !direct.isThumbnail)) return direct
+        if (imageMd5) {
+          // 后台自动下载的原图按 md5 写入持久缓存（datName 为空）；这里做兜底命中，
+          // 确保打开会话或点进图片时直接拿到原图。
+          const md5Original = await svc.getCachedDecodedImage(
+            [imageMd5, '', 'original'].join('|'),
+            { includeData: wantData }
+          )
+          if (md5Original && !md5Original.isThumbnail) return md5Original
+        }
+        return null
+      }
+      const cachedImage = await lookupCached(service, includeData || !mediaService)
+      if (cachedImage) {
         return buildImageResponse(cachedImage, includeData)
       }
 
@@ -4043,10 +4272,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
         // A previous queued request may have populated the cache while this one waited.
         const queuedMediaService = getImageMediaService()
-        const queuedCacheHit = await coldService.getCachedDecodedImage(imageCacheKey, {
-          includeData: includeData || !queuedMediaService
-        })
-        if (queuedCacheHit && (!force || !queuedCacheHit.isThumbnail)) {
+        const queuedCacheHit = await lookupCached(coldService, includeData || !queuedMediaService)
+        if (queuedCacheHit) {
           return buildImageResponse(queuedCacheHit, includeData)
         }
 
@@ -4249,6 +4476,22 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       // 路径与身份必须成对由迁移流程写；单独改任意一个都会让两者永久对不上。
       delete (patch as { indexStorageRoot?: string }).indexStorageRoot
       delete (patch as { indexStorageInstanceId?: string }).indexStorageInstanceId
+      // 自动下载原图/视频必须经过 image:setAutoDownload* 实时校验微信发送能力，
+      // 不允许通过普通 settings:set 绕过门禁强行开启。
+      if (patch.autoDownloadOriginalImage === true) {
+        delete (patch as { autoDownloadOriginalImage?: boolean }).autoDownloadOriginalImage
+      }
+      if (patch.autoDownloadVideo === true) {
+        delete (patch as { autoDownloadVideo?: boolean }).autoDownloadVideo
+      }
+      if ('autoDownloadOriginalImageScope' in patch) {
+        patch.autoDownloadOriginalImageScope = normalizeAutoDownloadOriginalImageScope(
+          patch.autoDownloadOriginalImageScope
+        )
+      }
+    }
+    if (patch && 'windowsWechatPort' in patch) {
+      autoDownloadOriginalImageService.invalidateCapabilityCache()
     }
     const current = imageKeyConfigService.getConfig()
     const resourceRoot = patch.imageKeyRoot ?? before.imageKeyRoot

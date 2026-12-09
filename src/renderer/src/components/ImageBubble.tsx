@@ -1,7 +1,12 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { JSX, KeyboardEvent, MouseEvent } from 'react'
-import { getCachedLoadedImage, requestImage, setCachedLoadedImage } from './image-loader'
+import {
+  getCachedLoadedImage,
+  requestImage,
+  setCachedLoadedImage,
+  subscribeOriginalImageDownloaded
+} from './image-loader'
 
 export interface ImageOriginalDownloadOutcome {
   success: boolean
@@ -10,6 +15,7 @@ export interface ImageOriginalDownloadOutcome {
 }
 
 export interface ImagePreviewOptions {
+  isOriginal?: boolean
   onDownloadOriginal?: () => Promise<ImageOriginalDownloadOutcome>
 }
 
@@ -47,6 +53,9 @@ export function ImageBubble({
     preferThumbnail: true
   })
   const [imageUrl, setImageUrl] = useState<string | null>(initialCachedImage?.data || null)
+  const [isOriginal, setIsOriginal] = useState<boolean>(
+    initialCachedImage ? !initialCachedImage.isThumbnail : false
+  )
   const [loading, setLoading] = useState(false)
   const [upgrading, setUpgrading] = useState(false)
   const [downloadingOriginal, setDownloadingOriginal] = useState(false)
@@ -64,6 +73,29 @@ export function ImageBubble({
       mountedRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    const normalizedMd5 = imageMd5?.trim().toLowerCase()
+    return subscribeOriginalImageDownloaded((event) => {
+      const md5Matched =
+        Boolean(normalizedMd5) &&
+        (event.md5?.toLowerCase() === normalizedMd5 ||
+          event.altMd5?.toLowerCase() === normalizedMd5)
+      const msgMatched =
+        Boolean(sessionId && localId && event.sessionId === sessionId && event.localId === localId)
+      if (!md5Matched && !msgMatched) return
+      setCachedLoadedImage(imageMd5, imageDatName, {
+        data: event.data,
+        isThumbnail: false
+      })
+      if (mountedRef.current) {
+        setImageUrl(event.data)
+        setIsOriginal(true)
+        setUsingFallback(false)
+        setError(null)
+      }
+    })
+  }, [imageDatName, imageMd5, localId, sessionId])
 
   useEffect(() => {
     if (!contextMenuPos) return
@@ -126,6 +158,7 @@ export function ImageBubble({
         )
         if (!mountedRef.current) return
         setImageUrl(result.data)
+        setIsOriginal(!result.isThumbnail)
         setUsingFallback(false)
         setError(null)
       } catch (error) {
@@ -236,6 +269,7 @@ export function ImageBubble({
       }
       if (mountedRef.current) {
         setImageUrl(result.data)
+        setIsOriginal(true)
         setUsingFallback(false)
         setError(null)
         setOriginalReadyNotice(true)
@@ -353,23 +387,27 @@ export function ImageBubble({
     typeof window.api?.downloadOriginalImage === 'function' &&
     Boolean((sessionId && (localId || serverId)) || (fileId && aesKey) || rawXml)
 
-  const openPreview = (url: string): void => {
-    if (canDownloadOriginal) {
-      onImageClick?.(url, { onDownloadOriginal: downloadOriginalImageCore })
+  const openPreview = (url: string, alreadyOriginal = isOriginal): void => {
+    if (!alreadyOriginal && canDownloadOriginal) {
+      onImageClick?.(url, { isOriginal: false, onDownloadOriginal: downloadOriginalImageCore })
     } else {
-      onImageClick?.(url)
+      onImageClick?.(url, { isOriginal: alreadyOriginal })
     }
   }
 
   const handleClick = async (): Promise<void> => {
     if (!imageUrl && !error) return
+    if (isOriginal && imageUrl) {
+      openPreview(imageUrl, true)
+      return
+    }
     if (!imageMd5 && !imageDatName) {
-      if (imageUrl) openPreview(imageUrl)
+      if (imageUrl) openPreview(imageUrl, isOriginal)
       return
     }
 
     if (upgrading) {
-      if (imageUrl) openPreview(imageUrl)
+      if (imageUrl) openPreview(imageUrl, isOriginal)
       return
     }
 
@@ -377,10 +415,12 @@ export function ImageBubble({
     try {
       const result = await requestImage(imageMd5, imageDatName, sessionId, { force: true }, 0)
       if (result.data.startsWith('data:image/') || result.data.startsWith('wxe-media://')) {
+        const original = !result.isThumbnail
         setImageUrl(result.data)
+        setIsOriginal(original)
         setUsingFallback(false)
         setError(null)
-        openPreview(result.data)
+        openPreview(result.data, original)
         return
       }
     } catch {
@@ -389,7 +429,7 @@ export function ImageBubble({
       setUpgrading(false)
     }
 
-    if (imageUrl) openPreview(imageUrl)
+    if (imageUrl) openPreview(imageUrl, isOriginal)
   }
 
   const handlePreviewKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -455,7 +495,7 @@ export function ImageBubble({
         ) : originalReadyNotice ? (
           <div className="image-quality-badge">已加载原图</div>
         ) : (
-          upgrading && <div className="image-quality-badge">正在查找原图</div>
+          !isOriginal && upgrading && <div className="image-quality-badge">正在查找原图</div>
         )}
         <div className="image-actions">
           <button className="image-action-btn" onClick={handleCopy} title="复制图片">

@@ -10,6 +10,7 @@ describe('settings navigation', () => {
     expect(intelligent?.items.map((item) => item.id)).toEqual([
       'wechat-send',
       'wechat-action-logs',
+      'auto-download-original-image',
       'voice-recognition',
       'text-to-speech',
       'ai-model'

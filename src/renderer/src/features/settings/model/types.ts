@@ -5,6 +5,7 @@ export type SettingsCategoryId =
   | 'voice-recognition'
   | 'wechat-send'
   | 'wechat-action-logs'
+  | 'auto-download-original-image'
   | 'text-to-speech'
   | 'personal-wechat-send'
   | 'ai-model'

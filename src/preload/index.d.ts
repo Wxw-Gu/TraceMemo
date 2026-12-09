@@ -66,12 +66,17 @@ import type {
 } from '../shared/image-decryption'
 import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/image-debug-info'
 import type {
+  AutoDownloadOriginalImageScope,
+  AutoDownloadOriginalImageStatus,
   DownloadOriginalImageRequest,
   DownloadOriginalImageResult,
   DownloadVideoRequest,
   DownloadVideoResult,
   ImageMessageXmlRequest,
-  ImageMessageXmlResult
+  ImageMessageXmlResult,
+  OriginalImageDownloadedEvent,
+  SetAutoDownloadOriginalImageResult,
+  VideoDownloadedEvent
 } from '../shared/image-message-xml'
 import type {
   AIChatRequestOptions,
@@ -538,6 +543,18 @@ declare global {
       downloadOriginalImage: (
         request: DownloadOriginalImageRequest
       ) => Promise<DownloadOriginalImageResult>
+      getAutoDownloadOriginalImageStatus: () => Promise<AutoDownloadOriginalImageStatus>
+      setAutoDownloadOriginalImage: (
+        enabled: boolean
+      ) => Promise<SetAutoDownloadOriginalImageResult>
+      setAutoDownloadVideo: (enabled: boolean) => Promise<SetAutoDownloadOriginalImageResult>
+      setAutoDownloadOriginalImageScope: (
+        scope: AutoDownloadOriginalImageScope
+      ) => Promise<SetAutoDownloadOriginalImageResult>
+      onOriginalImageDownloaded: (
+        callback: (event: OriginalImageDownloadedEvent) => void
+      ) => () => void
+      onVideoDownloaded: (callback: (event: VideoDownloadedEvent) => void) => () => void
       downloadVideo: (request: DownloadVideoRequest) => Promise<DownloadVideoResult>
       getVideo: (
         hashes: string[],
@@ -647,6 +664,7 @@ declare global {
           ttsSelectedVoiceId: string
           ttsModel: import('../shared/text-to-speech').TextToSpeechModel
           windowsWechatPort: string
+          autoDownloadOriginalImage?: boolean
           reportImagePostfixText: string
           imageXorKey: string
           imageAesKey: string
@@ -689,6 +707,7 @@ declare global {
           ttsSelectedVoiceId: string
           ttsModel: import('../shared/text-to-speech').TextToSpeechModel
           windowsWechatPort: string
+          autoDownloadOriginalImage?: boolean
           reportImagePostfixText: string
           imageXorKey: string
           imageAesKey: string
@@ -714,6 +733,7 @@ declare global {
           ttsSelectedVoiceId: string
           ttsModel: import('../shared/text-to-speech').TextToSpeechModel
           windowsWechatPort: string
+          autoDownloadOriginalImage?: boolean
           reportImagePostfixText: string
           imageXorKey: string
           imageAesKey: string
@@ -735,6 +755,7 @@ declare global {
           showStartupProgress: boolean
           closeAction: 'ask' | 'tray' | 'quit'
           windowsWechatPort: string
+          autoDownloadOriginalImage?: boolean
           imageXorKey: string
           imageAesKey: string
         }

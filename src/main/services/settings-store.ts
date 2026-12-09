@@ -7,6 +7,11 @@ import {
   normalizeKnowledgeIndexScopes,
   type KnowledgeIndexScope
 } from '../../shared/knowledge'
+import {
+  DEFAULT_AUTO_DOWNLOAD_ORIGINAL_IMAGE_SCOPE,
+  normalizeAutoDownloadOriginalImageScope,
+  type AutoDownloadOriginalImageScope
+} from '../../shared/image-message-xml'
 
 /**
  * 把 V3 时代的 "...\\Documents\\WeChat Files" 路径重定向到
@@ -46,6 +51,12 @@ export interface AppSettings {
   ttsSelectedVoiceId: string
   ttsModel: TextToSpeechModel
   windowsWechatPort: string
+  /** 收到新图片消息时自动下载原图到本地缓存（默认关闭；依赖已授权的微信发送能力）。 */
+  autoDownloadOriginalImage: boolean
+  /** 收到新视频消息时自动下载视频到本地缓存（默认关闭；依赖已授权的微信发送能力）。 */
+  autoDownloadVideo: boolean
+  /** 自动下载原图的会话过滤范围（默认全部会话；支持按群聊/联系人勾选）。 */
+  autoDownloadOriginalImageScope: AutoDownloadOriginalImageScope
   reportImagePostfixText: string
   /**
    * Query Agent 是否为桌面「问问微信」与 Agent Hub 查询类问题的主路径。
@@ -190,6 +201,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   ttsSelectedVoiceId: '',
   ttsModel: 's2.1-pro-free',
   windowsWechatPort: '',
+  autoDownloadOriginalImage: false,
+  autoDownloadVideo: false,
+  autoDownloadOriginalImageScope: { ...DEFAULT_AUTO_DOWNLOAD_ORIGINAL_IMAGE_SCOPE },
   reportImagePostfixText: '今日日报',
   queryAgentEnabled: true,
   closeAction: 'ask',
@@ -252,6 +266,11 @@ export function loadSettings(): AppSettings {
       }
       // 版本号是拿来逐字比对的：脏值会让「忽略」永远命中不了同一条记录。
       cache.skippedUpdateVersion = normalizeSkippedUpdateVersion(cache.skippedUpdateVersion)
+      cache.autoDownloadOriginalImage = cache.autoDownloadOriginalImage === true
+      cache.autoDownloadVideo = cache.autoDownloadVideo === true
+      cache.autoDownloadOriginalImageScope = normalizeAutoDownloadOriginalImageScope(
+        cache.autoDownloadOriginalImageScope
+      )
       // 索引范围来自磁盘，可能是旧版本/手改过的脏值：收敛成合法形状，
       // 尤其不能把 `selected + 空数组` 悄悄升级成"全部"。
       cache.knowledgeIndexScopes = normalizeKnowledgeIndexScopes(cache.knowledgeIndexScopes)

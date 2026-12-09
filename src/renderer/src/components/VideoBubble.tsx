@@ -87,6 +87,27 @@ export function VideoBubble({
     }
   }, [byteLength, createTime, duration, hashes, height, width])
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.api?.onVideoDownloaded !== 'function') {
+      return
+    }
+    const lowerHashes = new Set(hashes.map((value) => value.trim().toLowerCase()).filter(Boolean))
+    return window.api.onVideoDownloaded((event) => {
+      const msgMatched =
+        Boolean(sessionId && localId && event.sessionId === sessionId && event.localId === localId)
+      const hashMatched =
+        lowerHashes.size > 0 &&
+        event.hashes.some((hash) => lowerHashes.has(hash.trim().toLowerCase()))
+      if (!msgMatched && !hashMatched) return
+      if (mountedRef.current) {
+        setMedia((prev) => ({
+          url: event.url,
+          poster: event.poster || prev.poster
+        }))
+      }
+    })
+  }, [hashes, localId, sessionId])
+
   const handleOpenContextMenu = (event: MouseEvent): void => {
     event.preventDefault()
     event.stopPropagation()

@@ -13,6 +13,7 @@ import type { ImageOriginalDownloadOutcome } from '../ImageBubble'
 
 interface ChatImageViewerProps {
   imageUrl: string
+  isOriginal?: boolean
   onClose: () => void
   onDownloadOriginal?: () => Promise<ImageOriginalDownloadOutcome>
   onImageChange?: (nextUrl: string) => void
@@ -20,6 +21,7 @@ interface ChatImageViewerProps {
 
 export function ChatImageViewer({
   imageUrl,
+  isOriginal = false,
   onClose,
   onDownloadOriginal,
   onImageChange
@@ -179,7 +181,7 @@ export function ChatImageViewer({
             >
               <span aria-hidden>⟲</span>
             </IconButton>
-            {onDownloadOriginal && (
+            {onDownloadOriginal && !isOriginal && !loadedOriginal && (
               <>
                 <Separator orientation="vertical" className="mx-1 h-5" />
                 <Button
@@ -190,11 +192,7 @@ export function ChatImageViewer({
                   disabled={downloadingOriginal}
                   onClick={() => void handleDownloadOriginal()}
                 >
-                  {downloadingOriginal
-                    ? '加载原图中...'
-                    : loadedOriginal
-                      ? '已加载原图'
-                      : '加载原图'}
+                  {downloadingOriginal ? '加载原图中...' : '加载原图'}
                 </Button>
                 {downloadError && (
                   <span

@@ -15,6 +15,7 @@ import { AboutPage } from './pages/AboutPage'
 import { VoiceRecognitionPage } from './pages/VoiceRecognitionPage'
 import { TextToSpeechPage } from './pages/TextToSpeechPage'
 import { PersonalWechatSendPage } from './pages/PersonalWechatSendPage'
+import { AutoDownloadOriginalImagePage } from './pages/AutoDownloadOriginalImagePage'
 import { LogsWorkspace } from '../logs/LogsWorkspace'
 import type { Contact } from '../../../../shared/types'
 import type { AIRuntimeModelConfig } from '../../../../shared/ai-provider'
@@ -106,6 +107,14 @@ export function SettingsWorkspace({
         )
       case 'wechat-action-logs':
         return <LogsWorkspace />
+      case 'auto-download-original-image':
+        return (
+          <AutoDownloadOriginalImagePage
+            dbReady={dbReady}
+            onNotice={onNotice}
+            onOpenWechatSend={() => onCategoryChange('wechat-send')}
+          />
+        )
       case 'text-to-speech':
         return <TextToSpeechPage onNotice={onNotice} />
       case 'personal-wechat-send':

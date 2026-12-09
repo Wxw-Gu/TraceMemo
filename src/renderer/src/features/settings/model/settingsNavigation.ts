@@ -19,6 +19,7 @@ export const SETTINGS_NAVIGATION: SettingsNavigationGroup[] = [
     items: [
       { id: 'wechat-send', label: '微信发送' },
       { id: 'wechat-action-logs', label: '发送日志' },
+      { id: 'auto-download-original-image', label: '下载原图' },
       { id: 'voice-recognition', label: '语音转文字' },
       { id: 'text-to-speech', label: '文字转语音' },
       { id: 'ai-model', label: 'AI 模型' }
