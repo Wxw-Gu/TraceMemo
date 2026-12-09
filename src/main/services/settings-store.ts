@@ -73,6 +73,22 @@ export interface AppSettings {
   skippedUpdateVersion: string
   /** 按账号存；缺省 = 全部会话。不同账号的选择绝不能串用。 */
   knowledgeIndexScopes: Record<string, KnowledgeIndexScope>
+  /**
+   * 本地索引（Knowledge + 图片文字 OCR）的存储根目录（Issue #86）。
+   *
+   * 空串 = 使用默认位置（`<userData>/knowledge` 与 `<userData>/image-text-index`）。
+   * **只由索引迁移流程写入** —— `settings:set` 会把该字段剔掉，避免绕过迁移
+   * 把配置改成指向一份不存在的数据。
+   */
+  indexStorageRoot: string
+  /**
+   * 与 `indexStorageRoot` 绑定的存储实例身份（UUID）。
+   *
+   * 迁移提交时和路径一起写入，用来识别「同一路径换了一块磁盘」：
+   * 只比路径会把它当成"索引还在"，实际读到的是另一份数据。
+   * 默认位置为空串（默认位置没有归属标记）。
+   */
+  indexStorageInstanceId: string
 }
 
 /** 只接受 `1.2.3` / `1.2.3-beta.1` 这类版本号；其它输入一律按"没有忽略"处理。 */
@@ -81,6 +97,13 @@ const UPDATE_VERSION_PATTERN = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:[-+][0-9A-Za-z.-]{1
 export function normalizeSkippedUpdateVersion(value: unknown): string {
   const text = String(value ?? '').trim()
   return UPDATE_VERSION_PATTERN.test(text) ? text : ''
+}
+
+/** 索引存储根：只接受绝对路径；空串 / 非法值统一表示「使用默认位置」。 */
+export function normalizeIndexStorageRoot(value: unknown): string {
+  const text = String(value ?? '').trim()
+  if (!text) return ''
+  return path.isAbsolute(text) ? path.resolve(text) : ''
 }
 
 function getDefaultDbRoot(): string {
@@ -171,7 +194,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   queryAgentEnabled: true,
   closeAction: 'ask',
   skippedUpdateVersion: '',
-  knowledgeIndexScopes: {}
+  knowledgeIndexScopes: {},
+  indexStorageRoot: '',
+  indexStorageInstanceId: ''
 }
 
 const SETTINGS_FILE = path.join(
@@ -230,6 +255,14 @@ export function loadSettings(): AppSettings {
       // 索引范围来自磁盘，可能是旧版本/手改过的脏值：收敛成合法形状，
       // 尤其不能把 `selected + 空数组` 悄悄升级成"全部"。
       cache.knowledgeIndexScopes = normalizeKnowledgeIndexScopes(cache.knowledgeIndexScopes)
+      // 索引存储位置来自磁盘：只接受绝对路径，其余一律收敛成「默认位置」。
+      // 相对路径会让 `path.resolve` 的结果取决于启动时的 cwd，等于每次启动都可能
+      // 指向不同目录 —— 那是数据丢失级的不可预测。
+      cache.indexStorageRoot = normalizeIndexStorageRoot(cache.indexStorageRoot)
+      // 根被清空时实例身份必须一起清掉，否则下次配置自定义位置会误判"已绑定"。
+      cache.indexStorageInstanceId = cache.indexStorageRoot
+        ? String(cache.indexStorageInstanceId ?? '').trim()
+        : ''
       // 防撤回已下线（设置入口已隐藏）：历史版本可能把它持久化为 true。
       // 这里强制收敛为 false 并回写磁盘，确保旧的撤回监听与撤回日志不会继续运行。
       if (cache.recallProtectionEnabled || retiredKeepProcess !== undefined) {
@@ -245,6 +278,39 @@ export function loadSettings(): AppSettings {
   return cache
 }
 
+/**
+ * 原子写 settings.json：临时文件 + fsync + rename。
+ *
+ * 索引存储位置这类「写失败就等于下次启动找不到数据」的配置必须走这条路。
+ * 直接 `writeJsonSync` 断电时会留下半截 JSON，`loadSettings` 的 catch 会把
+ * 整个配置静默降级成默认值 —— 用户会看到自己的索引"凭空消失"。
+ */
+function writeSettingsFileAtomic(next: AppSettings): { ok: true } | { ok: false; error: string } {
+  const temp = `${SETTINGS_FILE}.tmp`
+  try {
+    ensureDir()
+    const fd = fs.openSync(temp, 'w')
+    try {
+      fs.writeSync(fd, `${JSON.stringify(next, null, 2)}\n`, null, 'utf8')
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    if (fs.existsSync(SETTINGS_FILE)) {
+      fs.copyFileSync(SETTINGS_FILE, `${SETTINGS_FILE}.bak`)
+    }
+    fs.renameSync(temp, SETTINGS_FILE)
+    return { ok: true }
+  } catch (error) {
+    try {
+      if (fs.existsSync(temp)) fs.unlinkSync(temp)
+    } catch {
+      // 临时文件清不掉不影响结论：写盘确实失败了。
+    }
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 export function saveSettings(next: AppSettings): AppSettings {
   // 防撤回已下线：所有写入路径（含 settings:set 补丁）统一收敛为 false，
   // 避免遗留入口或旧版本把它重新打开。
@@ -253,13 +319,36 @@ export function saveSettings(next: AppSettings): AppSettings {
   }
   delete sanitized.keepPersonalWechatProcess
   cache = { ...sanitized, recallProtectionEnabled: false }
-  try {
-    ensureDir()
-    fs.writeJsonSync(SETTINGS_FILE, cache, { spaces: 2 })
-  } catch (error) {
-    console.error('[Settings] failed to save:', error)
-  }
+  const written = writeSettingsFileAtomic(cache)
+  if (!written.ok) console.error('[Settings] failed to save:', written.error)
   return cache
+}
+
+/**
+ * 严格写入：写盘失败必须让调用方知道，并且**不**污染内存缓存。
+ *
+ * 索引迁移在提交阶段依赖它 —— 路径没落盘就删旧索引，等于把用户数据扔了。
+ */
+export function saveSettingsStrict(
+  next: AppSettings
+): { ok: true; settings: AppSettings } | { ok: false; error: string } {
+  const sanitized = { ...next, recallProtectionEnabled: false } as AppSettings & {
+    keepPersonalWechatProcess?: unknown
+  }
+  delete sanitized.keepPersonalWechatProcess
+  const written = writeSettingsFileAtomic(sanitized)
+  if (!written.ok) return { ok: false, error: written.error }
+  cache = sanitized
+  // 回读校验：rename 成功不等于内容是新的（杀软、网络盘、权限继承都可能捣乱）。
+  try {
+    const persisted = fs.readJsonSync(SETTINGS_FILE) as Partial<AppSettings>
+    if ((persisted.indexStorageRoot ?? '') !== sanitized.indexStorageRoot) {
+      return { ok: false, error: '配置回读校验失败' }
+    }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  return { ok: true, settings: sanitized }
 }
 
 export function updateSettings(patch: Partial<AppSettings>): AppSettings {

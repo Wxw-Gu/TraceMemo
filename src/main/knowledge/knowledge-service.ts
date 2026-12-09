@@ -26,9 +26,14 @@ import { KnowledgeWorkerHost } from './knowledge-worker-host'
 export class KnowledgeService {
   private readonly worker: KnowledgeWorkerHost
 
-  constructor(userDataPath: string, workerPath: string) {
+  /**
+   * `knowledgeRoot` 是**解析后的**索引根（Issue #86）：默认 `<userData>/knowledge`，
+   * 用户自定义存储位置时是 `<自定义根>/knowledge`。刻意不在这里再 `join` 一次 ——
+   * 路径拼装只允许发生在 `index-storage-paths` 一处。
+   */
+  constructor(userDataPath: string, workerPath: string, options: { knowledgeRoot?: string } = {}) {
     this.worker = new KnowledgeWorkerHost(workerPath)
-    this.databaseRoot = join(userDataPath, 'knowledge')
+    this.databaseRoot = options.knowledgeRoot ?? join(userDataPath, 'knowledge')
   }
 
   private readonly databaseRoot: string

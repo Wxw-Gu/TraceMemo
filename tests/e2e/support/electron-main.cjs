@@ -11,6 +11,13 @@ const backgroundE2E = process.env.WXE_E2E_HEADLESS === '1'
 app.setPath('userData', userData)
 app.setPath('logs', path.join(userData, 'logs'))
 app.commandLine.appendSwitch('disable-gpu')
+// 无 GPU 的沙箱/CI：只有命令行开关不够，必须让 Electron 直接放弃硬件加速，
+// 否则 GPU 进程反复崩溃后会 FATAL 退出整个应用。
+if (process.env.WXE_E2E_DISABLE_GPU === '1') {
+  app.disableHardwareAcceleration()
+  app.commandLine.appendSwitch('disable-gpu-compositing')
+  app.commandLine.appendSwitch('disable-gpu-sandbox')
+}
 
 const VALID_KEY = 'a'.repeat(64)
 const imageData = `data:image/png;base64,${fs.readFileSync(path.join(root, 'resources/icon.png')).toString('base64')}`
@@ -1699,6 +1706,65 @@ const cacheSummary = () => ({
 })
 handle('cache:getSummary', cacheSummary)
 handle('cache:clear', cacheSummary)
+/**
+ * 索引存储位置（Issue #86）的 fixture。
+ *
+ * 用默认位置的形状：真实主进程在没有 settings.indexStorageRoot 时返回的就是这个。
+ * 迁移相关通道返回"已规划"的计划，供视觉用例验证确认弹窗与旧副本清理入口，
+ * 但**不执行**任何真实文件操作 —— 这个 harness 本来就没有真实索引目录。
+ */
+const indexStoragePlan = (phase) => ({
+  version: 1,
+  phase,
+  sourceRoot: userData,
+  targetRoot: path.join(path.parse(userData).root, 'TraceMemo-Indexes'),
+  knowledgeAccounts: ['a'.repeat(32)],
+  imageTextAccounts: ['b'.repeat(32)],
+  totalBytes: 15 * 1024 * 1024,
+  copiedBytes: phase === 'pending' ? 0 : 15 * 1024 * 1024,
+  createdAt: fixtureNowMs,
+  updatedAt: fixtureNowMs,
+  cleanup: phase === 'cleanup-pending'
+    ? { sourceRoot: userData, bytes: 15 * 1024 * 1024, done: false }
+    : null
+})
+const indexStorageSummary = () => ({
+  locationKind: 'default',
+  root: userData,
+  knowledgeRoot: path.join(userData, 'knowledge'),
+  imageTextRoot: path.join(userData, 'image-text-index'),
+  availability: 'available',
+  identity: 'default',
+  usage: {
+    knowledgeBytes: 12 * 1024 * 1024,
+    knowledgeFiles: 8,
+    imageTextBytes: 3 * 1024 * 1024,
+    imageTextFiles: 4,
+    totalBytes: 15 * 1024 * 1024
+  },
+  currentAccountUsage: { knowledgeBytes: 9 * 1024 * 1024, imageTextBytes: 2 * 1024 * 1024, totalBytes: 11 * 1024 * 1024 },
+  disk: { path: path.parse(userData).root, totalBytes: 512 * 1024 ** 3, freeBytes: 96 * 1024 ** 3 },
+  migration: null,
+  cleanupAvailableBytes: 0
+})
+handle('index-storage:getSummary', indexStorageSummary)
+handle('index-storage:chooseDirectory', () => ({ ok: true, path: path.parse(userData).root }))
+handle('index-storage:prepare', () => ({
+  ok: true,
+  plan: indexStoragePlan('pending'),
+  requiredBytes: 15 * 1024 * 1024,
+  freeAfterBytes: 96 * 1024 ** 3
+}))
+handle('index-storage:prepareRestoreDefault', () => ({
+  ok: true,
+  plan: { ...indexStoragePlan('pending'), restoreDefault: true, targetRoot: userData },
+  requiredBytes: 15 * 1024 * 1024,
+  freeAfterBytes: 96 * 1024 ** 3
+}))
+handle('index-storage:discard', () => ({ ok: true }))
+handle('index-storage:cleanupSource', () => ({ ok: true, freedBytes: 15 * 1024 * 1024 }))
+handle('index-storage:rebind', () => ({ ok: true }))
+handle('index-storage:openDirectory', () => ({ ok: true }))
 handle('api:getStatus', () => ({ running: false, host: settings.apiHost, port: settings.apiPort }))
 handle('api:tokenStatus', () => ({
   success: true,

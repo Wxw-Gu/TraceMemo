@@ -116,6 +116,7 @@ import type {
 import {
   loadSettings,
   saveSettings,
+  saveSettingsStrict,
   updateSettings,
   getSettingsPath,
   normalizeSkippedUpdateVersion,
@@ -622,6 +623,13 @@ import {
   type ImageTextIndexStartOptions
 } from '../shared/image-text-index'
 import type { CacheClearScope } from './services/cache-service'
+import { IndexStorageService } from './index-storage/index-storage-service'
+import { createMigrationProgressWindow } from './index-storage/migration-progress-window'
+import type {
+  IndexStorageFailure,
+  IndexStorageMigrationProgress,
+  IndexStorageSelectDirectoryResult
+} from '../shared/index-storage'
 import { configureRecallArchive, RecallArchiveMonitor } from './services/recall-archive-service'
 import { VideoAssetService } from './video-asset-service'
 import { cancelExport, revealExport, runExport } from './export-service'
@@ -1332,6 +1340,136 @@ function createWindow(): void {
 /* 扩展页面走自定义协议；scheme 必须在 app ready 之前登记为特权协议。 */
 registerExtensionScheme()
 
+// ------------------------------------------------------- 索引存储位置（#86）
+/**
+ * 索引存储位置门面。
+ *
+ * 刻意不放在模块顶层直接 new：`app.getPath('userData')` 在 ready 之前不可靠，
+ * 而且隔离测试实例会覆盖它。
+ */
+let indexStorageService: IndexStorageService | null = null
+/** 迁移窗口存在期间，关掉所有窗口不能触发 app.quit（否则取消迁移=退出应用）。 */
+let indexStorageMigrationRunning = false
+
+function getIndexStorageService(): IndexStorageService {
+  if (indexStorageService) return indexStorageService
+  indexStorageService = new IndexStorageService({
+    userDataPath: app.getPath('userData'),
+    getConfiguredRoot: () => loadSettings().indexStorageRoot,
+    getStoredInstanceId: () => loadSettings().indexStorageInstanceId,
+    // 没连库时返回空串：卡片会显示"全部账号合计"，不会编一个当前账号出来。
+    getCurrentAccountId: () => {
+      try {
+        if (!chat.isReady()) return ''
+        return String(chat.getSelfAccountInfo()?.wxid || chat.getCurrentAccountRoot() || '')
+      } catch {
+        return ''
+      }
+    },
+    setConfiguredRoot: (root, instanceId) => {
+      // 路径与实例身份必须同一次写入：分开写会出现"路径换了但身份还是旧的"，
+      // 那次崩溃之后应用会把自己的新索引判定成"别人的磁盘"。
+      const saved = saveSettingsStrict({
+        ...loadSettings(),
+        indexStorageRoot: root,
+        indexStorageInstanceId: instanceId
+      })
+      return saved.ok ? { ok: true } : { ok: false, error: saved.error }
+    },
+    log: (level, message, details) => {
+      appLogger.write({
+        level,
+        scope: 'index-storage',
+        message,
+        ...(details ? { details } : {})
+      })
+    },
+    listRunningTasks: () => {
+      const running: string[] = []
+      try {
+        if (knowledgeSearchService?.isIndexing()) running.push('聊天记录索引')
+      } catch {
+        // 服务尚未初始化 / 正在销毁：视为没有任务。
+      }
+      try {
+        if (imageTextIndexService?.isRunning()) running.push('图片文字索引')
+      } catch {
+        // 同上。
+      }
+      return running
+    },
+    getWechatRoots: () => {
+      const settings = loadSettings()
+      return [settings.dbRoot, settings.imageKeyRoot].filter(
+        (value): value is string => typeof value === 'string' && value.length > 0
+      )
+    }
+  })
+  return indexStorageService
+}
+
+function currentIndexDirectories(): { knowledgeRoot: string; imageTextRoot: string } {
+  const service = getIndexStorageService()
+  return {
+    knowledgeRoot: service.getKnowledgeRoot(),
+    imageTextRoot: service.getImageTextRoot()
+  }
+}
+
+/**
+ * 启动时执行待迁移的索引搬迁。
+ *
+ * 必须在 KnowledgeSearchService / imageTextIndexService 创建之前调用：那时两个
+ * 派生库都还没有任何句柄，复制出来的 SQLite（含 WAL/SHM）才是自洽的。
+ */
+async function runIndexStorageMigrationAtStartup(): Promise<void> {
+  const service = getIndexStorageService()
+  const plan = service.getMigration().readPlan()
+  if (!plan) return
+  if (!['pending', 'copying', 'verifying', 'committing'].includes(plan.phase)) return
+
+  indexStorageMigrationRunning = true
+  const controller = new AbortController()
+  const splash = createMigrationProgressWindow()
+  splash.onCancel(() => controller.abort())
+  splash.update({
+    phase: plan.phase === 'pending' ? 'copying' : plan.phase,
+    copiedBytes: plan.copiedBytes,
+    totalBytes: plan.totalBytes
+  })
+  try {
+    const outcome = await service.getMigration().runPendingPlan({
+      signal: controller.signal,
+      onProgress: (progress: IndexStorageMigrationProgress) => splash.update(progress)
+    })
+    if (outcome.error) {
+      appLogger.write({
+        level: 'error',
+        scope: 'index-storage',
+        message: outcome.error,
+        details: { sourceRoot: plan.sourceRoot, targetRoot: plan.targetRoot }
+      })
+    } else {
+      // 迁移换根之后，缓存里的索引目录/权限都必须重新解析。
+      knowledgeSearchService = null
+    }
+  } finally {
+    indexStorageMigrationRunning = false
+    splash.close()
+  }
+}
+
+/**
+ * 索引存储位置不可用时，索引类操作必须明确失败。
+ *
+ * 关键点是**不回退**：外置盘拔掉之后如果悄悄在 C 盘建一个空库，用户会以为
+ * 索引还在（搜索却什么都没有），这比直接报错糟糕得多。
+ */
+function indexStorageGuardError(): IndexStorageFailure | null {
+  const guard = getIndexStorageService().getAvailabilityGuard()
+  return guard.ok ? null : guard
+}
+
 app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     try {
       runLegacySafeStorageHelper()
@@ -1425,9 +1563,16 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     databasePath: join(app.getPath('userData'), 'cache', 'voice-transcripts.sqlite'),
     workerPath: join(__dirname, 'voiceRecognitionWorker.js')
   })
+  /**
+   * 索引搬迁必须在两个派生库第一次打开之前完成（Issue #86）。
+   * 放在这里而不是 ready 的最开头：需要 settings 与 logger 就绪，且必须在
+   * `voiceRecognition` / Knowledge 之前，避免任何一方抢先把旧库打开。
+   */
+  await runIndexStorageMigrationAtStartup()
   knowledgeSearchService = new KnowledgeSearchService(
     app.getPath('userData'),
-    join(__dirname, 'knowledgeWorker.js')
+    join(__dirname, 'knowledgeWorker.js'),
+    { knowledgeRoot: getIndexStorageService().getKnowledgeRoot() }
   )
   conversationMessageCountService = new ConversationMessageCountService()
   conversationMessageCountService.onCountsChange((entries) => {
@@ -1473,7 +1618,7 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
    * 全量回填会拿到 `null`。这里改成显式"按需确保"，凡是需要解密的路径都能自己建起来。
    */
   imageTextIndexService.bind({
-    databaseRoot: join(app.getPath('userData'), 'image-text-index'),
+    databaseRoot: getIndexStorageService().getImageTextRoot(),
     resolveAccountId: () =>
       chat.isReady()
         ? String(chat.getSelfAccountInfo()?.wxid || chat.getCurrentAccountRoot() || '')
@@ -1800,8 +1945,10 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     return normalized
   })
   appUpdateService.scheduleStartupCheck()
-  ipcMain.handle('cache:getSummary', () => getCacheSummary())
-  ipcMain.handle('cache:openKnowledgeDirectory', () => openKnowledgeDirectory())
+  ipcMain.handle('cache:getSummary', () => getCacheSummary(currentIndexDirectories()))
+  ipcMain.handle('cache:openKnowledgeDirectory', () =>
+    openKnowledgeDirectory(getIndexStorageService().getKnowledgeRoot())
+  )
   ipcMain.handle('cache:clear', async (_, scope: CacheClearScope) => {
     const allowedScopes: CacheClearScope[] = [
       'bootstrap',
@@ -1810,12 +1957,13 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       'image-text-index',
       'all'
     ]
-    if (!allowedScopes.includes(scope)) return getCacheSummary()
+    const dirs = currentIndexDirectories()
+    if (!allowedScopes.includes(scope)) return getCacheSummary(dirs)
     imageDecryptService = null
     // 这里刻意**不再**提前 resetAccount()：清理钩子需要先读到派生库里的
     // "哪些会话有 OCR 派生文本"，才能把这些会话的 Knowledge 索引一起失效。
     // 句柄由 beforeClearImageTextIndex 内部的 clear() 自己关闭（删文件前）。
-    return clearCache(scope, {
+    return clearCache(scope, dirs, {
       beforeClearKnowledge: () =>
         knowledgeSearchService?.prepareForCacheClear() || Promise.resolve(),
       beforeClearImageTextIndex: async () => {
@@ -1823,6 +1971,63 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
         imageTextIndexService.resetAccount()
       }
     })
+  })
+
+  // ------------------------------------------------ 索引存储位置（Issue #86）
+  ipcMain.handle('index-storage:getSummary', () => getIndexStorageService().getSummary())
+  /**
+   * 原生目录选择框。
+   *
+   * `createDirectory` 让用户能在框里新建文件夹（外置盘常见）；返回值只是**父目录**，
+   * 真正的索引根由主进程拼成 `<父目录>/TraceMemo-Indexes`，渲染层无权指定。
+   */
+  ipcMain.handle(
+    'index-storage:chooseDirectory',
+    async (): Promise<IndexStorageSelectDirectoryResult> => {
+      const result = await dialog.showOpenDialog({
+        title: '选择索引存储位置',
+        buttonLabel: '使用此文件夹',
+        properties: ['openDirectory', 'createDirectory']
+      })
+      const selected = result.filePaths?.[0]
+      if (result.canceled || !selected) return { ok: false, canceled: true }
+      return { ok: true, path: selected }
+    }
+  )
+  ipcMain.handle('index-storage:prepare', (_, parentDirectory: unknown) =>
+    getIndexStorageService().prepareMigration(String(parentDirectory ?? ''))
+  )
+  ipcMain.handle('index-storage:prepareRestoreDefault', () =>
+    getIndexStorageService().prepareRestoreDefault()
+  )
+  ipcMain.handle('index-storage:discard', () => getIndexStorageService().discardPlan())
+  ipcMain.handle('index-storage:rebind', () => getIndexStorageService().rebindStorage())
+  /**
+   * 重启并执行迁移。
+   *
+   * 先确认没有索引任务在跑：带任务退出会让 Worker 在 batch 中间被杀，
+   * 虽然 checkpoint 保证可续，但用户看到的是"迁移把同步搞坏了"。
+   */
+  ipcMain.handle('index-storage:restart', async () => {
+    const guard = getIndexStorageService().canRestartForMigration()
+    if (guard.ok === false) return guard
+    await runQuitCleanup({ dbDrainTimeoutMs: 2_000, totalTimeoutMs: 4_000 })
+    setTimeout(() => {
+      app.relaunch()
+      app.exit(0)
+    }, 50)
+    return { ok: true }
+  })
+  ipcMain.handle('index-storage:cleanupSource', () => getIndexStorageService().cleanupSource())
+  ipcMain.handle('index-storage:openDirectory', async () => {
+    const layout = getIndexStorageService().getLayout()
+    const target = layout.usable ? layout.knowledgeRoot : path.dirname(layout.root)
+    try {
+      const message = await shell.openPath(target)
+      return message ? { ok: false, error: message } : { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
   })
 
   ipcMain.handle('db:init', async (_, key: string, accountRoot?: string) => {
@@ -3241,6 +3446,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     return knowledgeSearchService.getStatus()
   })
   ipcMain.handle('knowledge:startIndex', () => {
+    const blocked = indexStorageGuardError()
+    if (blocked) return { blocked }
     if (!knowledgeSearchService) throw new Error('本地知识库服务尚未初始化')
     return knowledgeSearchService.startCurrentAccountIndex()
   })
@@ -3296,21 +3503,33 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   ipcMain.handle('image-text-index:count', (_, sinceMs?: number) =>
     imageTextIndexService.countImageMessages(sinceMs)
   )
-  ipcMain.handle('image-text-index:start', (_, options?: ImageTextIndexStartOptions) =>
-    imageTextIndexService.startPass(options ?? {})
-  )
+  ipcMain.handle('image-text-index:start', (_, options?: ImageTextIndexStartOptions) => {
+    const blocked = indexStorageGuardError()
+    if (blocked) return { blocked }
+    return imageTextIndexService.startPass(options ?? {})
+  })
   ipcMain.handle('image-text-index:pause', () => imageTextIndexService.pause())
-  ipcMain.handle('image-text-index:resume', (_, options?: ImageTextIndexStartOptions) =>
-    imageTextIndexService.resume(options ?? {})
-  )
+  ipcMain.handle('image-text-index:resume', (_, options?: ImageTextIndexStartOptions) => {
+    const blocked = indexStorageGuardError()
+    if (blocked) return { blocked }
+    return imageTextIndexService.resume(options ?? {})
+  })
   ipcMain.handle('image-text-index:cancel', () => imageTextIndexService.cancel())
-  ipcMain.handle('image-text-index:clear', () => imageTextIndexService.clear())
+  ipcMain.handle('image-text-index:clear', () => {
+    const blocked = indexStorageGuardError()
+    if (blocked) return { blocked }
+    return imageTextIndexService.clear()
+  })
   // 只重置失败记录（成功记录与其它数据一律不动），供"修好代码后重跑"使用。
   ipcMain.handle('image-text-index:resetFailures', () =>
     imageTextIndexService.resetRetriableFailures()
   )
   // 派生索引修复：只重建 Knowledge 里的图片派生条目（L3），**不重新 OCR**（L1 不动）。
-  ipcMain.handle('image-text-index:repair', () => imageTextIndexService.repairKnowledgeIndex())
+  ipcMain.handle('image-text-index:repair', () => {
+    const blocked = indexStorageGuardError()
+    if (blocked) return { blocked }
+    return imageTextIndexService.repairKnowledgeIndex()
+  })
   ipcMain.handle('ai-search:run', (event, request: AiSearchPipelineRequest) => {
     if (!aiSearchPipelineService) throw new Error('本地搜索服务尚未初始化')
     return aiSearchPipelineService.run(request, (progress) => {
@@ -3943,6 +4162,15 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
   ipcMain.handle('settings:set', (_, patch: Partial<AppSettings>) => {
     const before = loadSettings()
+    /**
+     * `indexStorageRoot` 只能由迁移流程写（见 index-storage-migration）。
+     *
+     * 允许普通 settings:set 改它 = 允许跳过"复制 + 校验 + 提交"，直接让应用去读
+     * 一个空目录：用户会看到索引全部消失，而磁盘上的数据其实还在原处。
+     */
+    if (patch && 'indexStorageRoot' in patch) {
+      delete (patch as { indexStorageRoot?: string }).indexStorageRoot
+    }
     const current = imageKeyConfigService.getConfig()
     const resourceRoot = patch.imageKeyRoot ?? before.imageKeyRoot
     const xorKey = patch.imageXorKey ?? current.xorKey ?? '0x40'
@@ -4331,6 +4559,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 // 明确使用 Cmd + Q 退出。
 app.on('window-all-closed', () => {
   if (TRAY_MODE) return
+  // 迁移进度窗是启动阶段唯一存在的窗口：关掉它 = 取消迁移，不能顺带退出应用。
+  if (indexStorageMigrationRunning) return
   if (process.platform !== 'darwin') {
     app.quit()
   }

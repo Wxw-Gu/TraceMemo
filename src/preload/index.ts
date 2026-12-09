@@ -88,6 +88,12 @@ import type {
   MsgInsertSwitchesSnapshot
 } from '../shared/msg-insert-switch'
 import type { CacheClearScope, CacheSummary } from '../shared/cache'
+import type {
+  IndexStorageActionResult,
+  IndexStoragePrepareOutcome,
+  IndexStorageSelectDirectoryResult,
+  IndexStorageSummary
+} from '../shared/index-storage'
 import type { ExportRequest, ExportJobProgress } from '../shared/export'
 import type { ImageDecoderSelectionResult, ImageDecoderStatus } from '../shared/image-decryption'
 import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/image-debug-info'
@@ -193,6 +199,25 @@ const api = {
     ipcRenderer.invoke('cache:clear', scope),
   openKnowledgeDirectory: (): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('cache:openKnowledgeDirectory'),
+  // ---- 本地索引存储位置（Issue #86）----
+  getIndexStorageSummary: (): Promise<IndexStorageSummary> =>
+    ipcRenderer.invoke('index-storage:getSummary'),
+  chooseIndexStorageDirectory: (): Promise<IndexStorageSelectDirectoryResult> =>
+    ipcRenderer.invoke('index-storage:chooseDirectory'),
+  prepareIndexStorageMigration: (parentDirectory: string): Promise<IndexStoragePrepareOutcome> =>
+    ipcRenderer.invoke('index-storage:prepare', parentDirectory),
+  prepareIndexStorageRestoreDefault: (): Promise<IndexStoragePrepareOutcome> =>
+    ipcRenderer.invoke('index-storage:prepareRestoreDefault'),
+  discardIndexStoragePlan: (): Promise<IndexStorageActionResult> =>
+    ipcRenderer.invoke('index-storage:discard'),
+  restartForIndexStorageMigration: (): Promise<IndexStorageActionResult> =>
+    ipcRenderer.invoke('index-storage:restart'),
+  cleanupIndexStorageSource: (): Promise<IndexStorageActionResult> =>
+    ipcRenderer.invoke('index-storage:cleanupSource'),
+  rebindIndexStorage: (): Promise<IndexStorageActionResult> =>
+    ipcRenderer.invoke('index-storage:rebind'),
+  openIndexStorageDirectory: (): Promise<IndexStorageActionResult> =>
+    ipcRenderer.invoke('index-storage:openDirectory'),
   initDb: (key: string, accountRoot: string) => ipcRenderer.invoke('db:init', key, accountRoot),
   discoverAccounts: (inputPath: string): Promise<AccountDiscoveryResult> =>
     ipcRenderer.invoke('accounts:discover', inputPath),

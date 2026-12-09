@@ -360,18 +360,23 @@ describe('production runtime packaging', () => {
   })
 
   it('supports isolated macOS staging and output roots without changing defaults', () => {
-    expect(resolveEditionRoots('/repo', {})).toEqual({
-      stageRoot: '/repo/build/mac-staging',
-      outputRoot: '/repo/dist/mac'
+    // 用 path.resolve 生成期望值：resolveEditionRoots 内部就是 path.resolve，
+    // 而 '/repo' 这类 posix 绝对路径在 Windows 上会被重解释成当前盘符，硬编码会在 Windows 恒失败。
+    const projectRoot = resolve('/repo')
+    const candidateStage = resolve('/tmp/candidate/staging')
+    const candidateOutput = resolve('/tmp/candidate/output')
+    expect(resolveEditionRoots(projectRoot, {})).toEqual({
+      stageRoot: join(projectRoot, 'build', 'mac-staging'),
+      outputRoot: join(projectRoot, 'dist', 'mac')
     })
     expect(
-      resolveEditionRoots('/repo', {
-        TRACEMEMO_MAC_STAGE_ROOT: '/tmp/candidate/staging',
-        TRACEMEMO_MAC_OUTPUT_ROOT: '/tmp/candidate/output'
+      resolveEditionRoots(projectRoot, {
+        TRACEMEMO_MAC_STAGE_ROOT: candidateStage,
+        TRACEMEMO_MAC_OUTPUT_ROOT: candidateOutput
       })
     ).toEqual({
-      stageRoot: '/tmp/candidate/staging',
-      outputRoot: '/tmp/candidate/output'
+      stageRoot: candidateStage,
+      outputRoot: candidateOutput
     })
   })
 

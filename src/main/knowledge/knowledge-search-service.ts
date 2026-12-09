@@ -307,8 +307,8 @@ export class KnowledgeSearchService {
   private lagMaxMs = 0
   private lagStats: { p50: number; p95: number; p99: number; max: number } | null = null
 
-  constructor(userDataPath: string, workerPath: string) {
-    this.service = new KnowledgeService(userDataPath, workerPath)
+  constructor(userDataPath: string, workerPath: string, options: { knowledgeRoot?: string } = {}) {
+    this.service = new KnowledgeService(userDataPath, workerPath, options)
   }
 
   startCurrentAccountIndex(): KnowledgeRuntimeStatus {

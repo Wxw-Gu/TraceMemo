@@ -285,3 +285,79 @@
   font-size: 12px;
   line-height: 1.65;
 }
+
+/* ---- 索引存储位置（Issue #86） ---- */
+
+.index-storage-path {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.index-storage-path-label {
+  color: var(--wxex-text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.index-storage-path-value {
+  display: block;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--wxex-border);
+  border-radius: var(--wxex-radius-md, 6px);
+  background: var(--wxex-bg-app);
+  color: var(--wxex-text-primary);
+  font-family: var(--wxex-font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  /* 中文路径、空格、超长路径一律换行，不横向滚动撑破卡片。 */
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.index-storage-migration {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--wxex-border);
+  border-radius: var(--wxex-radius-md, 6px);
+  background: var(--wxex-bg-app);
+  padding: 12px 14px;
+}
+
+.index-storage-migration code,
+.index-storage-confirm code {
+  font-family: var(--wxex-font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.index-storage-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.index-storage-confirm > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.index-storage-confirm > div > span {
+  flex: none;
+  color: var(--wxex-text-muted);
+}
+
+.index-storage-confirm > div > strong,
+.index-storage-confirm > div > code {
+  text-align: right;
+  color: var(--wxex-text-primary);
+  font-variant-numeric: tabular-nums;
+}

@@ -1,6 +1,7 @@
 import React from 'react'
 import { ImageTextIndexSummary } from '../../../components/search/ImageTextIndexSummary'
 import { KnowledgeIndexCard } from '../../../components/search/KnowledgeIndexCard'
+import { IndexStorageCard } from '../components/IndexStorageCard'
 import { KnowledgeScopeCard } from '../components/KnowledgeScopeCard'
 
 interface LocalIndexPageProps {
@@ -29,6 +30,8 @@ export function LocalIndexPage({ onNotice, dbReady }: LocalIndexPageProps): Reac
         </p>
       </header>
       <div className="local-index-cards">
+        {/* 存储位置放最上面：用户来这一页，要么是「索引太大了」，要么是「索引在哪」。 */}
+        <IndexStorageCard onNotice={onNotice} />
         <KnowledgeIndexCard dbReady={dbReady} onNotice={onNotice} />
         <KnowledgeScopeCard dbReady={dbReady} onNotice={onNotice} />
         <ImageTextIndexSummary dbReady={dbReady} onNotice={onNotice} />

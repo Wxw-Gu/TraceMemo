@@ -7,8 +7,18 @@ import type { CacheClearScope, CacheSummary, CacheSummaryItem } from '../../shar
 export type { CacheClearScope } from '../../shared/cache'
 
 const BOOTSTRAP_CACHE_DIR = path.join(app.getPath('userData'), 'cache', 'bootstrap')
-const KNOWLEDGE_CACHE_DIR = path.join(app.getPath('userData'), 'knowledge')
-const IMAGE_TEXT_INDEX_CACHE_DIR = path.join(app.getPath('userData'), 'image-text-index')
+
+/**
+ * 索引目录**不再**在这里就地拼接（Issue #86）。
+ *
+ * 之前是模块级 const，等于在启动瞬间把 `<userData>/knowledge` 钉死；用户把索引
+ * 迁到 D 盘之后，容量统计和"清理索引"仍然指向 C 盘的旧目录 —— 清理看起来成功、
+ * 空间没释放，统计显示 0 但搜索照常。改为由调用方传入解析后的实际路径。
+ */
+export interface CacheIndexDirectories {
+  knowledgeRoot: string
+  imageTextRoot: string
+}
 
 export interface CacheClearOptions {
   beforeClearKnowledge?: () => Promise<void>
@@ -45,11 +55,11 @@ function inspectDirectory(directory: string): { sizeBytes: number; fileCount: nu
   return { sizeBytes, fileCount }
 }
 
-export function getCacheSummary(): CacheSummary {
+export function getCacheSummary(dirs: CacheIndexDirectories): CacheSummary {
   const bootstrap = inspectDirectory(BOOTSTRAP_CACHE_DIR)
   const electron = inspectDirectory(path.join(app.getPath('userData'), 'Cache'))
-  const knowledge = inspectDirectory(KNOWLEDGE_CACHE_DIR)
-  const imageTextIndex = inspectDirectory(IMAGE_TEXT_INDEX_CACHE_DIR)
+  const knowledge = inspectDirectory(dirs.knowledgeRoot)
+  const imageTextIndex = inspectDirectory(dirs.imageTextRoot)
   const items: CacheSummaryItem[] = [
     {
       id: 'bootstrap',
@@ -87,6 +97,7 @@ export function getCacheSummary(): CacheSummary {
 
 export async function clearCache(
   scope: CacheClearScope,
+  dirs: CacheIndexDirectories,
   options: CacheClearOptions = {}
 ): Promise<CacheSummary> {
   if (scope === 'bootstrap' || scope === 'all') {
@@ -98,20 +109,22 @@ export async function clearCache(
   }
   if (scope === 'knowledge' || scope === 'all') {
     await options.beforeClearKnowledge?.()
-    await fs.remove(KNOWLEDGE_CACHE_DIR)
+    await fs.remove(dirs.knowledgeRoot)
   }
   if (scope === 'image-text-index' || scope === 'all') {
     // 先停下任务再删库，避免"边写边删"。
     await options.beforeClearImageTextIndex?.()
-    await fs.remove(IMAGE_TEXT_INDEX_CACHE_DIR)
+    await fs.remove(dirs.imageTextRoot)
   }
-  return getCacheSummary()
+  return getCacheSummary(dirs)
 }
 
-export async function openKnowledgeDirectory(): Promise<{ success: boolean; error?: string }> {
+export async function openKnowledgeDirectory(
+  knowledgeRoot: string
+): Promise<{ success: boolean; error?: string }> {
   try {
-    await fs.ensureDir(KNOWLEDGE_CACHE_DIR)
-    const error = await shell.openPath(KNOWLEDGE_CACHE_DIR)
+    await fs.ensureDir(knowledgeRoot)
+    const error = await shell.openPath(knowledgeRoot)
     return error ? { success: false, error } : { success: true }
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : String(error) }

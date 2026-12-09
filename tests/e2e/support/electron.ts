@@ -46,7 +46,14 @@ export async function launchTestApp(
     ? Math.max(0, configuredCloseDelay)
     : DEFAULT_WINDOW_CLOSE_DELAY_MS
   const app = await electron.launch({
-    args: [resolve('tests/e2e/support/electron-main.cjs')],
+    // 无 GPU 的 CI/沙箱环境里 Chromium 会因为 "GPU process isn't usable" 直接退出。
+    // 显式关掉 GPU 只影响渲染后端，不影响被测 UI 行为，也不影响截图内容。
+    args: [
+      ...(process.env.WXE_E2E_DISABLE_GPU === '1'
+        ? ['--disable-gpu', '--disable-software-rasterizer']
+        : []),
+      resolve('tests/e2e/support/electron-main.cjs')
+    ],
     env: {
       ...process.env,
       WXE_E2E_USER_DATA: userData,

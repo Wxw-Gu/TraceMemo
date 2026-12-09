@@ -158,6 +158,12 @@ import type {
   AppUpdateState
 } from '../shared/app-update'
 import type { CacheClearScope, CacheSummary } from '../shared/cache'
+import type {
+  IndexStorageActionResult,
+  IndexStoragePrepareOutcome,
+  IndexStorageSelectDirectoryResult,
+  IndexStorageSummary
+} from '../shared/index-storage'
 import type { ExportRequest, ExportJobProgress, ExportResult } from '../shared/export'
 import type {
   VoiceBatchPreflight,
@@ -282,6 +288,17 @@ declare global {
       getCacheSummary: () => Promise<CacheSummary>
       clearCache: (scope: CacheClearScope) => Promise<CacheSummary>
       openKnowledgeDirectory: () => Promise<{ success: boolean; error?: string }>
+      getIndexStorageSummary: () => Promise<IndexStorageSummary>
+      chooseIndexStorageDirectory: () => Promise<IndexStorageSelectDirectoryResult>
+      prepareIndexStorageMigration: (
+        parentDirectory: string
+      ) => Promise<IndexStoragePrepareOutcome>
+      prepareIndexStorageRestoreDefault: () => Promise<IndexStoragePrepareOutcome>
+      discardIndexStoragePlan: () => Promise<IndexStorageActionResult>
+      restartForIndexStorageMigration: () => Promise<IndexStorageActionResult>
+      cleanupIndexStorageSource: () => Promise<IndexStorageActionResult>
+      rebindIndexStorage: () => Promise<IndexStorageActionResult>
+      openIndexStorageDirectory: () => Promise<IndexStorageActionResult>
       initDb: (key: string, accountRoot: string) => Promise<boolean | DatabaseInitResult>
       discoverAccounts: (inputPath: string) => Promise<AccountDiscoveryResult>
       getBootstrapCache: () => Promise<{
