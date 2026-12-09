@@ -1,6 +1,6 @@
 import type { VoiceMessageReference } from '../../shared/voice-recognition'
 import type { VoiceService } from '../voice-service'
-import type { AudioDecoderRegistry, EncodedVoiceSource } from './audio-decoder'
+import type { AudioDecoderRegistry, DecodedVoiceAudio, EncodedVoiceSource } from './audio-decoder'
 import type {
   AudioProcessor,
   SourceResolver,
@@ -38,7 +38,7 @@ export class VoicePipeline {
     accountId: string,
     reference: VoiceMessageReference,
     signal?: AbortSignal,
-    options?: { force?: boolean }
+    options?: { force?: boolean; predecodedAudio?: DecodedVoiceAudio }
   ): Promise<{ transcript: string; language?: string; durationMs: number; cached: boolean }> {
     const messageIdentity = voiceMessageIdentity(reference)
     /*
@@ -63,10 +63,13 @@ export class VoicePipeline {
       }
     }
 
-    const source = await this.sourceResolver.resolve(reference)
-    if (signal?.aborted) throw new DOMException('Recognition cancelled', 'AbortError')
-    const decoded = await this.decoderRegistry.decode(source)
-    if (signal?.aborted) throw new DOMException('Recognition cancelled', 'AbortError')
+    let decoded = options?.predecodedAudio
+    if (!decoded) {
+      const source = await this.sourceResolver.resolve(reference)
+      if (signal?.aborted) throw new DOMException('Recognition cancelled', 'AbortError')
+      decoded = await this.decoderRegistry.decode(source)
+      if (signal?.aborted) throw new DOMException('Recognition cancelled', 'AbortError')
+    }
     const audio = this.audioProcessor.process(decoded)
     if (audio.samples.length === 0) throw new Error('Voice audio is empty after processing')
     const key = {

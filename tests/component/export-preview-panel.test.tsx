@@ -73,7 +73,9 @@ describe('export progress panel', () => {
           phase: 'transcribing',
           processed: 3,
           total: 8,
-          percent: 31
+          percent: 31,
+          voiceTranscriptCached: 2,
+          voiceTranscriptTranscribed: 1
         }}
         includeVoiceTranscripts
         zip
@@ -82,23 +84,46 @@ describe('export progress panel', () => {
 
     expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       '准备导出',
-      '分批读取聊天记录',
+      '读取聊天记录',
       '解析消息内容',
-      '语音转文字',
-      '处理媒体资源',
-      '生成档案',
+      '处理语音转写',
+      '导出语音文件',
+      '导出图片及其他媒体',
+      '生成 HTML 归档',
       '压缩 ZIP'
     ])
-    expect(screen.getByText('语音转文字')).toHaveClass('current')
+    expect(screen.getByText('处理语音转写')).toHaveClass('current')
     expect(screen.getByText('解析消息内容')).toHaveClass('done')
-    expect(screen.getByText('处理媒体资源')).not.toHaveClass('done', 'current')
-    expect(screen.getByText('正在转写语音 3/8... 31%')).toBeVisible()
+    expect(screen.getByText('导出语音文件')).not.toHaveClass('done', 'current')
+    expect(screen.getByText('正在处理语音转写 3/8... 31%')).toBeVisible()
+    expect(screen.getByText('已命中缓存 2 条 · 新转写 1 条')).toBeVisible()
 
     const progressbar = screen.getByRole('progressbar', { name: '导出进度' })
     expect(progressbar).toHaveAttribute('aria-valuenow', '31')
     expect(progressbar.querySelector('[data-slot="progress-indicator"]')).toHaveStyle({
       transform: 'translateX(-69%)'
     })
+  })
+
+  it('shows voice file export as a distinct phase from transcription', () => {
+    render(
+      <ExportPreviewPanel
+        {...baseProps}
+        progress={{
+          jobId: 'fixture-job',
+          phase: 'voices',
+          processed: 120,
+          total: 500,
+          percent: 40
+        }}
+        includeVoiceTranscripts
+        zip={false}
+      />
+    )
+
+    expect(screen.getByText('处理语音转写')).toHaveClass('done')
+    expect(screen.getByText('导出语音文件')).toHaveClass('current')
+    expect(screen.getByText('正在导出语音文件 120/500... 40%')).toBeVisible()
   })
 
   it('shows the current conversation and overall position for all export', () => {

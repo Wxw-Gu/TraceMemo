@@ -65,11 +65,27 @@ describe('Wcdb4Client shutdown', () => {
 
     finishCall?.()
     await expect(closing).resolves.toBe(true)
-    if (process.platform === 'win32') {
-      expect(shutdown).not.toHaveBeenCalled()
-    } else {
-      expect(shutdown).toHaveBeenCalledOnce()
-    }
+    expect(shutdown).toHaveBeenCalledOnce()
+  })
+
+  it('skips wcdb_shutdown when in-flight async calls do not drain within timeout', async () => {
+    const client = Object.create(Wcdb4Client.prototype) as Wcdb4Client
+    const shutdown = vi.fn(() => 0)
+    const inFlight = new Set<Promise<unknown>>()
+    const neverSettled = new Promise<void>(() => {})
+    inFlight.add(neverSettled)
+
+    setPrivate(client, 'nativeCallsInFlight', inFlight)
+    setPrivate(client, 'handle', 1)
+    setPrivate(client, 'wcdbShutdown', shutdown)
+    setPrivate(client, 'monitorStarted', false)
+    setPrivate(client, 'displayNameCache', new Map())
+    setPrivate(client, 'avatarCache', new Map())
+    setPrivate(client, 'sessionStatusCache', new Map())
+    setPrivate(client, 'groupNicknameCache', new Map())
+
+    await expect(client.closeAsync(30)).resolves.toBe(false)
+    expect(shutdown).not.toHaveBeenCalled()
   })
 
   it('restores async batch voice results to request order', async () => {

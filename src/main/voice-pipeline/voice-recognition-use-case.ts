@@ -8,8 +8,8 @@ import type {
   VoiceTranscriptUpdate
 } from '../../shared/voice-recognition'
 import type { VoiceService } from '../voice-service'
-import { PcmAudioProcessor } from './audio-processor'
-import { createDefaultAudioDecoderRegistry } from './audio-decoder'
+import { PcmAudioProcessor, VOICE_PROCESSOR_VERSION } from './audio-processor'
+import { createDefaultAudioDecoderRegistry, type DecodedVoiceAudio } from './audio-decoder'
 import { VoiceModelManager } from './model-manager'
 import { RecognitionHost, WorkerSpeechRecognizer } from './recognition-host'
 import { VoiceTaskScheduler } from './task-scheduler'
@@ -24,7 +24,24 @@ type RecognitionOptions = {
   priority?: VoiceRecognitionPriority
   publishTranscriptUpdate?: boolean
   force?: boolean
+  predecodedAudio?: DecodedVoiceAudio
 }
+
+export type ReusableVoiceTranscript =
+  | {
+      state: 'transcribed'
+      transcript: string
+      updatedAt: number
+      match: 'compatible' | 'latest'
+    }
+  | {
+      state: 'failed'
+      error?: string
+      updatedAt?: number
+    }
+  | {
+      state: 'pending'
+    }
 
 export class VoiceRecognitionUseCase {
   readonly modelManager: VoiceModelManager
@@ -110,7 +127,8 @@ export class VoiceRecognitionUseCase {
             } as const
           }
           const result = await pipeline.run(accountId, reference, signal, {
-            force: options?.force
+            force: options?.force,
+            predecodedAudio: options?.predecodedAudio
           })
           if (signal.aborted || !this.isCurrentAccount(accountId, generation)) {
             throw new DOMException('Recognition cancelled', 'AbortError')
@@ -181,6 +199,50 @@ export class VoiceRecognitionUseCase {
       error: status.error,
       updatedAt: status.updatedAt || undefined
     }
+  }
+
+  /**
+   * 为批量归档（如 HTML 导出）直接查询持久化语音转写缓存，避免触发模型目录校验与任务调度。
+   * 严格按当前 accountId + messageIdentity 隔离：
+   * 1) 优先匹配当前处理器与模型版本兼容的记录 (findCompatible)；
+   * 2) 否则复用同一账号与消息的历史非空转写 (findLatest)，不因模型未安装或升级而丢弃已有文本；
+   * 3) 历史失败状态返回 failed，绝不当作成功转写。
+   */
+  getReusableTranscript(reference: VoiceMessageReference): ReusableVoiceTranscript {
+    if (!this.accountId) return { state: 'pending' }
+    const messageIdentity = voiceMessageIdentity(reference)
+    const compatible = this.transcripts.findCompatible({
+      accountId: this.accountId,
+      messageIdentity,
+      processorVersion: VOICE_PROCESSOR_VERSION,
+      ...this.recognizer.metadata
+    })
+    if (compatible?.transcript.trim()) {
+      return {
+        state: 'transcribed',
+        transcript: compatible.transcript.trim(),
+        updatedAt: compatible.updatedAt,
+        match: 'compatible'
+      }
+    }
+    const latest = this.transcripts.findLatest(this.accountId, messageIdentity)
+    if (latest?.transcript.trim()) {
+      return {
+        state: 'transcribed',
+        transcript: latest.transcript.trim(),
+        updatedAt: latest.updatedAt,
+        match: 'latest'
+      }
+    }
+    const status = this.transcripts.getMessageStatus(this.accountId, messageIdentity)
+    if (status.state === 'failed') {
+      return {
+        state: 'failed',
+        error: status.error,
+        updatedAt: status.updatedAt || undefined
+      }
+    }
+    return { state: 'pending' }
   }
 
   async publishTranscriptSnapshot(reference: VoiceMessageReference): Promise<void> {

@@ -1649,4 +1649,109 @@ describe('media export flow', () => {
       '示例昵称'
     ])
   })
+
+  it('reuses persisted transcripts without model availability, skips failed cache entries, and reports voices phase separately', async () => {
+    const { runExport } = await import('../../src/main/export-service')
+    state.messages = [
+      message({
+        id: 'v-cached',
+        type: '语音',
+        sessionId: 'fixture-session',
+        localId: 10,
+        createTime: 1_785_549_800,
+        contentData: { type: 'voice', duration: 2 }
+      }),
+      message({
+        id: 'v-failed',
+        type: '语音',
+        sessionId: 'fixture-session',
+        localId: 11,
+        createTime: 1_785_549_801,
+        contentData: { type: 'voice', duration: 3 }
+      }),
+      message({
+        id: 'v-missing',
+        type: '语音',
+        sessionId: 'fixture-session',
+        localId: 12,
+        createTime: 1_785_549_802,
+        contentData: { type: 'voice', duration: 4 }
+      })
+    ]
+    const progress: Array<{
+      phase: string
+      processed: number
+      total?: number
+      voiceTranscriptCached?: number
+      voiceTranscriptTranscribed?: number
+    }> = []
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        send: (_channel: string, payload: (typeof progress)[number]) => progress.push(payload)
+      }
+    }
+    const recognize = vi.fn()
+    const getModelStatus = vi.fn(async () => ({
+      state: 'missing' as const,
+      modelId: 'sensevoice-small-int8',
+      version: '2024-07-17',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      progress: 0,
+      platform: process.platform,
+      architecture: process.arch,
+      supported: true
+    }))
+    const getReusableTranscript = vi.fn((ref: { localId: number }) => {
+      if (ref.localId === 10) {
+        return {
+          state: 'transcribed' as const,
+          transcript: '已有持久化转写文本',
+          updatedAt: 1000,
+          match: 'compatible' as const
+        }
+      }
+      if (ref.localId === 11) {
+        return { state: 'failed' as const, error: '历史识别失败' }
+      }
+      return { state: 'pending' as const }
+    })
+
+    const result = await runExport(
+      {
+        jobId: 'voice-persisted-no-model',
+        targets: [target()],
+        format: 'html',
+        outputName: 'voice-persisted-no-model',
+        kinds: ['voice'],
+        includeMedia: true,
+        includeVoiceTranscripts: true
+      },
+      win as never,
+      { recognize, getModelStatus, getReusableTranscript }
+    )
+
+    expect(result.success, result.error).toBe(true)
+    expect(recognize).not.toHaveBeenCalled()
+    expect(getModelStatus).toHaveBeenCalledOnce()
+
+    const archived = readArchive(result.outputPath!).messages
+    expect(archived[0].voiceTranscript).toBe('已有持久化转写文本')
+    expect(archived[1].voiceTranscript).toBeUndefined()
+    expect(archived[1].voiceTranscriptError).toBe('历史识别失败')
+    expect(archived[2].voiceTranscript).toBeUndefined()
+    expect(archived[2].voiceTranscriptError).toBe('请先下载语音识别模型')
+
+    const phases = progress.map((item) => item.phase)
+    expect(phases.indexOf('transcribing')).toBeGreaterThan(-1)
+    expect(phases.indexOf('voices')).toBeGreaterThan(phases.indexOf('transcribing'))
+    expect(phases.indexOf('media')).toBeGreaterThan(phases.indexOf('voices'))
+    expect(progress.filter((item) => item.phase === 'transcribing').at(-1)).toMatchObject({
+      processed: 3,
+      total: 3,
+      voiceTranscriptCached: 1,
+      voiceTranscriptTranscribed: 0
+    })
+  })
 })

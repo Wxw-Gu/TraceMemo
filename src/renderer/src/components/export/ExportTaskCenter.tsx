@@ -11,11 +11,12 @@ interface ExportTaskCenterProps {
 }
 
 const phaseLabels: Record<ExportTaskRecord['progress']['phase'], string> = {
-  reading: '读取消息',
-  parsing: '解析消息',
-  media: '处理媒体',
-  transcribing: '语音转文字',
-  writing: '生成档案',
+  reading: '读取聊天记录',
+  parsing: '解析消息内容',
+  transcribing: '处理语音转写',
+  voices: '导出语音文件',
+  media: '导出图片及其他媒体',
+  writing: '生成 HTML 归档',
   compressing: '压缩归档',
   completed: '已完成',
   cancelled: '已取消',
@@ -25,6 +26,14 @@ const phaseLabels: Record<ExportTaskRecord['progress']['phase'], string> = {
 const taskDetail = (task: ExportTaskRecord): string | null => {
   if (task.status === 'running' && task.progress.currentTargetName) {
     return `第 ${task.progress.currentTargetIndex || 1}/${task.progress.currentTargetCount || '?'} 个：${task.progress.currentTargetName}`
+  }
+  if (
+    task.status === 'running' &&
+    task.progress.phase === 'transcribing' &&
+    (task.progress.voiceTranscriptCached != null ||
+      task.progress.voiceTranscriptTranscribed != null)
+  ) {
+    return `已命中缓存 ${(task.progress.voiceTranscriptCached ?? 0).toLocaleString()} 条 · 新转写 ${(task.progress.voiceTranscriptTranscribed ?? 0).toLocaleString()} 条`
   }
   if (task.status === 'completed') {
     return `成功导出 ${task.progress.total ?? task.progress.processed} 条消息`

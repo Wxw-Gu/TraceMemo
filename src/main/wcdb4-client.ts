@@ -189,11 +189,12 @@ type KoffiModule = {
   decode: (ptr: unknown, type: string, length: number) => string
 }
 
-// Module-level singleton for WCDB native handle. WCDB's Windows runtime
-// returns -1006 if wcdb_init is called more than once per process, so we
-// perform InitProtection + wcdb_init exactly once and cache the resulting
-// library reference for every Wcdb4Client instance.
+// Module-level singleton for WCDB native handle. We perform InitProtection +
+// initial wcdb_init once and cache the resulting library reference for every
+// Wcdb4Client instance. After a full wcdb_shutdown(), wcdbNeedsReinit records
+// that the next open should call wcdb_init() again before opening an account.
 let wcdbBootstrapLib: KoffiLibrary | null = null
+let wcdbNeedsReinit = false
 
 const DB_COMPONENT_UNAVAILABLE_MESSAGE = '本地数据库组件初始化失败，请确认应用安装完整。'
 
@@ -657,6 +658,7 @@ export class Wcdb4Client {
   private closing = false
   private nativeCallsInFlight = new Set<Promise<unknown>>()
 
+  private wcdbInit: (() => number) | null = null
   private wcdbShutdown: (() => number) | null = null
   private wcdbOpenAccount:
     | ((sessionDbPath: string, key: string, handleOut: WcdbHandleOut) => number)
@@ -908,7 +910,9 @@ export class Wcdb4Client {
   }
 
   open(): void {
+    this.closing = false
     this.loadNativeLibrary()
+    this.ensureNativeInitialized()
     if (!this.wcdbOpenAccount) {
       throw new Error('WCDB 4.0 native 接口未就绪')
     }
@@ -942,7 +946,9 @@ export class Wcdb4Client {
   }
 
   async openAsync(): Promise<void> {
+    this.closing = false
     this.loadNativeLibrary()
+    this.ensureNativeInitialized()
     if (!this.wcdbOpenAccountAsync) {
       throw new Error('WCDB 4.0 native open async interface unavailable')
     }
@@ -1006,15 +1012,25 @@ export class Wcdb4Client {
     return drained
   }
 
+  private ensureNativeInitialized(): void {
+    if (!wcdbNeedsReinit || !this.wcdbInit) return
+    try {
+      const initResult = this.wcdbInit()
+      if (initResult !== 0) {
+        console.warn(`[WCDB4] wcdb_init(reinit) 返回 ${initResult}，继续尝试 wcdb_open_account`)
+      }
+    } catch {
+      // Best-effort re-init; open will surface any hard native failure.
+    } finally {
+      wcdbNeedsReinit = false
+    }
+  }
+
   private finishClose(shutdownNative: boolean): void {
-    if (
-      shutdownNative &&
-      this.handle !== null &&
-      this.wcdbShutdown &&
-      process.platform !== 'win32'
-    ) {
+    if (shutdownNative && this.handle !== null && this.wcdbShutdown) {
       try {
         this.wcdbShutdown()
+        wcdbNeedsReinit = true
       } catch {
         // Shutdown is best-effort after all tracked native calls have completed.
       }
@@ -4210,6 +4226,7 @@ export class Wcdb4Client {
       }
     }
 
+    this.wcdbInit = lib.func('int32 wcdb_init()') as () => number
     this.wcdbShutdown = lib.func('int32 wcdb_shutdown()') as () => number
     const openAccount = lib.func(
       'int32 wcdb_open_account(const char* path, const char* key, _Out_ int64* handle)'

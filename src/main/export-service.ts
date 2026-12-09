@@ -802,20 +802,53 @@ const preserveLegacyCombinedArchive = async (outputDir: string): Promise<void> =
   }
 }
 
+const EXPORT_PROGRESS_THROTTLE_MS = 100
+
+type ExportVoiceRecognition = Pick<VoiceRecognitionUseCase, 'recognize'> &
+  Partial<
+    Pick<
+      VoiceRecognitionUseCase,
+      'publishTranscript' | 'getReusableTranscript' | 'getTranscriptSnapshot' | 'getModelStatus'
+    >
+  >
+
+function createThrottledProgressSender(
+  rawSend: (progress: ExportJobProgress) => void
+): (progress: ExportJobProgress) => void {
+  let lastPhase: ExportJobProgress['phase'] | null = null
+  let lastSentAt = 0
+  return (progress: ExportJobProgress): void => {
+    const now = Date.now()
+    const isTerminal =
+      progress.phase === 'completed' ||
+      progress.phase === 'cancelled' ||
+      progress.phase === 'failed'
+    const isPhaseBoundary =
+      progress.phase !== lastPhase ||
+      progress.processed === 0 ||
+      (progress.total != null && progress.total > 0 && progress.processed >= progress.total)
+    if (isTerminal || isPhaseBoundary || now - lastSentAt >= EXPORT_PROGRESS_THROTTLE_MS) {
+      lastPhase = progress.phase
+      lastSentAt = now
+      rawSend(progress)
+    }
+  }
+}
+
 async function runSingleExport(
   request: ExportRequest,
   win: BrowserWindow,
-  voiceRecognition?: Pick<VoiceRecognitionUseCase, 'recognize'> &
-    Partial<Pick<VoiceRecognitionUseCase, 'publishTranscript'>>,
+  voiceRecognition?: ExportVoiceRecognition,
   options: SingleExportOptions = {}
 ): Promise<ExportResult> {
   const manageJob = options.manageJob !== false
   if (manageJob) jobs.add(request.jobId)
-  const send =
+  const rawSend =
     options.sendProgress ||
     ((p: ExportJobProgress): void => {
       if (!win.isDestroyed()) win.webContents.send('export:progress', p)
     })
+  const send = createThrottledProgressSender(rawSend)
   try {
     const targets = (request.targets || []).map((target) => ({
       ...target,
@@ -1124,37 +1157,122 @@ async function runSingleExport(
         request.includeMedia && chat.getChatDb()
           ? new VoiceService(
               chat.getChatDb()!.getWcdb4Client(),
-              chat.getChatDb()!.getWcdb4Client().getAccountRoot()
+              chat.getChatDb()!.getWcdb4Client().getAccountRoot(),
+              { cacheEnabled: false }
             )
           : null
       const voiceMessages = messages.filter((message) => kindOf(message) === 'voice')
-      const voicePhase = request.includeVoiceTranscripts ? 'transcribing' : 'media'
-      const voiceProgressEnd = request.includeVoiceTranscripts ? 50 : 35
-      if (voiceService) {
-        send({
-          jobId: request.jobId,
-          phase: voicePhase,
-          processed: 0,
-          total: voiceMessages.length,
-          percent: 20
-        })
-        const voiceIndexUpdates = new Map<
-          string,
-          {
-            reference: {
-              sessionId: string
-              localId: number
-              createTime: number
-              svrId?: string | number
-            }
-            transcript: string
-            cached: boolean
+      const writeVoiceWavBuffer = async (message: Message, wavBuffer: Buffer): Promise<boolean> => {
+        try {
+          const voiceName = `voice_${bufferHashPart(wavBuffer)}.wav`
+          const voiceUrl = `voices/${voiceName}`
+          if (!(await resourceExists(voiceUrl))) {
+            await fs.writeFile(join(outputDir, 'voices', voiceName), wavBuffer)
+            markResourceExists(voiceUrl)
           }
-        >()
-        const batchSize = 16
-        for (let batchStart = 0; batchStart < voiceMessages.length; batchStart += batchSize) {
-          const batch = voiceMessages.slice(batchStart, batchStart + batchSize)
-          const mediaItems: Array<{
+          message.voiceDataUrl = voiceUrl
+          // 读取 WAV 头中的采样率，避免按错误采样率计算时长（Silk 解码为 16kHz）
+          const wavSampleRate = wavBuffer.length >= 44 ? wavBuffer.readUInt32LE(24) : 16000
+          const wavChannels = wavBuffer.length >= 44 ? wavBuffer.readUInt16LE(22) : 1
+          const pcmBytes = Math.max(0, wavBuffer.length - 44)
+          // 口径统一：消息解析阶段已从 <voicemsg voicelength> 拿到微信的原始秒数（带小数），
+          // 它是唯一权威来源，不要覆盖。只有拿不到时才退回用 PCM 字节数估算——
+          // 那份估算是整秒、且下限 1 秒（WAV 缺失头部时的兜底），语义不同。
+          if (message.voiceDuration == null) {
+            message.voiceDuration = Math.max(
+              1,
+              Math.round(pcmBytes / (wavSampleRate * wavChannels * 2))
+            )
+          }
+          return true
+        } catch (error) {
+          keepMediaError(
+            request,
+            message,
+            `语音文件写入失败：${error instanceof Error ? error.message : String(error)}`
+          )
+          return false
+        }
+      }
+      const recordVoiceResolveFailure = (message: Message, errorDetail?: string): void => {
+        const detail = errorDetail || '未知原因'
+        const reason = /未找到|不存在|获取语音数据失败/.test(detail)
+          ? `语音文件缺失：${detail}`
+          : /Silk|Opus|解码|数据为空/i.test(detail)
+            ? `语音解析失败：${detail}`
+            : `语音格式不支持或读取失败：${detail}`
+        keepMediaError(request, message, reason)
+      }
+
+      const voiceBatchSize = 16
+      const runTranscribePhase = Boolean(
+        request.includeVoiceTranscripts &&
+          voiceMessages.length > 0 &&
+          (voiceService || voiceRecognition)
+      )
+      const runVoiceFilePhase = Boolean(voiceService && voiceMessages.length > 0)
+      const transcribeEndPercent = 35
+      const voicesStartPercent = runTranscribePhase ? transcribeEndPercent : 20
+      const voicesEndPercent = 55
+      let mediaStartPercent = 20
+
+      if (voiceMessages.length > 0 && (runTranscribePhase || runVoiceFilePhase)) {
+        const voiceItems = [] as Array<{
+          message: Message
+          reference: {
+            sessionId: string
+            localId: number
+            createTime: number
+            svrId?: string | number
+          } | null
+        }>
+        for (const message of voiceMessages) {
+          if (!jobs.has(request.jobId)) throw new Error('已取消')
+          const previous = reusablePreviousMessages.get(message)
+          const hasVoiceIdentity = Boolean(
+            message.sessionId && message.localId != null && message.createTime
+          )
+          const reference = hasVoiceIdentity
+            ? {
+                sessionId: message.sessionId!,
+                localId: message.localId!,
+                createTime: message.createTime!,
+                svrId: message.serverId
+              }
+            : null
+          if (
+            request.includeMedia &&
+            previous?.voiceDataUrl &&
+            (await resourceExists(previous.voiceDataUrl))
+          ) {
+            message.voiceDataUrl = previous.voiceDataUrl
+            message.voiceDuration = previous.voiceDuration
+          }
+          if (request.includeVoiceTranscripts && previous?.voiceTranscript?.trim()) {
+            message.voiceTranscript = previous.voiceTranscript.trim()
+          }
+          voiceItems.push({ message, reference })
+        }
+
+        if (runTranscribePhase) {
+          mediaStartPercent = transcribeEndPercent
+          let cachedTranscriptCount = 0
+          let newTranscriptCount = 0
+          let processedTranscripts = 0
+          const voiceIndexUpdates = new Map<
+            string,
+            {
+              reference: {
+                sessionId: string
+                localId: number
+                createTime: number
+                svrId?: string | number
+              }
+              transcript: string
+              cached: boolean
+            }
+          >()
+          const pendingRecognition: Array<{
             message: Message
             reference: {
               sessionId: string
@@ -1162,172 +1280,338 @@ async function runSingleExport(
               createTime: number
               svrId?: string | number
             }
+            previousFailureError?: string
           }> = []
-          for (const message of batch) {
+          const emitTranscribeProgress = (): void => {
+            send({
+              jobId: request.jobId,
+              phase: 'transcribing',
+              processed: processedTranscripts,
+              total: voiceMessages.length,
+              percent:
+                20 +
+                Math.round(
+                  (processedTranscripts / Math.max(voiceMessages.length, 1)) *
+                    (transcribeEndPercent - 20)
+                ),
+              voiceTranscriptCached: cachedTranscriptCount,
+              voiceTranscriptTranscribed: newTranscriptCount
+            })
+          }
+          emitTranscribeProgress()
+
+          // 第一步：优先直接复用已有归档文本或持久化转写缓存，避免触发模型目录校验与任务调度。
+          for (const item of voiceItems) {
             if (!jobs.has(request.jobId)) throw new Error('已取消')
-            const previous = reusablePreviousMessages.get(message)
-            const hasVoiceIdentity = Boolean(
-              message.sessionId && message.localId != null && message.createTime
-            )
-            const reference = hasVoiceIdentity
-              ? {
-                  sessionId: message.sessionId!,
-                  localId: message.localId!,
-                  createTime: message.createTime!,
-                  svrId: message.serverId
-                }
-              : null
-            if (previous?.voiceDataUrl && (await resourceExists(previous.voiceDataUrl))) {
-              message.voiceDataUrl = previous.voiceDataUrl
-              message.voiceDuration = previous.voiceDuration
-              if (request.includeVoiceTranscripts && previous.voiceTranscript) {
-                message.voiceTranscript = previous.voiceTranscript
+            if (item.message.voiceTranscript) {
+              cachedTranscriptCount += 1
+              processedTranscripts += 1
+              if (
+                item.reference &&
+                voiceRecognition?.publishTranscript &&
+                !voiceIndexUpdates.has(item.reference.sessionId)
+              ) {
+                voiceIndexUpdates.set(item.reference.sessionId, {
+                  reference: item.reference,
+                  transcript: item.message.voiceTranscript,
+                  cached: true
+                })
               }
+              emitTranscribeProgress()
+              continue
             }
-            if (request.includeVoiceTranscripts && !message.voiceTranscript) {
-              if (!reference) {
-                message.voiceTranscriptError = '语音标识不完整，无法转文字'
-              } else if (!voiceRecognition) {
-                message.voiceTranscriptError = '语音转文字服务不可用'
-              } else {
-                try {
-                  const recognition = await voiceRecognition.recognize(
-                    reference,
-                    voiceRecognition.publishTranscript
-                      ? { publishTranscriptUpdate: false }
-                      : undefined
-                  )
-                  if (recognition.success) {
-                    message.voiceTranscript = recognition.transcript?.trim() || '未识别出文字'
-                    if (voiceRecognition.publishTranscript && recognition.transcript?.trim()) {
-                      voiceIndexUpdates.set(reference.sessionId, {
-                        reference,
-                        transcript: recognition.transcript.trim(),
-                        cached: Boolean(recognition.cached)
-                      })
-                    }
-                  } else {
-                    message.voiceTranscriptError = recognition.error || '语音识别失败'
-                  }
-                } catch (error) {
-                  message.voiceTranscriptError =
-                    error instanceof Error ? error.message : '语音识别失败'
+            if (!item.reference) {
+              item.message.voiceTranscriptError = '语音标识不完整，无法转文字'
+              processedTranscripts += 1
+              emitTranscribeProgress()
+              continue
+            }
+            if (!voiceRecognition) {
+              item.message.voiceTranscriptError = '语音转文字服务不可用'
+              processedTranscripts += 1
+              emitTranscribeProgress()
+              continue
+            }
+            if (typeof voiceRecognition.getReusableTranscript === 'function') {
+              const reusable = voiceRecognition.getReusableTranscript(item.reference)
+              if (reusable.state === 'transcribed' && reusable.transcript.trim()) {
+                item.message.voiceTranscript = reusable.transcript.trim()
+                cachedTranscriptCount += 1
+                processedTranscripts += 1
+                if (
+                  voiceRecognition.publishTranscript &&
+                  !voiceIndexUpdates.has(item.reference.sessionId)
+                ) {
+                  voiceIndexUpdates.set(item.reference.sessionId, {
+                    reference: item.reference,
+                    transcript: item.message.voiceTranscript,
+                    cached: true
+                  })
                 }
+                emitTranscribeProgress()
+                continue
               }
-            }
-            if (
-              request.includeVoiceTranscripts &&
-              reference &&
-              message.voiceTranscript &&
-              voiceRecognition?.publishTranscript &&
-              !voiceIndexUpdates.has(reference.sessionId)
-            ) {
-              voiceIndexUpdates.set(reference.sessionId, {
-                reference,
-                transcript: message.voiceTranscript,
-                cached: true
+              pendingRecognition.push({
+                message: item.message,
+                reference: item.reference,
+                previousFailureError: reusable.state === 'failed' ? reusable.error : undefined
               })
+              continue
             }
-            if (!message.voiceDataUrl) {
-              if (!reference) {
-                keepMediaError(request, message, '语音标识不完整，无法定位本地语音')
-              } else {
-                mediaItems.push({ message, reference })
+            if (typeof voiceRecognition.getTranscriptSnapshot === 'function') {
+              const snapshot = voiceRecognition.getTranscriptSnapshot(item.reference)
+              if (snapshot.state === 'transcribed' && snapshot.transcript?.trim()) {
+                item.message.voiceTranscript = snapshot.transcript.trim()
+                cachedTranscriptCount += 1
+                processedTranscripts += 1
+                if (
+                  voiceRecognition.publishTranscript &&
+                  !voiceIndexUpdates.has(item.reference.sessionId)
+                ) {
+                  voiceIndexUpdates.set(item.reference.sessionId, {
+                    reference: item.reference,
+                    transcript: item.message.voiceTranscript,
+                    cached: true
+                  })
+                }
+                emitTranscribeProgress()
+                continue
+              }
+              pendingRecognition.push({
+                message: item.message,
+                reference: item.reference,
+                previousFailureError: snapshot.state === 'failed' ? snapshot.error : undefined
+              })
+              continue
+            }
+            pendingRecognition.push({
+              message: item.message,
+              reference: item.reference
+            })
+          }
+
+          // 第二步：仅对真正缺少可用转写结果的语音做一次模型就绪检查并执行识别。
+          if (pendingRecognition.length > 0 && voiceRecognition) {
+            let modelReady = true
+            let modelNotReadyError = '请先下载语音识别模型'
+            if (typeof voiceRecognition.getModelStatus === 'function') {
+              const status = await voiceRecognition.getModelStatus()
+              if (status.state !== 'ready') {
+                modelReady = false
+                modelNotReadyError = status.error || '请先下载语音识别模型'
+              }
+            }
+            if (!modelReady) {
+              for (const item of pendingRecognition) {
+                if (!jobs.has(request.jobId)) throw new Error('已取消')
+                item.message.voiceTranscriptError =
+                  item.previousFailureError || modelNotReadyError
+                processedTranscripts += 1
+              }
+              emitTranscribeProgress()
+            } else {
+              const canPredecodeAudio = Boolean(
+                voiceService &&
+                  typeof voiceService.resolveVoiceWavBuffers === 'function' &&
+                  typeof voiceRecognition.getReusableTranscript === 'function'
+              )
+              for (
+                let batchStart = 0;
+                batchStart < pendingRecognition.length;
+                batchStart += voiceBatchSize
+              ) {
+                if (!jobs.has(request.jobId)) throw new Error('已取消')
+                const batch = pendingRecognition.slice(batchStart, batchStart + voiceBatchSize)
+                const predecodedBatch = canPredecodeAudio
+                  ? await voiceService!.resolveVoiceWavBuffers(
+                      batch.map((item) => item.reference),
+                      {
+                        includeDecodedForIndices: new Set(batch.map((_, index) => index))
+                      }
+                    )
+                  : null
+                for (let index = 0; index < batch.length; index += 1) {
+                  if (!jobs.has(request.jobId)) throw new Error('已取消')
+                  const item = batch[index]
+                  const resolved = predecodedBatch?.[index]
+                  if (resolved) {
+                    if (resolved.success && resolved.wav && !item.message.voiceDataUrl) {
+                      await writeVoiceWavBuffer(item.message, resolved.wav)
+                      resolved.wav = undefined
+                    } else if (!resolved.success && !item.message.voiceDataUrl) {
+                      recordVoiceResolveFailure(item.message, resolved.error)
+                      item.message.voiceTranscriptError = resolved.error || '语音识别失败'
+                      processedTranscripts += 1
+                      emitTranscribeProgress()
+                      continue
+                    }
+                  }
+                  try {
+                    const predecodedAudio = resolved?.decoded
+                    const recognizeOptions =
+                      voiceRecognition.publishTranscript || predecodedAudio
+                        ? {
+                            ...(voiceRecognition.publishTranscript
+                              ? { publishTranscriptUpdate: false }
+                              : {}),
+                            ...(predecodedAudio ? { predecodedAudio } : {})
+                          }
+                        : undefined
+                    const recognition = await voiceRecognition.recognize(
+                      item.reference,
+                      recognizeOptions
+                    )
+                    if (resolved) resolved.decoded = undefined
+                    if (recognition.success) {
+                      const transcriptText = recognition.transcript?.trim() || '未识别出文字'
+                      item.message.voiceTranscript = transcriptText
+                      if (recognition.cached) {
+                        cachedTranscriptCount += 1
+                      } else {
+                        newTranscriptCount += 1
+                      }
+                      if (voiceRecognition.publishTranscript && recognition.transcript?.trim()) {
+                        voiceIndexUpdates.set(item.reference.sessionId, {
+                          reference: item.reference,
+                          transcript: recognition.transcript.trim(),
+                          cached: Boolean(recognition.cached)
+                        })
+                      }
+                    } else {
+                      item.message.voiceTranscriptError = recognition.error || '语音识别失败'
+                    }
+                  } catch (error) {
+                    if (resolved) resolved.decoded = undefined
+                    item.message.voiceTranscriptError =
+                      error instanceof Error ? error.message : '语音识别失败'
+                  }
+                  processedTranscripts += 1
+                  emitTranscribeProgress()
+                }
+                await new Promise<void>((resolve) => setImmediate(resolve))
               }
             }
           }
 
-          const voices =
-            typeof voiceService.resolveVoices === 'function'
-              ? await voiceService.resolveVoices(mediaItems.map((item) => item.reference))
-              : await Promise.all(
-                  mediaItems.map(({ reference }) =>
-                    voiceService.resolveVoice(
-                      reference.sessionId,
-                      reference.localId,
-                      reference.createTime,
-                      reference.svrId
-                    )
-                  )
-                )
-          for (const [{ message }, voice] of mediaItems.map(
-            (item, index) => [item, voices[index]] as const
-          )) {
-            if (!voice?.success || !voice.data) {
-              const detail = voice?.error || '未知原因'
-              const reason = /未找到|不存在|获取语音数据失败/.test(detail)
-                ? `语音文件缺失：${detail}`
-                : /Silk|解码|数据为空/.test(detail)
-                  ? `语音解析失败：${detail}`
-                  : `语音格式不支持或读取失败：${detail}`
-              keepMediaError(request, message, reason)
-              continue
-            }
+          processedTranscripts = voiceMessages.length
+          emitTranscribeProgress()
+
+          for (const update of voiceIndexUpdates.values()) {
             try {
-              const audioBuffer = Buffer.from(voice.data, 'base64')
-              const voiceName = `voice_${bufferHashPart(audioBuffer)}.wav`
-              const voiceUrl = `voices/${voiceName}`
-              if (!(await resourceExists(voiceUrl))) {
-                await fs.writeFile(join(outputDir, 'voices', voiceName), audioBuffer)
-                markResourceExists(voiceUrl)
-              }
-              message.voiceDataUrl = voiceUrl
-              // 读取 WAV 头中的采样率，避免按错误采样率计算时长（Silk 解码为 16kHz）
-              const wavSampleRate =
-                audioBuffer.length >= 44 ? audioBuffer.readUInt32LE(24) : 16000
-              const wavChannels =
-                audioBuffer.length >= 44 ? audioBuffer.readUInt16LE(22) : 1
-              const pcmBytes = Math.max(0, audioBuffer.length - 44)
-              // 口径统一：消息解析阶段已从 <voicemsg voicelength> 拿到微信的原始秒数（带小数），
-              // 它是唯一权威来源，不要覆盖。只有拿不到时才退回用 PCM 字节数估算——
-              // 那份估算是整秒、且下限 1 秒（WAV 缺失头部时的兜底），语义不同。
-              if (message.voiceDuration == null) {
-                message.voiceDuration = Math.max(
-                  1,
-                  Math.round(pcmBytes / (wavSampleRate * wavChannels * 2))
-                )
-              }
-            } catch (error) {
-              keepMediaError(
-                request,
-                message,
-                `语音文件写入失败：${error instanceof Error ? error.message : String(error)}`
+              await voiceRecognition?.publishTranscript?.(
+                update.reference,
+                update.transcript,
+                update.cached
               )
+            } catch (error) {
+              console.warn('[Export] voice transcript index refresh failed:', error)
             }
           }
-          const processedVoices = Math.min(batchStart + batch.length, voiceMessages.length)
+        }
+
+        if (runVoiceFilePhase && voiceService) {
+          mediaStartPercent = voicesEndPercent
           send({
             jobId: request.jobId,
-            phase: voicePhase,
-            processed: processedVoices,
+            phase: 'voices',
+            processed: 0,
             total: voiceMessages.length,
-            percent:
-              20 +
-              Math.round(
-                (processedVoices / Math.max(voiceMessages.length, 1)) * (voiceProgressEnd - 20)
-              )
+            percent: voicesStartPercent
           })
-          await new Promise<void>((resolve) => setImmediate(resolve))
-        }
-        for (const update of voiceIndexUpdates.values()) {
-          try {
-            await voiceRecognition?.publishTranscript?.(
-              update.reference,
-              update.transcript,
-              update.cached
-            )
-          } catch (error) {
-            console.warn('[Export] voice transcript index refresh failed:', error)
+          for (
+            let batchStart = 0;
+            batchStart < voiceItems.length;
+            batchStart += voiceBatchSize
+          ) {
+            if (!jobs.has(request.jobId)) throw new Error('已取消')
+            const batch = voiceItems.slice(batchStart, batchStart + voiceBatchSize)
+            const mediaItems: Array<{
+              message: Message
+              reference: {
+                sessionId: string
+                localId: number
+                createTime: number
+                svrId?: string | number
+              }
+            }> = []
+            for (const item of batch) {
+              if (!jobs.has(request.jobId)) throw new Error('已取消')
+              if (item.message.voiceDataUrl || item.message.exportMediaError) continue
+              if (!item.reference) {
+                keepMediaError(request, item.message, '语音标识不完整，无法定位本地语音')
+              } else {
+                mediaItems.push({ message: item.message, reference: item.reference })
+              }
+            }
+            if (mediaItems.length > 0) {
+              if (typeof voiceService.resolveVoiceWavBuffers === 'function') {
+                const resolvedBatch = await voiceService.resolveVoiceWavBuffers(
+                  mediaItems.map((item) => item.reference)
+                )
+                for (let index = 0; index < mediaItems.length; index += 1) {
+                  if (!jobs.has(request.jobId)) throw new Error('已取消')
+                  const { message } = mediaItems[index]
+                  const voice = resolvedBatch[index]
+                  if (!voice?.success || !voice.wav) {
+                    recordVoiceResolveFailure(message, voice?.error)
+                  } else {
+                    await writeVoiceWavBuffer(message, voice.wav)
+                  }
+                  if (voice) {
+                    voice.wav = undefined
+                    voice.decoded = undefined
+                  }
+                }
+              } else {
+                const voices =
+                  typeof voiceService.resolveVoices === 'function'
+                    ? await voiceService.resolveVoices(mediaItems.map((item) => item.reference))
+                    : await Promise.all(
+                        mediaItems.map(({ reference }) =>
+                          voiceService.resolveVoice(
+                            reference.sessionId,
+                            reference.localId,
+                            reference.createTime,
+                            reference.svrId
+                          )
+                        )
+                      )
+                for (let index = 0; index < mediaItems.length; index += 1) {
+                  if (!jobs.has(request.jobId)) throw new Error('已取消')
+                  const { message } = mediaItems[index]
+                  const voice = voices[index]
+                  if (!voice?.success || !voice.data) {
+                    recordVoiceResolveFailure(message, voice?.error)
+                    continue
+                  }
+                  const audioBuffer = Buffer.from(voice.data, 'base64')
+                  await writeVoiceWavBuffer(message, audioBuffer)
+                }
+              }
+            }
+            const processedVoices = Math.min(batchStart + batch.length, voiceMessages.length)
+            send({
+              jobId: request.jobId,
+              phase: 'voices',
+              processed: processedVoices,
+              total: voiceMessages.length,
+              percent:
+                voicesStartPercent +
+                Math.round(
+                  (processedVoices / Math.max(voiceMessages.length, 1)) *
+                    (voicesEndPercent - voicesStartPercent)
+                )
+            })
+            await new Promise<void>((resolve) => setImmediate(resolve))
           }
         }
-      } else if (request.includeMedia) {
+      } else if (request.includeMedia && !voiceService) {
         for (const message of messages) {
           if (kindOf(message) === 'voice') {
             keepMediaError(request, message, '数据库未连接，无法读取本地语音')
           }
         }
       }
-      const mediaStartPercent = voiceService ? voiceProgressEnd : 20
       const mediaPercent = (processed: number): number =>
         mediaStartPercent +
         Math.round((processed / Math.max(messages.length, 1)) * (90 - mediaStartPercent))
@@ -2006,8 +2290,7 @@ async function runSingleExport(
 async function runAllExport(
   request: ExportRequest,
   win: BrowserWindow,
-  voiceRecognition?: Pick<VoiceRecognitionUseCase, 'recognize'> &
-    Partial<Pick<VoiceRecognitionUseCase, 'publishTranscript'>>
+  voiceRecognition?: ExportVoiceRecognition
 ): Promise<ExportResult> {
   jobs.add(request.jobId)
   const send = (progress: ExportJobProgress): void => {
@@ -2230,8 +2513,7 @@ async function runAllExport(
 export async function runExport(
   request: ExportRequest,
   win: BrowserWindow,
-  voiceRecognition?: Pick<VoiceRecognitionUseCase, 'recognize'> &
-    Partial<Pick<VoiceRecognitionUseCase, 'publishTranscript'>>
+  voiceRecognition?: ExportVoiceRecognition
 ): Promise<ExportResult> {
   return request.scope === 'all'
     ? runAllExport(request, win, voiceRecognition)

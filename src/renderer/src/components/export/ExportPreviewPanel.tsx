@@ -40,11 +40,12 @@ export function ExportPreviewPanel({
   const showTranscriptStep = includeVoiceTranscripts || phase === 'transcribing'
   const showZipStep = zip || phase === 'compressing'
   const steps = [
-    { phase: 'reading', label: '分批读取聊天记录' },
+    { phase: 'reading', label: '读取聊天记录' },
     { phase: 'parsing', label: '解析消息内容' },
-    ...(showTranscriptStep ? [{ phase: 'transcribing', label: '语音转文字' }] : []),
-    { phase: 'media', label: '处理媒体资源' },
-    { phase: 'writing', label: '生成档案' },
+    ...(showTranscriptStep ? [{ phase: 'transcribing', label: '处理语音转写' }] : []),
+    { phase: 'voices', label: '导出语音文件' },
+    { phase: 'media', label: '导出图片及其他媒体' },
+    { phase: 'writing', label: '生成 HTML 归档' },
     ...(showZipStep ? [{ phase: 'compressing', label: '压缩 ZIP' }] : [])
   ]
   const currentStepIndex = Math.max(
@@ -56,14 +57,21 @@ export function ExportPreviewPanel({
     phase === 'compressing'
       ? `正在压缩资源包... ${percent}%`
       : phase === 'writing'
-        ? `正在生成档案... ${percent}%`
+        ? `正在生成 HTML 归档... ${percent}%`
         : phase === 'transcribing'
-          ? `正在转写语音 ${progress?.processed ?? 0}/${progress?.total ?? 0}... ${percent}%`
-          : phase === 'media'
-            ? `正在处理媒体资源 ${progress?.processed ?? 0}/${progress?.total ?? 0}... ${percent}%`
-            : phase === 'parsing'
-              ? `正在解析消息内容... ${percent}%`
-              : `正在读取消息... ${percent}%`
+          ? `正在处理语音转写 ${progress?.processed ?? 0}/${progress?.total ?? 0}... ${percent}%`
+          : phase === 'voices'
+            ? `正在导出语音文件 ${progress?.processed ?? 0}/${progress?.total ?? 0}... ${percent}%`
+            : phase === 'media'
+              ? `正在导出图片及其他媒体 ${progress?.processed ?? 0}/${progress?.total ?? 0}... ${percent}%`
+              : phase === 'parsing'
+                ? `正在解析消息内容... ${percent}%`
+                : `正在读取聊天记录... ${percent}%`
+  const transcriptStatsText =
+    phase === 'transcribing' &&
+    (progress?.voiceTranscriptCached != null || progress?.voiceTranscriptTranscribed != null)
+      ? `已命中缓存 ${(progress?.voiceTranscriptCached ?? 0).toLocaleString()} 条 · 新转写 ${(progress?.voiceTranscriptTranscribed ?? 0).toLocaleString()} 条`
+      : ''
   const currentTargetText = progress?.currentTargetName
     ? `第 ${progress.currentTargetIndex || 1}/${progress.currentTargetCount || selectedCount} 个：${progress.currentTargetName}`
     : ''
@@ -222,6 +230,9 @@ export function ExportPreviewPanel({
             aria-valuetext={indeterminate ? '正在读取消息' : `${percent}%`}
           />
           <strong className="text-xs font-medium text-muted-foreground">{progressText}</strong>
+          {transcriptStatsText && (
+            <span className="text-[11px] text-muted-foreground">{transcriptStatsText}</span>
+          )}
           <Button variant="outline" onClick={() => onCancel(jobId)}>
             取消导出
           </Button>

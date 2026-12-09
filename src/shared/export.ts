@@ -52,8 +52,9 @@ export interface ExportJobProgress {
   phase:
     | 'reading'
     | 'parsing'
-    | 'media'
     | 'transcribing'
+    | 'voices'
+    | 'media'
     | 'writing'
     | 'compressing'
     | 'completed'
@@ -62,6 +63,8 @@ export interface ExportJobProgress {
   processed: number
   total?: number
   percent?: number
+  voiceTranscriptCached?: number
+  voiceTranscriptTranscribed?: number
   outputPath?: string
   error?: string
   currentTargetIndex?: number
