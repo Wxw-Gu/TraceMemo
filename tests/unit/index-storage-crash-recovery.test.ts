@@ -34,6 +34,7 @@ const migration = new IndexStorageMigration({
   userDataPath: userData,
   getConfiguredRoot: () => state.root,
   getStoredInstanceId: () => state.instanceId || '',
+  getStoredInstanceId: () => state.instanceId || '',
   setConfiguredRoot: (root, instanceId) => { state.root = root; state.instanceId = instanceId; persist(); return { ok: true } },
   listRunningTasks: () => [],
   log: () => undefined,

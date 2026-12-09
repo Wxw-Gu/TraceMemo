@@ -110,6 +110,8 @@ export interface IndexStorageMigrationPlan {
    */
   previousRoot?: string
   previousInstanceId?: string
+  /** 本次迁移生成的实例身份，崩溃重入必须复用。 */
+  committedInstanceId?: string
   /** 失败原因（面向用户的中文描述）。 */
   error?: string
   cleanup: IndexStorageMigrationCleanup | null
@@ -123,6 +125,8 @@ export interface IndexStorageMigrationProgress {
 }
 
 export interface IndexStorageSummary {
+  /** 当前平台是否支持自定义索引位置（仅 Windows）。false 时其余字段仅为占位。 */
+  supported: boolean
   locationKind: IndexStorageLocationKind
   /** 实际生效的索引根。自定义位置不可用时仍然是用户配置的那个路径，不回退。 */
   root: string
@@ -162,6 +166,7 @@ export type IndexStorageErrorCode =
   | 'TASKS_RUNNING'
   | 'MIGRATION_IN_PROGRESS'
   | 'TARGET_UNAVAILABLE'
+  | 'UNSUPPORTED'
   | 'UNKNOWN'
 
 export interface IndexStorageFailure {

@@ -75,6 +75,8 @@ function countRows(databasePath: string, table: string): number {
 interface Harness {
   userData: string
   configuredRoot: string
+  /** 与路径成对持久化的存储实例身份（真实实现里两者同一次写入）。 */
+  configuredInstanceId: string
   migration: IndexStorageMigration
   logs: string[]
   failConfigWrite: boolean
@@ -86,6 +88,7 @@ function createHarness(): Harness {
   const state = {
     userData,
     configuredRoot: '',
+    configuredInstanceId: '',
     logs: [] as string[],
     failConfigWrite: false,
     running: [] as string[]
@@ -93,9 +96,11 @@ function createHarness(): Harness {
   const migration = new IndexStorageMigration({
     userDataPath: userData,
     getConfiguredRoot: () => state.configuredRoot,
-    setConfiguredRoot: (root) => {
+    getStoredInstanceId: () => state.configuredInstanceId,
+    setConfiguredRoot: (root, instanceId) => {
       if (state.failConfigWrite) return { ok: false, error: '模拟磁盘写满' }
       state.configuredRoot = root
+      state.configuredInstanceId = instanceId
       return { ok: true }
     },
     log: (level, message) => {
@@ -398,8 +403,10 @@ describe('无损迁移', () => {
     const fresh = new IndexStorageMigration({
       userDataPath: harness.userData,
       getConfiguredRoot: () => harness.configuredRoot,
-      setConfiguredRoot: (root) => {
+      getStoredInstanceId: () => harness.configuredInstanceId,
+      setConfiguredRoot: (root, instanceId) => {
         harness.configuredRoot = root
+        harness.configuredInstanceId = instanceId
         return { ok: true }
       },
       log: () => undefined,

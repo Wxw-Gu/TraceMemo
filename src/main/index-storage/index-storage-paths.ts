@@ -683,8 +683,45 @@ function readMountTable(): MountEntry[] {
  * 都长成 `/Volumes/xxx`，只能靠挂载表区分 —— 这正是第一版"只支持本地磁盘"
  * 在 macOS 上必须补的一刀。
  */
+/** 解析 net use 输出中的本地盘符。 */
+export function parseNetUseDrives(text: string): string[] {
+  const drives = new Set<string>()
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*(?:OK|Unavailable)\s+([A-Za-z]:)\s+(\\\\|$)/.exec(line)
+    if (match) drives.add(match[1].toUpperCase())
+  }
+  return Array.from(drives)
+}
+
+function readNetworkDrives(): string[] {
+  try {
+    // cmd.exe 只在 Windows 分支调用；输出是系统当前真实映射表，不依赖 realpath 行为。
+    return parseNetUseDrives(
+      execFileSync('cmd.exe', ['/c', 'net use'], { encoding: 'utf8', timeout: 5000 })
+    )
+  } catch {
+    return []
+  }
+}
+
 export function describeFilesystem(target: string): FilesystemKind {
-  if (process.platform === 'win32') return { fsType: null, network: false }
+  if (process.platform === 'win32') {
+  /* realpath 与 net use 两道判据：映射盘不一定会解析成 UNC。 */
+    try {
+      const resolved = fs.realpathSync.native(target)
+      if (/^\\\\/.test(resolved)) {
+        return { fsType: 'unc', network: true }
+      }
+    } catch {
+      // 解析不出来时继续走映射表与 UNC 前缀检查。
+    }
+    const parsed = path.parse(path.resolve(target))
+    const drive = parsed.root.toUpperCase()
+    if (/^[A-Z]:\\?$/.test(drive) && readNetworkDrives().includes(drive.slice(0, 2))) {
+      return { fsType: 'mapped-drive', network: true }
+    }
+    return { fsType: null, network: false }
+  }
   const entry = resolveMountEntry(target, readMountTable())
   if (!entry) return { fsType: null, network: false }
   return {

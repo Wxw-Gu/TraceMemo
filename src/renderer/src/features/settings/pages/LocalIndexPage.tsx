@@ -2,6 +2,7 @@ import React from 'react'
 import { ImageTextIndexSummary } from '../../../components/search/ImageTextIndexSummary'
 import { KnowledgeIndexCard } from '../../../components/search/KnowledgeIndexCard'
 import { IndexStorageCard } from '../components/IndexStorageCard'
+import { isWindows } from '../../../utils/runtime-environment'
 import { KnowledgeScopeCard } from '../components/KnowledgeScopeCard'
 
 interface LocalIndexPageProps {
@@ -30,8 +31,12 @@ export function LocalIndexPage({ onNotice, dbReady }: LocalIndexPageProps): Reac
         </p>
       </header>
       <div className="local-index-cards">
-        {/* 存储位置放最上面：用户来这一页，要么是「索引太大了」，要么是「索引在哪」。 */}
-        <IndexStorageCard onNotice={onNotice} />
+        {/*
+          存储位置只对 Windows 开放：Issue #86 要解决的是 C 盘空间不足，
+          macOS 的索引本来就在用户目录里，没有这个问题。
+          隐藏只是第一层，主进程同样会拒绝相关 IPC（见 index.ts 的 INDEX_STORAGE_SUPPORTED）。
+        */}
+        {isWindows && <IndexStorageCard onNotice={onNotice} />}
         <KnowledgeIndexCard dbReady={dbReady} onNotice={onNotice} />
         <KnowledgeScopeCard dbReady={dbReady} onNotice={onNotice} />
         <ImageTextIndexSummary dbReady={dbReady} onNotice={onNotice} />

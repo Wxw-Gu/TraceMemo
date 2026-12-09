@@ -99,7 +99,8 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
       if (!active) return
       const isMacHookCapable =
         runtimeAvailability?.state === 'available' ||
-        (capability?.senderStatus?.platform === 'darwin' &&
+        ((capability?.senderStatus?.platform === 'darwin' ||
+          capability?.senderStatus?.platform === 'win32') &&
           Boolean(
             capability.ready ||
               capability.senderStatus.runtimeReady ||

@@ -37,6 +37,8 @@ import { IndexStorageMigration, type MigrationLogger } from './index-storage-mig
  */
 export interface IndexStorageServiceDeps {
   userDataPath: string
+  /** 仅 Windows 启用；其余平台由调用方固定使用默认目录。 */
+  supported?: boolean
   /** settings.indexStorageRoot；'' = 默认位置。 */
   getConfiguredRoot: () => string
   /** 严格写配置并回读（路径 + 实例身份）；失败必须返回 ok:false。 */
@@ -120,6 +122,8 @@ export class IndexStorageService {
    * 目录读不到（拔盘）、目录没绑定（拷来的/旧版本）、同一路径换了磁盘。
    */
   getAvailabilityGuard(): { ok: true } | IndexStorageFailure {
+    // 非 Windows 一律不干预：索引永远走默认目录，不存在"位置不可用"这种状态。
+    if (!this.isSupported()) return { ok: true }
     const layout = this.getLayout()
     if (!layout.usable) {
       const reason =
@@ -157,6 +161,19 @@ export class IndexStorageService {
     return { ok: true }
   }
 
+  private unsupportedFailure(): IndexStorageFailure {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED',
+      error: '当前平台不支持更改索引存储位置',
+      hint: '该功能仅在 Windows 上提供；macOS 继续使用默认索引目录。'
+    }
+  }
+
+  isSupported(): boolean {
+    return this.deps.supported !== false
+  }
+
   getSummary(): IndexStorageSummary {
     const layout = this.getLayout()
     const usage = measureIndexUsage({
@@ -172,6 +189,7 @@ export class IndexStorageService {
         : 0
     const identity = this.getIdentity(layout)
     return {
+      supported: this.isSupported(),
       locationKind: layout.kind,
       root: layout.root,
       knowledgeRoot: layout.knowledgeRoot,
@@ -235,6 +253,7 @@ export class IndexStorageService {
   }
 
   prepareMigration(parentDirectory: string): IndexStoragePrepareOutcome {
+    if (!this.isSupported()) return this.unsupportedFailure()
     // 当前位置本身都不可信时不允许发起迁移：那等于把可疑数据搬到新盘再宣布成功。
     const guard = this.getAvailabilityGuard()
     if (guard.ok === false) {
@@ -251,10 +270,12 @@ export class IndexStorageService {
   }
 
   discardPlan(): IndexStorageActionResult {
+    if (!this.isSupported()) return this.unsupportedFailure()
     return this.migration.discardPendingPlan()
   }
 
   prepareRestoreDefault(): IndexStoragePrepareOutcome {
+    if (!this.isSupported()) return this.unsupportedFailure()
     const outcome = this.migration.prepareRestoreDefault()
     if (outcome.ok === false) this.lastError = outcome.error
     else this.lastError = undefined
@@ -262,6 +283,7 @@ export class IndexStorageService {
   }
 
   async cleanupSource(): Promise<IndexStorageActionResult> {
+    if (!this.isSupported()) return this.unsupportedFailure()
     const result = await this.migration.cleanupSource()
     if (result.ok === false) this.lastError = result.error
     return result
@@ -277,6 +299,14 @@ export class IndexStorageService {
    * 3. 通过之后写入**新的**实例身份，并把路径+身份一起落盘。
    */
   rebindStorage(): IndexStorageActionResult {
+    if (!this.isSupported()) return this.unsupportedFailure()
+    // 重新绑定会改 marker 与 settings，与迁移共用一把锁。
+    const locked = this.migration.runExclusive(() => this.rebindStorageLocked())
+    if (!locked.ok) return this.migration.lockBusyFailure(locked.holder)
+    return locked.value
+  }
+
+  private rebindStorageLocked(): IndexStorageActionResult {
     const layout = this.getLayout()
     if (layout.kind === 'default') {
       return { ok: false, code: 'UNKNOWN', error: '默认位置不需要重新绑定' }

@@ -17,6 +17,7 @@ const api = {
 
 function summary(overrides: Partial<IndexStorageSummary> = {}): IndexStorageSummary {
   return {
+    supported: true,
     locationKind: 'default',
     root: 'C:\\Users\\me\\AppData\\Roaming\\TraceMemo',
     knowledgeRoot: 'C:\\Users\\me\\AppData\\Roaming\\TraceMemo\\knowledge',

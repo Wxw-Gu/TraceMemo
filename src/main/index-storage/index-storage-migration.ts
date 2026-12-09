@@ -8,13 +8,14 @@ import {
   INDEX_STORAGE_IMAGE_TEXT_DIR,
   INDEX_STORAGE_KNOWLEDGE_DIR,
   type IndexStorageActionResult,
-  type IndexStorageMigrationCleanup,
+  type IndexStorageFailure,
   type IndexStorageMigrationPhase,
   type IndexStorageMigrationPlan,
   type IndexStorageDiskSpace,
   type IndexStorageMigrationProgress,
   type IndexStoragePrepareOutcome
 } from '../../shared/index-storage'
+import { IndexLease } from './index-lease'
 import {
   assertOwnedIndexDirectory,
   getDiskSpace as defaultGetDiskSpace,
@@ -368,6 +369,8 @@ export class IndexStorageMigration {
    * 断电就会让用户永远无法再迁移。
    */
   private readonly lockPath: string
+  /** 本进程本次持有锁的身份；用于"只释放自己的锁"。 */
+  private readonly lockToken = randomUUID()
 
   private readonly now: () => number
   private readonly statePath: string
@@ -394,37 +397,96 @@ export class IndexStorageMigration {
     }
   }
 
-  /** 返回"别的存活实例"持有的 pid；没有则 null。 */
-  private foreignLockHolder(): number | null {
+  private readLockFile(): { pid: number; token: string } | null {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as { pid?: number }
-      const holder = Number(raw?.pid ?? 0)
-      if (holder !== process.pid && this.isProcessAlive(holder)) return holder
+      const raw = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as {
+        pid?: number
+        token?: string
+      }
+      return { pid: Number(raw?.pid ?? 0), token: String(raw?.token ?? '') }
     } catch {
-      // 文件不存在 / 内容坏了 → 当作没有锁。
+      return null
     }
-    return null
   }
 
-  private acquireLock(): void {
-    const holder = this.foreignLockHolder()
-    if (holder !== null) {
-      throw new Error(`另一个 TraceMemo 实例正在迁移索引（pid ${holder}）`)
-    }
+  /** 用 O_EXCL 创建锁；陈旧锁用 rename 原子抢占。 */
+  private tryAcquireLock(): { ok: true } | { ok: false; holder: number } {
+    const payload = JSON.stringify({
+      pid: process.pid,
+      token: this.lockToken,
+      startedAt: this.now()
+    })
     fs.mkdirSync(path.dirname(this.lockPath), { recursive: true })
-    fs.writeFileSync(
-      this.lockPath,
-      JSON.stringify({ pid: process.pid, startedAt: this.now() }),
-      'utf8'
-    )
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const fd = fs.openSync(this.lockPath, 'wx')
+        try {
+          fs.writeFileSync(fd, payload, 'utf8')
+          fs.fsyncSync(fd)
+        } finally {
+          fs.closeSync(fd)
+        }
+        return { ok: true }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        const holder = this.readLockFile()
+        if (holder && holder.pid !== process.pid && this.isProcessAlive(holder.pid)) {
+          return { ok: false, holder: holder.pid }
+        }
+        // 陈旧锁（持有者已死）或读不出来 → 原子挪走后再抢。
+        const graveyard = `${this.lockPath}.stale-${process.pid}-${randomUUID().slice(0, 8)}`
+        try {
+          fs.renameSync(this.lockPath, graveyard)
+          fs.rmSync(graveyard, { force: true })
+        } catch {
+          // 别的进程先挪走了：下一轮重试即可。
+        }
+      }
+    }
+    return { ok: false, holder: this.readLockFile()?.pid ?? -1 }
   }
 
+  /** 只释放自己持有的锁：token 不匹配说明锁已被别人接管，不能替别人删。 */
   private releaseLock(): void {
+    const holder = this.readLockFile()
+    if (!holder || holder.token !== this.lockToken) return
     try {
-      const raw = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as { pid?: number }
-      if (Number(raw?.pid ?? 0) === process.pid) fs.unlinkSync(this.lockPath)
+      fs.rmSync(this.lockPath, { force: true })
     } catch {
-      // 锁文件已经不在：正常。
+      // 已经不在了：正常。
+    }
+  }
+
+  /** 与 prepare / commit / cleanup 共用迁移锁。 */
+  runExclusive<T>(action: () => T): { ok: true; value: T } | { ok: false; holder: number } {
+    const locked = this.enterLockedSection()
+    if (!locked.ok) return locked
+    try {
+      return { ok: true, value: action() }
+    } finally {
+      this.releaseLock()
+    }
+  }
+
+  /** 拿锁后重读磁盘状态，避免用过期的内存缓存。 */
+  private enterLockedSection(): { ok: true } | { ok: false; holder: number } {
+    const acquired = this.tryAcquireLock()
+    if (!acquired.ok) return acquired
+    this.cache = null
+    return { ok: true }
+  }
+
+  /** 供服务层在共享同一把锁时构造一致的并发提示。 */
+  lockBusyFailure(holder: number): IndexStorageFailure {
+    return {
+      ok: false,
+      code: 'MIGRATION_IN_PROGRESS',
+      error:
+        holder > 0
+          ? `另一个 TraceMemo 实例正在处理索引迁移（pid ${holder}）`
+          : '另一个 TraceMemo 实例正在处理索引迁移',
+      hint: '请关闭其他 TraceMemo 窗口后再试；索引数据没有被改动。'
     }
   }
 
@@ -448,6 +510,22 @@ export class IndexStorageMigration {
     return null
   }
 
+  /** 绕过内存缓存重新读盘：拿到锁之后必须看到别的进程写进去的最新状态。 */
+  readPlanFromDisk(): IndexStorageMigrationPlan | null {
+    this.cache = null
+    return this.readPlan()
+  }
+
+  /** 健康检查通过后才允许进入 cleanup-pending。 */
+  private finishMigration(plan: IndexStorageMigrationPlan): void {
+    this.setPhase(plan, 'cleanup-pending')
+    this.deps.log('info', '索引存储位置切换完成', {
+      sourceRoot: plan.sourceRoot,
+      targetRoot: plan.targetRoot,
+      instanceId: plan.committedInstanceId ?? ''
+    })
+  }
+
   /**
    * 原子写状态：先写 `.tmp` 并 fsync，再把旧文件备份成 `.bak`，最后 rename 替换。
    *
@@ -457,7 +535,8 @@ export class IndexStorageMigration {
   private persist(plan: IndexStorageMigrationPlan): void {
     plan.updatedAt = this.now()
     const payload = `${JSON.stringify(plan, null, 2)}\n`
-    const temp = `${this.statePath}.tmp`
+    // 固定 .tmp 会被并发进程互相覆盖；必须用 pid + 随机后缀。
+    const temp = `${this.statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
     fs.mkdirSync(path.dirname(this.statePath), { recursive: true })
     const fd = fs.openSync(temp, 'w')
     try {
@@ -499,15 +578,19 @@ export class IndexStorageMigration {
    * 「立即重启」才发生，这样数据库句柄一定是干净的。
    */
   prepare(input: { parentDirectory: string; wechatRoots?: string[] }): IndexStoragePrepareOutcome {
-    const foreignHolder = this.foreignLockHolder()
-    if (foreignHolder !== null) {
-      return {
-        ok: false,
-        code: 'MIGRATION_IN_PROGRESS',
-        error: `另一个 TraceMemo 实例正在迁移索引（pid ${foreignHolder}）`,
-        hint: '请关闭其他 TraceMemo 窗口后再试。'
-      }
+    const locked = this.enterLockedSection()
+    if (locked.ok === false) return this.lockBusyFailure(locked.holder)
+    try {
+      return this.prepareLocked(input)
+    } finally {
+      this.releaseLock()
     }
+  }
+
+  private prepareLocked(input: {
+    parentDirectory: string
+    wechatRoots?: string[]
+  }): IndexStoragePrepareOutcome {
     const existing = this.readPlan()
     if (existing && ['copying', 'verifying', 'committing'].includes(existing.phase)) {
       return {
@@ -605,15 +688,16 @@ export class IndexStorageMigration {
    * 那会让 D 盘那份索引成为孤儿，而默认位置是一份空库。
    */
   prepareRestoreDefault(): IndexStoragePrepareOutcome {
-    const foreignHolder = this.foreignLockHolder()
-    if (foreignHolder !== null) {
-      return {
-        ok: false,
-        code: 'MIGRATION_IN_PROGRESS',
-        error: `另一个 TraceMemo 实例正在迁移索引（pid ${foreignHolder}）`,
-        hint: '请关闭其他 TraceMemo 窗口后再试。'
-      }
+    const locked = this.enterLockedSection()
+    if (locked.ok === false) return this.lockBusyFailure(locked.holder)
+    try {
+      return this.prepareRestoreDefaultLocked()
+    } finally {
+      this.releaseLock()
     }
+  }
+
+  private prepareRestoreDefaultLocked(): IndexStoragePrepareOutcome {
     const existing = this.readPlan()
     if (existing && ['copying', 'verifying', 'committing'].includes(existing.phase)) {
       return {
@@ -696,6 +780,16 @@ export class IndexStorageMigration {
 
   /** 撤销一个**尚未开始**的计划（用户点「取消」）。已经开始的一律走中断恢复逻辑。 */
   discardPendingPlan(): IndexStorageActionResult {
+    const locked = this.enterLockedSection()
+    if (locked.ok === false) return this.lockBusyFailure(locked.holder)
+    try {
+      return this.discardPendingPlanLocked()
+    } finally {
+      this.releaseLock()
+    }
+  }
+
+  private discardPendingPlanLocked(): IndexStorageActionResult {
     const plan = this.readPlan()
     if (!plan) return { ok: true }
     if (plan.phase !== 'pending' && plan.phase !== 'failed') {
@@ -726,7 +820,80 @@ export class IndexStorageMigration {
    *
    * 调用点必须满足：索引服务尚未初始化，两个派生库都没有任何打开的句柄。
    */
+  /**
+   * 源根防普通实例写入，目标根防被占用；
+   * 目标租约放 userData 旁路，避免污染目标根的空目录校验。
+   */
+  private acquireMigrationLeases(plan: IndexStorageMigrationPlan):
+    | { ok: true; release: () => void }
+    | { ok: false; error: string } {
+    const source = new IndexLease({ root: plan.sourceRoot })
+    const targetKey = createHash('sha256').update(plan.targetRoot).digest('hex').slice(0, 16)
+    const target = new IndexLease({
+      root: plan.targetRoot,
+      leaseDir: path.join(this.deps.userDataPath, '.tracememo-target-lease', targetKey)
+    })
+    const first = source.acquireExclusive()
+    if (!first.ok) {
+      const who = first.holders.join('、') || '未知'
+      return {
+        ok: false,
+        error:
+          first.reason === 'exclusive'
+            ? `索引正在被另一个迁移实例独占（pid ${who}）`
+            : `索引正在被其他 TraceMemo 实例使用（pid ${who}）`
+      }
+    }
+    const second = target.acquireExclusive()
+    if (!second.ok) {
+      source.releaseExclusive()
+      const who = second.holders.join('、') || '未知'
+      return {
+        ok: false,
+        error:
+          second.reason === 'exclusive'
+            ? `目标索引目录正在被另一个迁移实例独占（pid ${who}）`
+            : `目标索引目录正在被其他实例使用（pid ${who}）`
+      }
+    }
+    return {
+      ok: true,
+      release: () => {
+        target.releaseExclusive()
+        source.releaseExclusive()
+      }
+    }
+  }
+
   async runPendingPlan(options: RunMigrationOptions = {}): Promise<RunMigrationOutcome> {
+    const locked = this.enterLockedSection()
+    if (locked.ok === false) {
+      // 锁被占用不是错误，也不是崩溃：如实返回"这次没跑"，让调用方照常启动。
+      return {
+        ran: false,
+        plan: this.readPlanFromDisk(),
+        error: `另一个 TraceMemo 实例正在处理索引迁移（pid ${locked.holder}），本次跳过`
+      }
+    }
+    /* 迁移锁不覆盖"实例正在写库"，需额外独占。 */
+    const planForLease = this.readPlanFromDisk()
+    const leases = planForLease ? this.acquireMigrationLeases(planForLease) : null
+    if (leases && !leases.ok) {
+      this.releaseLock()
+      // 刻意**不**把计划标成 failed：别的实例只是在用，重启后还应该继续迁移。
+      return { ran: false, plan: planForLease, error: `${leases.error}，本次未执行迁移` }
+    }
+    try {
+      return await this.runPendingPlanLocked(options)
+    } finally {
+      if (leases?.ok) leases.release()
+      this.releaseLock()
+    }
+  }
+
+  private async runPendingPlanLocked(
+    options: RunMigrationOptions
+  ): Promise<RunMigrationOutcome> {
     const plan = this.readPlan()
     if (!plan) return { ran: false, plan: null }
     if (['completed', 'failed'].includes(plan.phase)) return { ran: false, plan }
@@ -741,12 +908,12 @@ export class IndexStorageMigration {
       })
     }
 
-    this.acquireLock()
     try {
       if (plan.phase === 'committing') {
         // 恢复路径同样要过健康检查：崩溃恰好发生在这个窗口时，新库可能根本没读成功过。
         this.completeCommit(plan)
         this.assertCommittedHealthy(plan)
+        this.finishMigration(plan)
         report('cleanup-pending')
         return { ran: true, plan }
       }
@@ -769,6 +936,7 @@ export class IndexStorageMigration {
       this.completeCommit(plan)
       // 新索引必须真的能读：读不出来就回退，绝不让用户面对一个"迁移成功但打不开"的状态。
       this.assertCommittedHealthy(plan)
+      this.finishMigration(plan)
       report('cleanup-pending')
       return { ran: true, plan }
     } catch (error) {
@@ -797,8 +965,6 @@ export class IndexStorageMigration {
       })
       report('failed', { error: message })
       return { ran: false, plan, error: message }
-    } finally {
-      this.releaseLock()
     }
   }
 
@@ -809,6 +975,18 @@ export class IndexStorageMigration {
    * previousRoot，两份数据都留着 —— 用户会看到失败提示，而不是一个打不开的索引。
    */
   private assertCommittedHealthy(plan: IndexStorageMigrationPlan): void {
+    /* 身份不符说明目录不是本次迁移的产物，比库损坏更危险。 */
+    if (!plan.restoreDefault) {
+      const marker = readIndexRootMarker(plan.targetRoot)
+      const expected = plan.committedInstanceId ?? ''
+      if (!marker || !expected || marker.instanceId !== expected) {
+        this.revertToPrevious(plan, '目标目录的归属身份与本次迁移不一致')
+      }
+      const configuredInstance = String(this.deps.getStoredInstanceId?.() ?? '')
+      if (configuredInstance !== expected) {
+        this.revertToPrevious(plan, '配置里的存储身份与目标目录不一致')
+      }
+    }
     const roots = [knowledgeRootOf(plan.targetRoot), imageTextRootOf(plan.targetRoot)]
     for (const root of roots) {
       for (const databasePath of databaseFilesUnder(root)) {
@@ -825,24 +1003,29 @@ export class IndexStorageMigration {
           }
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error)
-          const reverted = this.deps.setConfiguredRoot(
-            plan.previousRoot ?? '',
-            plan.previousInstanceId ?? ''
-          )
-          if (!reverted.ok) {
-            this.setPhase(
-              plan,
-              'failed',
-              `新索引无法读取（${detail}），且回退配置写入失败：${reverted.error}。两份索引都已保留，请手动确认位置。`
-            )
-            throw new Error(`新索引无法读取：${detail}`)
-          }
-          plan.cleanup = null
-          this.setPhase(plan, 'failed', `新索引无法读取，已回退到原位置：${detail}`)
-          throw new Error(`新索引无法读取：${detail}`)
+          this.revertToPrevious(plan, `新索引无法读取：${detail}`)
         }
       }
     }
+  }
+
+  /** 检查失败时精确回退配置，两份数据都保留。 */
+  private revertToPrevious(plan: IndexStorageMigrationPlan, reason: string): never {
+    const reverted = this.deps.setConfiguredRoot(
+      plan.previousRoot ?? '',
+      plan.previousInstanceId ?? ''
+    )
+    plan.cleanup = null
+    if (!reverted.ok) {
+      this.setPhase(
+        plan,
+        'failed',
+        `${reason}，且回退配置写入失败：${reverted.error}。两份索引都已保留，请手动确认位置。`
+      )
+      throw new Error(`${reason}（回退失败）`)
+    }
+    this.setPhase(plan, 'failed', `${reason}，已回退到原位置`)
+    throw new Error(reason)
   }
 
   private async copyStage(
@@ -965,15 +1148,12 @@ export class IndexStorageMigration {
   private completeCommit(plan: IndexStorageMigrationPlan): void {
     const staging = this.stagingRootOf(plan)
     fs.mkdirSync(plan.targetRoot, { recursive: true })
-    /*
-     * 每次提交生成新的实例身份：目标目录在"提交这一刻"属于本次迁移的结果。
-     * 恢复默认位置时 targetRoot 就是 userData 本身，不写归属标记（那是应用数据目录，
-     * 不能往里塞一个"可被清理"的标记），身份写空串。
-     */
-    const instanceId = plan.restoreDefault ? '' : randomUUID()
-    if (!plan.restoreDefault) {
-      writeIndexRootMarker(plan.targetRoot, { now: plan.createdAt, instanceId })
+    /* 身份只生成一次并先落盘，崩溃重入必须复用。 */
+    if (!plan.committedInstanceId) {
+      plan.committedInstanceId = plan.restoreDefault ? '' : randomUUID()
+      this.persist(plan)
     }
+    const instanceId = plan.committedInstanceId
 
     const moveOne = (name: string): void => {
       const staged = path.join(staging, name)
@@ -998,9 +1178,18 @@ export class IndexStorageMigration {
 
     // 目标目录已经就位，但配置还没写 —— 最危险的一个窗口：新盘有数据、应用还认旧路径。
     crashPoint('after-rename')
+    // 恢复默认位置时 targetRoot 就是 userData 本身，不能往里塞"可被清理"的归属标记。
+    if (!plan.restoreDefault) {
+      writeIndexRootMarker(plan.targetRoot, { now: plan.createdAt, instanceId })
+    }
+
     const desired = plan.restoreDefault ? '' : plan.targetRoot
     const configured = String(this.deps.getConfiguredRoot() ?? '')
-    if (desired ? !isSamePath(configured, desired) : configured !== '') {
+    const configuredInstance = String(this.deps.getStoredInstanceId?.() ?? '')
+    const configMatches = desired
+      ? isSamePath(configured, desired) && configuredInstance === instanceId
+      : configured === ''
+    if (!configMatches) {
       const written = this.deps.setConfiguredRoot(desired, instanceId)
       if (!written.ok) {
         // 配置写不进去 → 回滚目录，保持旧索引可继续使用，并如实报错。
@@ -1009,24 +1198,20 @@ export class IndexStorageMigration {
       }
     }
 
-    // 配置已落盘，但 journal 还停在 committing。
+    // 配置已落盘，但 journal 还停在 committing：此时崩溃，重启会补做健康检查。
     crashPoint('after-config')
     const sourceBytes =
       measureDirectory(knowledgeRootOf(plan.sourceRoot)).bytes +
       measureDirectory(imageTextRootOf(plan.sourceRoot)).bytes
-    const cleanup: IndexStorageMigrationCleanup = {
+    plan.cleanup = {
       sourceRoot: plan.sourceRoot,
       bytes: sourceBytes,
       done: false
     }
-    plan.cleanup = cleanup
     plan.copiedBytes = plan.totalBytes
     fs.rmSync(staging, { recursive: true, force: true })
-    this.setPhase(plan, 'cleanup-pending')
-    this.deps.log('info', '索引存储位置切换完成', {
-      sourceRoot: plan.sourceRoot,
-      targetRoot: plan.targetRoot
-    })
+    // 刻意**不**在这里推进到 cleanup-pending：还没验过新库，不能宣称成功。
+    this.persist(plan)
   }
 
   private rollbackTarget(plan: IndexStorageMigrationPlan, staging: string): void {
@@ -1058,9 +1243,49 @@ export class IndexStorageMigration {
    * 3. 只删 `knowledge` / `image-text-index` 两棵子树，绝不递归删父目录。
    */
   async cleanupSource(): Promise<IndexStorageActionResult & { freedBytes?: number }> {
+    const locked = this.enterLockedSection()
+    if (locked.ok === false) return this.lockBusyFailure(locked.holder)
+    try {
+      return await this.cleanupSourceLocked()
+    } finally {
+      this.releaseLock()
+    }
+  }
+
+  private async cleanupSourceLocked(): Promise<
+    IndexStorageActionResult & { freedBytes?: number }
+  > {
     const plan = this.readPlan()
     if (!plan || !plan.cleanup || plan.cleanup.done) {
       return { ok: false, code: 'UNKNOWN', error: '没有可清理的旧索引副本' }
+    }
+    // 整个清理期间独占源与目标：删到一半被别的实例写入，比不清理更糟。
+    const leases = this.acquireMigrationLeases(plan)
+    if (!leases.ok) {
+      return { ok: false, code: 'MIGRATION_IN_PROGRESS', error: leases.error }
+    }
+    try {
+      return await this.cleanupSourceLeased(plan)
+    } finally {
+      leases.release()
+    }
+  }
+
+  private async cleanupSourceLeased(
+    plan: IndexStorageMigrationPlan
+  ): Promise<IndexStorageActionResult & { freedBytes?: number }> {
+    const cleanup = plan.cleanup
+    if (!cleanup || cleanup.done) {
+      return { ok: false, code: 'UNKNOWN', error: '没有可清理的旧索引副本' }
+    }
+    /* 只有 cleanup-pending（健康检查通过）才允许删旧副本。 */
+    if (plan.phase !== 'cleanup-pending') {
+      return {
+        ok: false,
+        code: 'MIGRATION_IN_PROGRESS',
+        error: '迁移尚未完成校验，暂不能清理旧索引副本',
+        hint: '请重启应用完成校验后再清理。'
+      }
     }
     const layout = resolveIndexStorageLayout({
       userDataPath: this.deps.userDataPath,
@@ -1074,13 +1299,61 @@ export class IndexStorageMigration {
         hint: '请先确认索引位置后再清理旧副本。'
       }
     }
-    const sourceRoot = plan.cleanup.sourceRoot
+    const sourceRoot = cleanup.sourceRoot
+    /* 源根 marker 的 instanceId 必须与迁移记录一致。 */
+    if (!isSamePath(sourceRoot, plan.sourceRoot)) {
+      return {
+        ok: false,
+        code: 'PROTECTED_PATH',
+        error: '旧副本目录与迁移记录中的源目录不一致，已阻止清理'
+      }
+    }
+    const sourceMarker = readIndexRootMarker(sourceRoot)
+    const sourceIdentity = plan.restoreDefault ? '' : plan.previousInstanceId ?? ''
+    // 源根原本没有标记时，期望值就是空串：此时凭空出现一个 marker 同样可疑。
+    if (sourceMarker && sourceMarker.instanceId !== sourceIdentity) {
+      return {
+        ok: false,
+        code: 'PROTECTED_PATH',
+        error: '旧副本目录的归属身份与迁移记录不一致，已阻止清理',
+        hint: '可能换了磁盘或目录被替换；请人工确认后再处理。'
+      }
+    }
+    const sourceLease = new IndexLease({ root: sourceRoot })
+    const sourceWriters = sourceLease.liveWriters()
+    if (sourceWriters.length > 0) {
+      return {
+        ok: false,
+        code: 'MIGRATION_IN_PROGRESS',
+        error: `旧索引仍被其他 TraceMemo 实例使用（pid ${sourceWriters.join('、')}），已阻止清理`,
+        hint: '请关闭其他窗口后再清理，避免删掉正在使用的数据。'
+      }
+    }
     if (isSamePath(sourceRoot, plan.targetRoot) || isInsideRealPath(plan.targetRoot, sourceRoot)) {
       return { ok: false, code: 'NESTED_WITH_SOURCE', error: '新旧索引目录存在嵌套关系，已阻止清理' }
     }
-    // 目标根必须带本应用的归属标记，避免「配置被改到别处」后误删。
-    if (layout.kind === 'custom' && !readIndexRootMarker(plan.targetRoot)) {
-      return { ok: false, code: 'PROTECTED_PATH', error: '目标目录缺少 TraceMemo 归属标记，已阻止清理' }
+    /* marker / settings / 迁移记录三方身份必须一致。 */
+    if (!plan.restoreDefault) {
+      const marker = readIndexRootMarker(plan.targetRoot)
+      const expected = plan.committedInstanceId ?? ''
+      if (!marker) {
+        return { ok: false, code: 'PROTECTED_PATH', error: '目标目录缺少 TraceMemo 归属标记，已阻止清理' }
+      }
+      if (!expected || marker.instanceId !== expected) {
+        return {
+          ok: false,
+          code: 'PROTECTED_PATH',
+          error: '目标目录的归属身份与本次迁移记录不一致，已阻止清理',
+          hint: '请先在设置里重新确认索引位置。'
+        }
+      }
+      if (String(this.deps.getStoredInstanceId?.() ?? '') !== expected) {
+        return {
+          ok: false,
+          code: 'PROTECTED_PATH',
+          error: '当前配置的存储身份与目标目录不一致，已阻止清理'
+        }
+      }
     }
 
     let freedBytes = 0
@@ -1111,7 +1384,7 @@ export class IndexStorageMigration {
       }
     }
 
-    plan.cleanup = { ...plan.cleanup, done: true, bytes: freedBytes }
+    plan.cleanup = { sourceRoot: cleanup.sourceRoot, done: true, bytes: freedBytes }
     this.setPhase(plan, 'completed')
     this.deps.log('info', '旧索引副本已清理', { sourceRoot, freedBytes })
     return { ok: true, freedBytes }

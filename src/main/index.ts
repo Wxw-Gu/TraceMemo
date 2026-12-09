@@ -624,6 +624,7 @@ import {
 } from '../shared/image-text-index'
 import type { CacheClearScope } from './services/cache-service'
 import { IndexStorageService } from './index-storage/index-storage-service'
+import { IndexLease } from './index-storage/index-lease'
 import { createMigrationProgressWindow } from './index-storage/migration-progress-window'
 import type {
   IndexStorageFailure,
@@ -1348,15 +1349,29 @@ registerExtensionScheme()
  * 而且隔离测试实例会覆盖它。
  */
 let indexStorageService: IndexStorageService | null = null
+/** 本实例的索引写租约；心跳维持，退出时释放。 */
+let indexLease: IndexLease | null = null
+let indexLeaseTimer: NodeJS.Timeout | null = null
+/** 迁移独占期间，本实例不得打开/写入索引；这里保存给 IPC 守卫用的原因。 */
+let indexLeaseBlockedReason: string | null = null
 /** 迁移窗口存在期间，关掉所有窗口不能触发 app.quit（否则取消迁移=退出应用）。 */
 let indexStorageMigrationRunning = false
+
+/**
+ * 仅 Windows 开放：macOS 不读配置、不跑迁移、IPC 全部拒绝。
+ */
+const INDEX_STORAGE_SUPPORTED = process.platform === 'win32'
 
 function getIndexStorageService(): IndexStorageService {
   if (indexStorageService) return indexStorageService
   indexStorageService = new IndexStorageService({
     userDataPath: app.getPath('userData'),
-    getConfiguredRoot: () => loadSettings().indexStorageRoot,
-    getStoredInstanceId: () => loadSettings().indexStorageInstanceId,
+    supported: INDEX_STORAGE_SUPPORTED,
+    // 非 Windows 永远返回空串 → 布局解析回落默认目录，已有的自定义索引原地不动（不删）。
+    getConfiguredRoot: () =>
+      INDEX_STORAGE_SUPPORTED ? loadSettings().indexStorageRoot : '',
+    getStoredInstanceId: () =>
+      INDEX_STORAGE_SUPPORTED ? loadSettings().indexStorageInstanceId : '',
     // 没连库时返回空串：卡片会显示"全部账号合计"，不会编一个当前账号出来。
     getCurrentAccountId: () => {
       try {
@@ -1417,12 +1432,55 @@ function currentIndexDirectories(): { knowledgeRoot: string; imageTextRoot: stri
 }
 
 /**
+ * 本实例声明正在使用索引；拿不到租约就降级为不加载索引。
+ */
+function startIndexLease(): void {
+  if (!INDEX_STORAGE_SUPPORTED) return
+  try {
+    const root = getIndexStorageService().getLayout().root
+    const lease = new IndexLease({ root })
+    const acquired = lease.acquireWriter()
+    if (!acquired.ok) {
+      indexLeaseBlockedReason = `另一个 TraceMemo 实例正在迁移索引（pid ${acquired.holders.join('、')}）`
+      appLogger.write({
+        level: 'warn',
+        scope: 'index-storage',
+        message: '索引被其他实例独占，本次不加载索引服务',
+        details: { holders: acquired.holders }
+      })
+      return
+    }
+    indexLease = lease
+    indexLeaseTimer = setInterval(() => lease.heartbeat(), 10_000)
+    indexLeaseTimer.unref?.()
+  } catch (error) {
+    appLogger.write({
+      level: 'warn',
+      scope: 'index-storage',
+      message: '索引租约初始化失败，按无租约继续',
+      details: { error: error instanceof Error ? error.message : String(error) }
+    })
+  }
+}
+
+function stopIndexLease(): void {
+  if (indexLeaseTimer) {
+    clearInterval(indexLeaseTimer)
+    indexLeaseTimer = null
+  }
+  indexLease?.releaseWriter()
+  indexLease = null
+}
+
+/**
  * 启动时执行待迁移的索引搬迁。
  *
  * 必须在 KnowledgeSearchService / imageTextIndexService 创建之前调用：那时两个
  * 派生库都还没有任何句柄，复制出来的 SQLite（含 WAL/SHM）才是自洽的。
  */
 async function runIndexStorageMigrationAtStartup(): Promise<void> {
+  // 非 Windows 不启动迁移状态机：连 journal 都不读，避免把测试期的迁移记录当成现实。
+  if (!INDEX_STORAGE_SUPPORTED) return
   const service = getIndexStorageService()
   const plan = service.getMigration().readPlan()
   if (!plan) return
@@ -1466,6 +1524,14 @@ async function runIndexStorageMigrationAtStartup(): Promise<void> {
  * 索引还在（搜索却什么都没有），这比直接报错糟糕得多。
  */
 function indexStorageGuardError(): IndexStorageFailure | null {
+  if (indexLeaseBlockedReason) {
+    return {
+      ok: false,
+      code: 'MIGRATION_IN_PROGRESS',
+      error: indexLeaseBlockedReason,
+      hint: '请等待另一个实例完成迁移后重启本窗口。索引数据不会被本实例改动。'
+    }
+  }
   const guard = getIndexStorageService().getAvailabilityGuard()
   return guard.ok ? null : guard
 }
@@ -1569,6 +1635,7 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
    * `voiceRecognition` / Knowledge 之前，避免任何一方抢先把旧库打开。
    */
   await runIndexStorageMigrationAtStartup()
+  startIndexLease()
   knowledgeSearchService = new KnowledgeSearchService(
     app.getPath('userData'),
     join(__dirname, 'knowledgeWorker.js'),
@@ -1984,6 +2051,9 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   ipcMain.handle(
     'index-storage:chooseDirectory',
     async (): Promise<IndexStorageSelectDirectoryResult> => {
+      if (!INDEX_STORAGE_SUPPORTED) {
+        return { ok: false, error: '当前平台不支持更改索引存储位置' }
+      }
       const result = await dialog.showOpenDialog({
         title: '选择索引存储位置',
         buttonLabel: '使用此文件夹',
@@ -2009,6 +2079,9 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
    * 虽然 checkpoint 保证可续，但用户看到的是"迁移把同步搞坏了"。
    */
   ipcMain.handle('index-storage:restart', async () => {
+    if (!INDEX_STORAGE_SUPPORTED) {
+      return { ok: false, code: 'UNSUPPORTED', error: '当前平台不支持更改索引存储位置' }
+    }
     const guard = getIndexStorageService().canRestartForMigration()
     if (guard.ok === false) return guard
     await runQuitCleanup({ dbDrainTimeoutMs: 2_000, totalTimeoutMs: 4_000 })
@@ -2643,10 +2716,14 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
           const errorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
           const friendlyErrorMap: Record<string, string> = {
             NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一张图片后再试',
+            RUNTIME_NOT_READY: '微信下载组件尚未就绪，请确认微信已登录后再试',
+            LICENSE_REQUIRED: '微信插件未授权，请先在授权管理器中激活授权',
+            HOST_UNREACHABLE: '原图下载服务无响应，请确认微信已启动并加载插件',
             TEMPLATE_MISSING: '当前微信版本暂未配置原图下载模板',
             TEMPLATE_INCOMPLETE: '当前微信版本原图下载模板未就绪',
             WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
             NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
+            TIMEOUT: '微信下载原图超时（该原图可能已在服务器过期）',
             CDN_TIMEOUT: '微信下载原图超时（该原图可能已在服务器过期）'
           }
           return {
@@ -4168,8 +4245,10 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
      * 允许普通 settings:set 改它 = 允许跳过"复制 + 校验 + 提交"，直接让应用去读
      * 一个空目录：用户会看到索引全部消失，而磁盘上的数据其实还在原处。
      */
-    if (patch && 'indexStorageRoot' in patch) {
+    if (patch) {
+      // 路径与身份必须成对由迁移流程写；单独改任意一个都会让两者永久对不上。
       delete (patch as { indexStorageRoot?: string }).indexStorageRoot
+      delete (patch as { indexStorageInstanceId?: string }).indexStorageInstanceId
     }
     const current = imageKeyConfigService.getConfig()
     const resourceRoot = patch.imageKeyRoot ?? before.imageKeyRoot
@@ -4578,6 +4657,7 @@ function runQuitCleanup(options?: {
 
   isQuitting = true
   appShutdownRequested = true
+  stopIndexLease()
   voiceBatchService?.cancel()
   console.log('[Shutdown] cleanup started')
 

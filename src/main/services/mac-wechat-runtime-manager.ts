@@ -16,6 +16,7 @@ import { join } from 'path'
 import { app } from 'electron'
 
 import { appLogger } from '../app-logger'
+import { loadSettings } from './settings-store'
 import {
   isMacNativeRuntimeUnavailable,
   resolveWechatRuntimeDirectory
@@ -778,6 +779,16 @@ export class MacWechatRuntimeManager {
     timeoutMs = REQUEST_TIMEOUT_MS,
     body?: string
   ): Promise<{ status: number | null; body: string }> {
+    return this.requestOnPort(this.activePort, method, path, timeoutMs, body)
+  }
+
+  private requestOnPort(
+    port: number,
+    method: string,
+    path: string,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    body?: string
+  ): Promise<{ status: number | null; body: string }> {
     return new Promise((resolve) => {
       const payload = body !== undefined ? Buffer.from(body, 'utf8') : undefined
       // GET keeps using `get()` (auto-end); POST goes through `request()` so we
@@ -786,7 +797,7 @@ export class MacWechatRuntimeManager {
       const req = transport(
         {
           host: HOST,
-          port: this.activePort,
+          port,
           path,
           method,
           timeout: timeoutMs,
@@ -1289,12 +1300,93 @@ export class MacWechatRuntimeManager {
     error_code?: string
     error?: string
   }> {
+    const timeoutMs =
+      typeof payload.timeout_ms === 'number' && payload.timeout_ms > 0
+        ? payload.timeout_ms
+        : 180_000
+
+    if (process.platform === 'win32') {
+      const configuredPortText = String(loadSettings().windowsWechatPort || '').trim()
+      const configuredPort = /^\d{1,5}$/.test(configuredPortText) ? Number(configuredPortText) : 0
+      const winPort =
+        Number.isInteger(configuredPort) && configuredPort >= 1 && configuredPort <= 65_535
+          ? configuredPort
+          : DEFAULT_PORT
+      const { status, body } = await this.requestOnPort(
+        winPort,
+        'POST',
+        '/downloadOriginalImage',
+        timeoutMs + 10_000,
+        JSON.stringify({ ...payload, timeout_ms: timeoutMs })
+      )
+      if (status === null || !body) {
+        return {
+          success: false,
+          status: 'failed',
+          error_code: 'HOST_UNREACHABLE',
+          error: `原图下载服务无响应（127.0.0.1:${winPort}），请确认微信已启动并加载插件`
+        }
+      }
+      try {
+        const parsed = JSON.parse(body) as {
+          success?: boolean
+          ret?: number
+          retmsg?: string
+          msg?: string
+          task_id?: string
+          status?: string
+          file_path?: string
+          file_type?: string
+          file_size?: number
+          md5?: string
+          width?: number
+          height?: number
+          is_original?: boolean
+          byte_identical?: boolean
+          verification?: string
+          rendition?: string
+          error_code?: string
+          error?: string | { code?: string; message?: string }
+        }
+        if (status === 403 || parsed.ret === -2 || parsed.msg === 'license_required') {
+          return {
+            success: false,
+            status: 'failed',
+            error_code: 'LICENSE_REQUIRED',
+            error: '微信插件未授权，请先在授权管理器中激活授权'
+          }
+        }
+        if (parsed.ret === -9) {
+          return {
+            success: false,
+            status: 'failed',
+            error_code: 'UNSUPPORTED_WECHAT_VERSION',
+            error: parsed.retmsg || parsed.msg || '当前微信版本与插件不匹配'
+          }
+        }
+        const errObj = parsed.error && typeof parsed.error === 'object' ? parsed.error : undefined
+        return {
+          ...parsed,
+          success: Boolean(parsed.success),
+          error_code: parsed.error_code || errObj?.code,
+          error: typeof parsed.error === 'string' ? parsed.error : errObj?.message
+        }
+      } catch {
+        return {
+          success: false,
+          status: 'failed',
+          error_code: 'BAD_RESPONSE',
+          error: `媒体下载响应无法解析（HTTP ${status}）`
+        }
+      }
+    }
+
     if (process.platform !== 'darwin') {
       return {
         success: false,
         status: 'failed',
         error_code: 'PLATFORM_UNSUPPORTED',
-        error: '当前仅支持 macOS 微信原图下载'
+        error: '当前仅支持 macOS 与 Windows 微信原图下载'
       }
     }
     if (this.lifecycle !== 'online') {
@@ -1340,10 +1432,6 @@ export class MacWechatRuntimeManager {
       }
     }
 
-    const timeoutMs =
-      typeof payload.timeout_ms === 'number' && payload.timeout_ms > 0
-        ? payload.timeout_ms
-        : 180_000
     const { status, body } = await this.request(
       'POST',
       '/downloadOriginalImage',

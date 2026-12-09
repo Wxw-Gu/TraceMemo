@@ -1387,7 +1387,7 @@ async function runSingleExport(
         const shouldDownloadOriginalMedia = Boolean(
           request.downloadOriginalMedia &&
             request.preferOriginal !== false &&
-            process.platform === 'darwin'
+            (process.platform === 'darwin' || process.platform === 'win32')
         )
         const reusableMediaType =
           message.contentData.type === 'image' ||
