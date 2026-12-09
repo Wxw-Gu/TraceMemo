@@ -1,0 +1,55 @@
+{
+  "manifestVersion": 1,
+  "id": "com.tradevisual.wechat-sync",
+  "name": "trade-visual 消息同步",
+  "version": "0.2.0",
+  "apiVersion": "1",
+  "minAppVersion": "2.6.0",
+  "description": "把微信消息推送到 trade-visual：选定群聊增量入库（wechat.messages），以及把私聊盯盘指令转发到盯盘收件接口。只读消息，不发送微信。",
+  "author": "TradeVisual",
+  "permissions": [
+    "messages.subscribe",
+    "messages.query",
+    "contacts.list",
+    "media.ocr",
+    "media.transcribe",
+    "storage",
+    "secrets"
+  ],
+  "entrypoints": {
+    "page": "ui/index.html",
+    "background": "background/index.js"
+  },
+  "subscriptions": {
+    "messageTypes": [
+      "text",
+      "link",
+      "image",
+      "voice",
+      "video",
+      "file",
+      "sticker",
+      "system",
+      "other"
+    ],
+    "conversationIds": [],
+    "requireMentionMe": false,
+    "includeSelf": true
+  },
+  "contributions": {
+    "pages": [
+      {
+        "id": "settings",
+        "title": "同步设置"
+      }
+    ],
+    "navigation": {
+      "label": "TV 同步",
+      "icon": "compass",
+      "pageId": "settings"
+    },
+    "routing": {
+      "recommendedMode": "observer"
+    }
+  }
+}

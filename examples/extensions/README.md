@@ -1,6 +1,6 @@
 # 扩展示例
 
-六个可直接安装的官方模板示例，覆盖扩展中心从安装、媒体解析、离线渲染、通知中心到受控发送的完整链路。
+六个可直接安装的官方模板示例，覆盖扩展中心从安装、媒体解析、离线渲染、通知中心到受控发送的完整链路；另有一个对接外部系统的示例（`tradevisual-sync/`，不在官方模板列表里，用「安装目录」安装）。
 
 | 目录 | 用途 | 申请权限 |
 | --- | --- | --- |
@@ -10,6 +10,7 @@
 | `smart-monitor/` | 重要消息监控：指定群聊 + 关键词 / AI / 混合识别 + 图片 OCR 与语音转写，只读收件箱与应用内通知，不发送任何消息 | `messages.subscribe`、`messages.query`、`media.read`、`media.ocr`、`media.transcribe`、`ai.chat`、`ai.vision`、`notifications.create`、`contacts.list`、`storage` |
 | `video-api-bot/` | 趣味视频机器人：群内 @我 发送分类指令 → 调视频服务取回 → 回发原群；分类与触发词可配、需自填接口地址模板、未审核分类进待确认队列、限流与缓存清理、三 Tab 配置页 | `messages.subscribe`、`contacts.list`、`wechat.send.video`、`notifications.create`、`storage` |
 | `douyin-sender/` | @我 发抖音链接 → 解析 → 下载 → 发回视频；配置页可测试发送 | `messages.subscribe`、`contacts.list`、`wechat.send.video`、`wechat.send.text`、`storage` |
+| `tradevisual-sync/` | 对接 trade-visual：选定群聊按断点增量推送到入库接口；私聊盯盘指令转发到盯盘收件接口。只读消息，不发送微信 | `messages.subscribe`、`messages.query`、`contacts.list`、`media.ocr`、`media.transcribe`、`storage`、`secrets` |
 
 ## 安装
 

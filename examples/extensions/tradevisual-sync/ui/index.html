@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>trade-visual 消息同步</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page-header">
+        <div>
+          <h1>trade-visual 消息同步</h1>
+          <p>只读微信消息并推送到 trade-visual，不发送任何微信。两个模块各自启用、各自配置。</p>
+        </div>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab" role="tab" data-tab="sync">群消息同步</button>
+        <button type="button" class="tab" role="tab" data-tab="watch">盯盘转发</button>
+      </nav>
+
+      <div id="tab-sync" class="tab-body" role="tabpanel">
+        <section class="panel intro">
+          <p>
+            按断点把选定群聊的消息增量推送到 <code>/api/wechat/messages</code>，写入
+            <code>wechat.messages</code>（知识库归档）。
+          </p>
+          <label class="switch">
+            <input id="enabled" type="checkbox" />
+            <span>启用同步</span>
+          </label>
+        </section>
+
+        <section class="panel">
+          <h2>入库接口</h2>
+          <label class="field">
+            <span>trade-visual 地址（服务根地址，可带反代前缀）</span>
+            <input
+              id="endpoint"
+              type="url"
+              placeholder="http://192.168.1.10:8000"
+              autocomplete="off"
+            />
+          </label>
+          <label class="field">
+            <span
+              >Bearer Token（对应 trade-visual 的
+              <code>WECHAT_INGEST_API_KEY</code>；留空表示不修改）</span
+            >
+            <input id="token" type="password" placeholder="未设置" autocomplete="off" />
+          </label>
+          <div class="row">
+            <button id="test" type="button" class="ghost">测试连接</button>
+            <button id="clear-token" type="button" class="ghost">清除 Token</button>
+            <span id="test-result" class="hint"></span>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>同步范围</h2>
+          <div class="field">
+            <span>要同步的群聊（必选；群名写入 <code>group_name</code>，改名后请重新保存）</span>
+            <input
+              id="group-search"
+              type="search"
+              placeholder="搜索群名或 id…"
+              autocomplete="off"
+            />
+            <div id="group-list" class="group-list"></div>
+            <span id="group-count" class="hint"></span>
+          </div>
+          <div class="field">
+            <span>消息类型</span>
+            <div id="types" class="chips"></div>
+          </div>
+          <div class="grid">
+            <label class="field">
+              <span>首次回补天数</span>
+              <input id="backfillDays" type="number" min="0" max="365" />
+            </label>
+            <label class="field">
+              <span>兜底轮询间隔（秒）</span>
+              <input id="intervalSeconds" type="number" min="15" max="3600" />
+            </label>
+            <label class="field">
+              <span>每批条数</span>
+              <input id="batchSize" type="number" min="1" max="500" />
+            </label>
+          </div>
+          <label class="check"
+            ><input id="ocrImages" type="checkbox" /> 图片做本机 OCR，把识别文字拼进正文</label
+          >
+          <label class="check"
+            ><input id="transcribeVoice" type="checkbox" />
+            语音做本机离线转写，把文字拼进正文</label
+          >
+        </section>
+
+        <div class="actions">
+          <button id="save" type="button">保存配置</button>
+          <button id="sync-now" type="button" class="ghost">立即同步</button>
+          <span id="save-status" class="hint"></span>
+        </div>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>同步状态</h2>
+            <span id="run-state" class="hint"></span>
+          </div>
+          <div id="last-error" class="error" hidden></div>
+          <table class="status-table">
+            <thead>
+              <tr>
+                <th>群聊</th>
+                <th>已同步到</th>
+                <th>发送 / 新增 / 跳过</th>
+                <th>最近一轮</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="status-body"></tbody>
+          </table>
+        </section>
+      </div>
+
+      <div id="tab-watch" class="tab-body" role="tabpanel" hidden>
+        <section class="panel intro">
+          <p>
+            把本机微信收到的<strong>私聊</strong>（别人发来的文字、语音）推送到
+            <code>/api/wechat-watch/inbound</code>，由 trade-visual 解析盯盘指令并经 WeChatBot B
+            回复。只转发启用之后收到的消息；群聊和自己发的消息不转发。装在盯盘微信 B 那台机器上。
+          </p>
+          <label class="switch">
+            <input id="w-enabled" type="checkbox" />
+            <span>启用转发</span>
+          </label>
+        </section>
+
+        <section class="panel">
+          <h2>收件接口</h2>
+          <label class="field">
+            <span>trade-visual 地址（服务根地址，可带反代前缀）</span>
+            <input
+              id="w-endpoint"
+              type="url"
+              placeholder="http://192.168.1.10:8000"
+              autocomplete="off"
+            />
+          </label>
+          <label class="field">
+            <span
+              >Bearer Token（对应 trade-visual 的
+              <code>WECHAT_WATCH_INBOUND_API_KEY</code>，与群同步的 Token
+              不同；留空表示不修改）</span
+            >
+            <input id="w-token" type="password" placeholder="未设置" autocomplete="off" />
+          </label>
+          <div class="row">
+            <button id="w-test" type="button" class="ghost">测试连接</button>
+            <button id="w-clear-token" type="button" class="ghost">清除 Token</button>
+            <span id="w-test-result" class="hint"></span>
+          </div>
+          <div class="grid">
+            <label class="field">
+              <span>兜底轮询间隔（秒）</span>
+              <input id="w-intervalSeconds" type="number" min="15" max="3600" />
+            </label>
+            <label class="field">
+              <span>补扫最近几天说过话的好友</span>
+              <input id="w-activeDays" type="number" min="1" max="30" />
+            </label>
+          </div>
+          <label class="check"
+            ><input id="w-transcribeVoice" type="checkbox" /> 语音指令先做本机离线转写（失败时
+            trade-visual 会提示对方改发文字）</label
+          >
+        </section>
+
+        <div class="actions">
+          <button id="w-save" type="button">保存配置</button>
+          <button id="w-sync-now" type="button" class="ghost">立即转发</button>
+          <span id="w-save-status" class="hint"></span>
+        </div>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>好友</h2>
+            <span id="w-run-state" class="hint"></span>
+          </div>
+          <p class="hint">
+            「发送名」是 trade-visual 建任务、回复和推告警用的名字，必须和 WeChatBot B
+            在微信里搜到的一致 （有备注用备注，否则用昵称）。对不上时在这里改，改完点「保存配置」。
+          </p>
+          <div id="w-last-error" class="error" hidden></div>
+          <table class="status-table">
+            <thead>
+              <tr>
+                <th>发送名</th>
+                <th>wxid</th>
+                <th>最近消息</th>
+                <th>推送 / 新增 / 跳过</th>
+              </tr>
+            </thead>
+            <tbody id="w-status-body"></tbody>
+          </table>
+          <span id="w-empty" class="hint">还没有收到私聊。好友发来消息后会出现在这里。</span>
+        </section>
+      </div>
+    </main>
+    <script src="./app.js"></script>
+    <script src="./watch.js"></script>
+  </body>
+</html>
