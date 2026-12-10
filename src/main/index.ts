@@ -25,7 +25,6 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import trayTemplateIcon from '../../resources/trayTemplate.png?asset'
 import trayTemplateRetinaIcon from '../../resources/trayTemplate@2x.png?asset'
-import { WechatDb } from './wechat-db'
 import { createTrayImage } from './tray-icon'
 import { bootstrapWcdbNativeAsync, Wcdb4Client } from './wcdb4-client'
 import { VoiceService } from './voice-service'
@@ -1098,7 +1097,67 @@ protocol.registerSchemesAsPrivileged([
 
 let dbInitInFlight: Promise<{ success: boolean; monitoring?: boolean; error?: string }> | null =
   null
+let dbLifecycleChain: Promise<unknown> = Promise.resolve()
 let appShutdownRequested = false
+
+function runDbLifecycleTransition<T>(task: () => Promise<T>): Promise<T> {
+  const next = dbLifecycleChain.then(task, task)
+  dbLifecycleChain = next.then(
+    () => undefined,
+    () => undefined
+  )
+  return next
+}
+
+async function detachActiveDatabaseServices(options?: {
+  cancelKnowledgeIndex?: boolean
+}): Promise<void> {
+  voiceBatchService?.cancel()
+  voiceRecognition?.disconnect()
+  voiceService = null
+  stickerService = null
+  videoAssetService = null
+  imageDecryptService = null
+  groupExitMonitorService.stop()
+  recallArchiveMonitor?.stop()
+  recallArchiveMonitor = null
+  activeMessageListener?.dispose()
+  activeMessageListener = null
+  messageMonitorActive = false
+  automationListening = false
+  messageEventBroker?.resetBuffer()
+  imageTextIndexService.resetAccount()
+  if (options?.cancelKnowledgeIndex) {
+    await knowledgeSearchService?.cancelCurrentAccountIndex().catch(() => undefined)
+  }
+}
+
+async function rebindActiveDatabaseServices(
+  wcdb4Client: Wcdb4Client,
+  resolvedRoot: string,
+  settings: ReturnType<typeof loadSettings>
+): Promise<boolean> {
+  activeMessageListener?.dispose()
+  activeMessageListener = null
+  messageMonitorActive = false
+  automationListening = false
+  messageEventBroker?.resetBuffer()
+
+  const messageListener = new MessageListenerService(wcdb4Client)
+  activeMessageListener = messageListener
+  initAutomationService(wcdb4Client, { isListening: () => automationListening })
+  syncExitNoticeScope()
+  bindMessageConsumers(messageListener)
+  configureRecallProtection(wcdb4Client, resolvedRoot, settings.recallProtectionEnabled)
+  voiceService = new VoiceService(wcdb4Client, resolvedRoot)
+  voiceRecognition?.connect(voiceService, resolvedRoot)
+  stickerService = new StickerService(wcdb4Client)
+  videoAssetService = new VideoAssetService(wcdb4Client)
+  imageDecryptService = null
+  // 派生库按 accountId 分目录，切账号必须换句柄，否则会串账号。
+  imageTextIndexService.resetAccount()
+  return startMessageMonitor(wcdb4Client, messageListener)
+}
 let isQuitting = false
 const BUILD_MARK = 'wechat4-local-http-api-2026-07-03'
 const TRAY_MODE =
@@ -2129,8 +2188,11 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     }
     if (dbInitInFlight) return dbInitInFlight
 
-    dbInitInFlight = (async () => {
+    dbInitInFlight = runDbLifecycleTransition(async () => {
       const startedAt = Date.now()
+      const previousClient = chat.getChatDb()?.getWcdb4Client() || null
+      const previousListener = activeMessageListener
+      let stoppedPreviousMonitor = false
       try {
         if (wcdbBootstrapPromise) await wcdbBootstrapPromise
         if (appShutdownRequested) {
@@ -2166,42 +2228,61 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
           void groupExitMonitorService.start(true)
           return { success: true, monitoring: true }
         }
-        const nextWechatDb = await WechatDb.create(key, selectedRoot)
-        if (appShutdownRequested) {
-          await nextWechatDb.closeAsync()
-          return { success: false, error: '应用正在退出，数据库连接已取消', monitoring: false }
+
+        if (previousClient) {
+          groupExitMonitorService.stop()
+          try {
+            previousClient.stopMonitor()
+          } catch (error) {
+            console.warn('[db:init] 停止旧 monitor 失败:', error)
+          }
+          stoppedPreviousMonitor = true
         }
-        groupExitMonitorService.stop()
-        const resolvedRoot = nextWechatDb.getWcdb4Client().getAccountRoot()
+
+        const switched = await chat.switchChatDbAsync(key, selectedRoot)
+        if (!switched.success || !switched.db) {
+          if (switched.recovered && chat.isReady()) {
+            const recoveredClient = chat.getChatDb()!.getWcdb4Client()
+            if (recoveredClient === previousClient && previousListener && stoppedPreviousMonitor) {
+              await startMessageMonitor(previousClient, previousListener).catch((error) =>
+                console.warn('[db:init] 恢复旧 monitor 失败:', error)
+              )
+            } else if (recoveredClient !== previousClient) {
+              await rebindActiveDatabaseServices(
+                recoveredClient,
+                recoveredClient.getAccountRoot(),
+                settings
+              ).catch((error) => console.warn('[db:init] 重建恢复连接服务失败:', error))
+            }
+          } else if (!switched.recovered) {
+            await detachActiveDatabaseServices({ cancelKnowledgeIndex: true })
+          }
+          const detail = switched.error || '连接微信数据库失败'
+          if (isWindowsVcRuntimeMissingError(detail, process.platform)) {
+            return {
+              success: false,
+              code: 'VC_RUNTIME_MISSING',
+              error: WINDOWS_VC_RUNTIME_ERROR_MESSAGE,
+              monitoring: false
+            }
+          }
+          return { success: false, error: detail, monitoring: false }
+        }
+
+        const nextWechatDb = switched.db
+        const wcdb4Client = nextWechatDb.getWcdb4Client()
+        const resolvedRoot = wcdb4Client.getAccountRoot()
+        if (previousClient) {
+          voiceBatchService?.cancel()
+          await knowledgeSearchService?.cancelCurrentAccountIndex().catch(() => undefined)
+        }
+        const nextSettings = resolvedRoot
+          ? { ...settings, dbRoot: resolvedRoot, imageKeyRoot: resolvedRoot }
+          : settings
         if (resolvedRoot) {
           // 同步更新 imageKeyRoot，避免自动获取图片密钥时扫描到错误目录
-          saveSettings({
-            ...settings,
-            dbRoot: resolvedRoot,
-            imageKeyRoot: resolvedRoot
-          })
+          saveSettings(nextSettings)
         }
-        if (!chat.setChatDb(nextWechatDb)) {
-          return { success: false, error: '应用正在退出，数据库连接已取消', monitoring: false }
-        }
-        const wcdb4Client = nextWechatDb.getWcdb4Client()
-        /**
-         * 正式 MessageListener（Observation Mode 接入）。
-         *
-         * 只监听、回读、规范化、去重、统计，不触发任何业务：
-         * 不匹配关键词、不判断 @我、不出日报、不回复、不调 AI / Agent、不发送。
-         * 业务响应由上层消费者自行订阅，不在监听层实现。
-         */
-        activeMessageListener?.dispose()
-        const messageListener = new MessageListenerService(wcdb4Client)
-        activeMessageListener = messageListener
-        /**
-         * Automation v1（@我生成日报）。
-         *
-         * `isListening` 反映 `startMonitor` 的实际结果，因此通过闭包读取，
-         * 而不是在初始化时传入快照。
-         */
-        initAutomationService(wcdb4Client, { isListening: () => automationListening })
 
         /**
          * 旧「定时日报任务」迁移所需的会话解析器。
@@ -2226,12 +2307,6 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
             return undefined
           }
         })
-        /**
-         * 退群通知的唯一通路：**退群监控只负责产生事件，自动化负责发送**。
-         *
-         * `handleGroupExit` 自己吞掉异常，这里再兜一层 `.catch` 是防御性的 ——
-         * 未捕获的 rejection 会污染监控循环，而退群事实早就已经记录成功了。
-         */
         /* 退群本地提示的运行时依赖：密钥 / wxid / 账号目录都由主进程提供，
          * 服务自己不依赖 chat-service 的具体形态。 */
         configureWechatLocalExitNotice({
@@ -2244,27 +2319,10 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
           }
         })
 
-        /*
-         * 防撤回 reconciliation 的启动入口：只有当持久化的开关已经是「开」时才会跑。
-         * 渲染层读状态、群列表变化都不会触发 DDL。
-         */
         void reconcileMsgInsertRulesOnStart()
-        /*
-         * 老防撤回残留收尾：只读扫描 → 有残留才写库（清理走 helper 的可写通道，
-         * 判定规则与边界见函数注释）。
-         */
         void cleanupLegacyRecallResidueOnStart()
 
         groupExitMonitorService.setGroupExitHandler((event) => {
-          /*
-           * 同一个退群事件按**各自的范围**分发给两个消费者：
-           *
-           *   - 微信内退群监控消息：范围 = 全部群聊（开关开着就全覆盖）；
-           *   - 自动化退群通知：范围 = 退群监控里勾选的群。
-           *
-           * 两者互不依赖：内提示不抛异常、不 await（handleExitEvent 内部兜底），
-           * 插入失败不会影响自动化通知，反之亦然。
-           */
           if (groupExitMonitorService.isNoticeRoom(event.conversationId)) {
             void wechatLocalExitNoticeService.handleExitEvent(event)
           }
@@ -2288,25 +2346,19 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
             return undefined
           }
         })
-        /* 把「微信内退群监控消息」的开关交给 monitor：开着时检测范围扩到全部群聊。 */
-        syncExitNoticeScope()
-        bindMessageConsumers(messageListener)
+
         const sessions = await wcdb4Client.getSessionsAsync({ hydrateDisplayNames: false })
-        configureRecallProtection(wcdb4Client, resolvedRoot, settings.recallProtectionEnabled)
-        voiceService = new VoiceService(wcdb4Client, resolvedRoot)
-        voiceRecognition?.connect(voiceService, resolvedRoot)
-        stickerService = new StickerService(wcdb4Client)
-        videoAssetService = new VideoAssetService(wcdb4Client)
-        const monitoring = await startMessageMonitor(wcdb4Client, messageListener)
+        const monitoring = await rebindActiveDatabaseServices(
+          wcdb4Client,
+          resolvedRoot,
+          nextSettings
+        )
         const recentSession = sessions[0]
         if (recentSession?.username) {
           void wcdb4Client
             .getMessagesAsync(recentSession.username, undefined, undefined, { limit: 1 })
             .catch((error) => console.warn('[WCDB4] message cursor warmup failed:', error))
         }
-        imageDecryptService = null
-        // 派生库按 accountId 分目录，切账号必须换句柄，否则会串账号。
-        imageTextIndexService.resetAccount()
         console.log(
           `[WCDB4] db:init ready sessions=${sessions.length} monitoring=${monitoring} cost=${Date.now() - startedAt}ms`
         )
@@ -2330,7 +2382,7 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       } finally {
         dbInitInFlight = null
       }
-    })()
+    })
 
     return dbInitInFlight
   })
@@ -4535,59 +4587,64 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     return chat.testConnection(key, accountRoot)
   })
 
-  ipcMain.handle('db:reopenWithRoot', async (_, accountRoot: string) => {
-    groupExitMonitorService.stop()
-    const previousClient = chat.getChatDb()?.getWcdb4Client()
-    const previousListener = activeMessageListener
-    try {
-      // 先停旧 monitor，避免重开期间两条监听同时喂事件。
-      previousClient?.stopMonitor()
-    } catch (error) {
-      console.warn('[db:reopenWithRoot] 停止旧 monitor 失败:', error)
-    }
-
-    const ok = chat.reopenWithRoot(accountRoot)
-    if (!ok) {
-      // 重开失败：把旧监听恢复，不能让 SSE 因为一次失败的重开而静默停更。
-      if (previousClient && previousListener) {
-        await startMessageMonitor(previousClient, previousListener).catch((error) =>
-          console.warn('[db:reopenWithRoot] 恢复旧 monitor 失败:', error)
-        )
+  ipcMain.handle('db:reopenWithRoot', (_, accountRoot: string) =>
+    runDbLifecycleTransition(async () => {
+      if (appShutdownRequested) {
+        return { success: false, error: '应用正在退出，数据库重连已取消' }
       }
-      return { success: false, error: '数据库未初始化或重新打开失败' }
-    }
+      groupExitMonitorService.stop()
+      const previousClient = chat.getChatDb()?.getWcdb4Client() || null
+      const previousListener = activeMessageListener
+      try {
+        // 先停旧 monitor，避免重开期间两条监听同时喂事件。
+        previousClient?.stopMonitor()
+      } catch (error) {
+        console.warn('[db:reopenWithRoot] 停止旧 monitor 失败:', error)
+      }
 
-    // 旧 listener 绑定的是旧 WechatDb；必须 dispose，否则同一事件会被回读两次。
-    previousListener?.dispose()
-    activeMessageListener = null
-    messageMonitorActive = false
-    automationListening = false
-    /*
-     * 旧缓冲属于旧库/旧账号，不能再被重放；保留订阅者与序号，
-     * 客户端的旧游标会落到新 buffer 下界之前，从而收到 gap。
-     */
-    messageEventBroker?.resetBuffer()
+      const settings = loadSettings()
+      const switched = await chat.reopenWithRootAsync(accountRoot)
+      if (!switched.success || !switched.db) {
+        // 重开失败：若旧连接仍可用则恢复监控；若已回滚或不可用则同步清理，避免假连接。
+        if (switched.recovered && chat.isReady()) {
+          const recoveredClient = chat.getChatDb()!.getWcdb4Client()
+          if (recoveredClient === previousClient && previousListener) {
+            await startMessageMonitor(previousClient, previousListener).catch((error) =>
+              console.warn('[db:reopenWithRoot] 恢复旧 monitor 失败:', error)
+            )
+          } else if (recoveredClient !== previousClient) {
+            await rebindActiveDatabaseServices(
+              recoveredClient,
+              recoveredClient.getAccountRoot(),
+              settings
+            ).catch((error) => console.warn('[db:reopenWithRoot] 恢复旧连接服务失败:', error))
+          }
+        } else if (!switched.recovered) {
+          await detachActiveDatabaseServices({ cancelKnowledgeIndex: true })
+        }
+        return { success: false, error: switched.error || '数据库未初始化或重新打开失败' }
+      }
 
-    const client = chat.getChatDb()?.getWcdb4Client()
-    if (client) {
-      voiceService = new VoiceService(client, client.getAccountRoot())
-      voiceRecognition?.connect(voiceService, client.getAccountRoot())
-      // Automation 持有 client 引用；重开库必须重建，否则仍在读旧句柄。
-      initAutomationService(client, { isListening: () => automationListening })
-      const listener = new MessageListenerService(client)
-      activeMessageListener = listener
-      bindMessageConsumers(listener)
-      await startMessageMonitor(client, listener)
-    }
-    // 同步 imageKeyRoot，避免自动获取扫描到旧目录
-    const settings = loadSettings()
-    if (accountRoot && accountRoot !== settings.imageKeyRoot) {
-      saveSettings({ ...settings, imageKeyRoot: accountRoot })
-    }
-    const rawInfo = await chat.getSelfAccountInfoAsync()
-    const info = rawInfo ? mergeCachedSelfInfo(rawInfo.accountRoot, rawInfo) : null
-    return { success: true, info }
-  })
+      voiceBatchService?.cancel()
+      await knowledgeSearchService?.cancelCurrentAccountIndex().catch(() => undefined)
+
+      const client = switched.db.getWcdb4Client()
+      const resolvedRoot = client.getAccountRoot() || accountRoot
+      const nextSettings = resolvedRoot
+        ? { ...settings, dbRoot: resolvedRoot, imageKeyRoot: resolvedRoot }
+        : settings
+      if (
+        resolvedRoot &&
+        (resolvedRoot !== settings.dbRoot || resolvedRoot !== settings.imageKeyRoot)
+      ) {
+        saveSettings(nextSettings)
+      }
+      await rebindActiveDatabaseServices(client, resolvedRoot, nextSettings)
+      const rawInfo = await chat.getSelfAccountInfoAsync()
+      const info = rawInfo ? mergeCachedSelfInfo(rawInfo.accountRoot, rawInfo) : null
+      return { success: true, info }
+    })
+  )
 
   ipcMain.handle('settings:selectDbRoot', async (event) => {
     const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender)!, {
@@ -4605,16 +4662,16 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     return error ? { success: false, error } : { success: true }
   })
 
-  ipcMain.handle('db:disconnect', (_, options?: { closeNative?: boolean }) => {
-    // 断开操作保持幂等：渲染进程可能已标记断开，或主进程连接已先行失效。
-    // 即使当前未就绪，也应让用户正常返回登录页。
-    voiceBatchService?.cancel()
-    voiceRecognition?.disconnect()
-    voiceService = null
-    groupExitMonitorService.stop()
-    if (options?.closeNative !== false && chat.isReady()) chat.setChatDb(null)
-    return { success: true }
-  })
+  ipcMain.handle('db:disconnect', (_, options?: { closeNative?: boolean }) =>
+    runDbLifecycleTransition(async () => {
+      // 断开操作保持幂等：即使当前未就绪也清理关联服务，让用户安全返回登录页。
+      await detachActiveDatabaseServices({ cancelKnowledgeIndex: true })
+      if (options?.closeNative !== false && chat.isReady()) {
+        await chat.replaceChatDbAsync(null, 3_000)
+      }
+      return { success: true }
+    })
+  )
 
   ipcMain.handle('api:getStatus', () => apiServer.getState())
 

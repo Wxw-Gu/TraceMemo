@@ -1,4 +1,9 @@
-import { Wcdb4Client, Wcdb4GroupMember, Wcdb4MessageQueryOptions } from './wcdb4-client'
+import {
+  Wcdb4Client,
+  Wcdb4CloseOptions,
+  Wcdb4GroupMember,
+  Wcdb4MessageQueryOptions
+} from './wcdb4-client'
 import { wcdbDebugLog } from './wcdb-debug'
 import { isGroupSession } from '../shared/wechat-identities'
 
@@ -208,12 +213,12 @@ export class WechatDb {
     return this.wcdb4Client
   }
 
-  public close(): void {
-    this.wcdb4Client.close()
+  public close(options?: Wcdb4CloseOptions): void {
+    this.wcdb4Client.close(options)
   }
 
-  public closeAsync(timeoutMs?: number): Promise<boolean> {
-    return this.wcdb4Client.closeAsync(timeoutMs)
+  public closeAsync(timeoutMs?: number, options?: Wcdb4CloseOptions): Promise<boolean> {
+    return this.wcdb4Client.closeAsync(timeoutMs, options)
   }
 
   public getUserMessages(
