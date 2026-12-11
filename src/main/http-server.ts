@@ -420,6 +420,25 @@ const routes: Record<string, RouteHandler> = {
     })
   }),
 
+  // 返回找歌 Skill 与配套脚本全文（不暴露本机绝对路径），供 Agent 按需拉取使用。
+  '/api/v1/skill/wechat-music-finder': withMethods(['GET'], ({ res }) => {
+    const bundle = skillResourceService.getMusicFinderBundle()
+    if (!bundle) {
+      return sendJson(res, 503, {
+        error: 'skill_unavailable',
+        message: '未找到本机 WeChat Music Finder Skill 文件，请确认应用安装是否完整。'
+      })
+    }
+    sendJson(res, 200, {
+      name: bundle.name,
+      version: bundle.version || null,
+      contentHash: bundle.contentHash,
+      modifiedAt: bundle.modifiedAt,
+      markdown: bundle.markdown,
+      files: bundle.files
+    })
+  }),
+
   '/api/v1/current_time': withMethods(['GET'], ({ res }) => {
     const now = new Date()
     sendJson(res, 200, {
@@ -751,6 +770,65 @@ function parseWechatSendPayload(payload: unknown): ParsedWechatSend {
       at = Object.fromEntries(entries.map(([wxid, name]) => [wxid.trim(), String(name).trim()]))
     }
     content = { type: 'text', text, ...(at ? { at } : {}) }
+  } else if (type === 'music') {
+    const title = readSendString(body.title)
+    if (!title) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: 'type=music 时 title（歌曲名）必填'
+      }
+    }
+    if (title.length > 200) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: `title 长度 ${title.length} 超过上限 200 字符`
+      }
+    }
+    const rawUrl = readSendString(body.url)
+    const rawDataUrl = readSendString(body.dataurl) || readSendString(body.stream_url)
+    const dataurl = rawDataUrl || rawUrl
+    const shareUrl = rawUrl || dataurl
+    if (!shareUrl) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: 'type=music 时 url 或 dataurl 至少填写一个有效链接'
+      }
+    }
+    if (!/^https?:\/\//i.test(shareUrl) || (dataurl && !/^https?:\/\//i.test(dataurl))) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: 'url 与 dataurl 必须以 http:// 或 https:// 开头'
+      }
+    }
+    const lowdataurl = readSendString(body.lowdataurl)
+    const des = readSendString(body.des) || readSendString(body.singer) || readSendString(body.artist)
+    const albumUrl =
+      readSendString(body.album_url) ||
+      readSendString(body.albumUrl) ||
+      readSendString(body.img) ||
+      readSendString(body.cover) ||
+      readSendString(body.thumb_url)
+    const lyric = readSendString(body.lyric)
+    const appid = readSendString(body.appid)
+    content = {
+      type: 'music',
+      title,
+      url: shareUrl,
+      ...(dataurl ? { dataurl } : {}),
+      ...(lowdataurl ? { lowdataurl } : {}),
+      ...(des ? { des } : {}),
+      ...(albumUrl ? { albumUrl } : {}),
+      ...(lyric ? { lyric } : {}),
+      ...(appid ? { appid } : {})
+    }
   } else {
     const filePath = readSendString(body.filePath)
     if (!filePath) {

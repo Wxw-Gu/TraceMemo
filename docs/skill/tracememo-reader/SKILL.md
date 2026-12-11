@@ -1,6 +1,6 @@
 ---
 name: tracememo-reader
-version: 1.4.1
+version: 1.4.3
 description: 本机微信聊天记录的读取入口（TraceMemo 本地 HTTP API，默认 http://127.0.0.1:6131/api/v1）。凡是「看微信内容」的请求都必须先走本 Skill：某个群或某人今天聊了什么、刚刚聊了啥、最近消息、谁说了什么、总结聊天、翻历史记录、撤回的消息、图片内容、语音转文字、查找联系人或群聊、群成员、生成群聊总结、定时日报、给好友或群发微信消息、查看发送记录、查看未读。本 Skill 已处理鉴权、撤回归档、图片媒体、语音转写与压缩编码解码，当用户要求查看微信消息、查找联系人或群聊、总结聊天、查看或理解图片、生成群聊总结、查询或修改定时日报、给好友或群发送微信消息、代发消息、查看发送记录时使用。此 Skill 由本机 TraceMemo 提供数据，不是 MCP Server。
 ---
 
@@ -61,8 +61,9 @@ curl -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \
 
 | 方法   | 路径                                                    | 用途                                              |
 | ------ | ------------------------------------------------------- | ------------------------------------------------- |
-| GET    | `/health`                                               | 健康和数据库状态 + 当前 Skill 版本                |
-| GET    | `/skill/tracememo-reader`                               | 当前 SKILL.md 全文与版本号（自助更新用）          |
+| GET    | `/health`                                               | 健康和数据库状态 + 当前 Skill 版本                           |
+| GET    | `/skill/tracememo-reader`                               | 当前 SKILL.md 全文与版本号（自助更新用）                     |
+| GET    | `/skill/wechat-music-finder`                            | 找歌 Skill 与 `search_music.py` 全文（点歌/发音乐卡片自助拉取） |
 | GET    | `/current_time`                                         | 本机时间与时区                                    |
 | GET    | `/contact`                                              | 联系人/群聊列表；可传 `filter`、`type`            |
 | GET    | `/chatroom`                                             | 群聊列表；可传 `keyword`                          |
@@ -77,8 +78,8 @@ curl -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \
 | POST   | `/query/conversation-overview`                          | 按会话与时间范围提取可总结的证据                  |
 | POST   | `/query/voice-transcribe`                               | 把指定语音消息转成文字（本机离线识别）            |
 | GET    | `/query/capabilities`                                   | Query 端点能力目录                                |
-| GET    | `/wechat-personal/send-capability`                      | 个人微信发送能力状态（文字 / 图片 / 语音）        |
-| POST   | `/wechat/send`                                          | 用本机微信账号发消息给他人（文字/图片/语音）      |
+| GET    | `/wechat-personal/send-capability`                      | 个人微信发送能力状态（文字 / 图片 / 语音 / 文件 / 音乐卡片） |
+| POST   | `/wechat/send`                                          | 用本机微信账号发消息给他人（文字/图片/语音/文件/音乐卡片）   |
 | GET    | `/scheduled-reports`                                    | 查询全部定时日报任务                              |
 | GET    | `/scheduled-reports/:id`                                | 查询单个定时日报任务                              |
 | POST   | `/scheduled-reports`                                    | 创建定时日报任务                                  |
@@ -120,19 +121,49 @@ curl -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \
 { "to": "wxid_xxx", "type": "text", "text": "消息内容", "idempotencyKey": "可选" }
 ```
 
-| 字段             | 必填               | 说明                                                                |
-| ---------------- | ------------------ | ------------------------------------------------------------------- |
-| `to`             | 是                 | wxid / `xxx@chatroom` / `filehelper`；以 `@chatroom` 结尾自动判为群 |
-| `type`           | 否                 | `text`（默认）/ `image` / `voice` / `file`                          |
-| `text`           | `type=text` 时必填 | **最多 2000 字符**，超限返回 `400`，不会自动截断                    |
-| `filePath`       | `type=image/voice/file` | 本机**绝对路径**且文件必须存在；**不接受 URL**                 |
-| `fileName`       | 否                 | 仅 `type=file`：macOS 透传名称；Windows 当前可能忽略，按路径 basename 发送 |
-| `idempotencyKey` | 否                 | 重试时原样带回，避免超时重发产生重复消息                            |
+音乐卡片示例（macOS 支持，`appid` 默认不传，按需指定）：
+
+```json
+{
+  "to": "filehelper",
+  "type": "music",
+  "title": "客官不可以",
+  "des": "白允y/K.D",
+  "url": "https://music.163.com/song?id=2084706883",
+  "dataurl": "https://music.163.com/song/media/outer/url?id=2084706883.mp3",
+  "album_url": "https://p2.music.126.net/NK7AQOz_BbMgfrJJNZ0HCw==/109951168936260573.jpg",
+  "appid": "wxe6f1e2780ae2a481"
+}
+```
+
+| 字段             | 必填                    | 说明                                                                 |
+| ---------------- | ----------------------- | -------------------------------------------------------------------- |
+| `to`             | 是                      | wxid / `xxx@chatroom` / `filehelper`；以 `@chatroom` 结尾自动判为群  |
+| `type`           | 否                      | `text`（默认）/ `image` / `voice` / `file` / `music`                 |
+| `text`           | `type=text` 时必填      | **最多 2000 字符**，超限返回 `400`，不会自动截断                     |
+| `filePath`       | `type=image/voice/file` | 本机**绝对路径**且文件必须存在；**不接受 URL**                       |
+| `fileName`       | 否                      | 仅 `type=file`：macOS 透传名称；Windows 当前可能忽略，按路径 basename 发送 |
+| `title`          | `type=music` 时必填     | 歌曲名（最多 200 字符）                                              |
+| `url`            | `type=music` 与 `dataurl` 二选一 | 歌曲分享页链接（`http://` 或 `https://`）；未传时自动回落为 `dataurl` |
+| `dataurl`        | `type=music` 与 `url` 二选一 | 音频流直链（别名 `stream_url`）；必须返回 `200 OK` + `audio/*`，避免 VIP 404 死链 |
+| `lowdataurl`     | 否                      | 仅 `type=music`：低码率音频直链；未传时自动回落为 `dataurl`          |
+| `des`            | 否                      | 仅 `type=music`：歌手名或副标题（别名 `singer` / `artist`）          |
+| `album_url`      | 否                      | 仅 `type=music`：专辑封面图 URL（别名 `albumUrl` / `img` / `cover` / `thumb_url`） |
+| `lyric`          | 否                      | 仅 `type=music`：歌词文本                                            |
+| `appid`          | 否                      | 仅 `type=music`：开放平台已审核应用 AppID（控制底栏来源图标与名称）；**默认不传（隐藏底栏）**，常用参考值：`wxe6f1e2780ae2a481`（仅限长比我丑的人可见）、`wx5fa4ebf320cf69f5`（垃圾桶捡到的手机）、`wx3858261cdede9ca0`（喵喵机）、`wxbe109926790a6b4a`（葫芦侠3楼） |
+| `idempotencyKey` | 否                      | 重试时原样带回，避免超时重发产生重复消息                             |
 
 几个必须遵守的限制：
 
 - **超过 2000 字符不要硬发**。先告诉用户内容过长，征得同意后再拆成多条依次发送；不要静默截断。
-- **媒体只收本地文件**。用户给的是聊天里的图片时，先用 `/chatlog` 拿到 `media.url` 下载成临时文件，再把该路径传给 `filePath`；网络图片同样需要先落盘。不要试图传 URL。
+- **图片/语音/文件只收本地路径，音乐卡片只收有效 HTTP(S) URL**。发聊天图片时先通过 `media.url` 下载落盘再传 `filePath`。
+- **发前必自检、单次最多发一次（防重发 / 防错发硬规矩）**：
+  1. 每次调用 `/wechat/send` **必须携带 `idempotencyKey`**（超时重试时原样复用，防止重复投递）。
+  2. 一次用户确认**最多调用一次** `/wechat/send`。若发送后才发现内容、歌名、链接或目标有误，**立即停止并如实告知用户，严禁未经用户再次确认擅自补发第二条**（避免群聊或对方出现双条刷屏）。
+- **发音乐卡片 / 点歌标准流程（禁止手抄 payload）**：当用户只给歌名（如「给文件传输助手发一首客官不可以」）而没有现成音频直链时：
+  1. 若本机已安装 `wechat-music-finder` Skill，运行其 `scripts/search_music.py "歌名" --to "<精确id>" --out /tmp/tm-music-payload.json`（按需加 `--appid`，默认不传），直接生成带 `idempotencyKey` 的 JSON 文件；**严禁肉眼手抄歌曲 ID / URL / 封面链接拼接 `curl`**。
+  2. 若本机尚未安装，先调用 `GET /api/v1/skill/wechat-music-finder`（带 `Authorization: Bearer $TRACEMEMO_API_TOKEN`）获取 `markdown` 与 `files`（包含 `SKILL.md` 和 `scripts/search_music.py`），落盘后再按上述步骤执行。
+  3. 发送前**必须**运行 `python3 scripts/search_music.py --verify-payload /tmp/tm-music-payload.json` 做发前自检（核对 `to` 非昵称、`url` 与 `dataurl` 歌曲 ID 一致、`dataurl` 实时 `200 OK + audio/*` 且含 `idempotencyKey`），确认退出码为 `0` 且 `verified: true` 后，再用 `curl --data-binary @/tmp/tm-music-payload.json` 一次性发出并删除临时文件。
 - **本端点没有节流**。automation 的 3 秒间隔对它不生效，连续调用就会连续投递。单个任务里连续发送超过 3 条前，先和用户确认节奏。
 
 ### 结果

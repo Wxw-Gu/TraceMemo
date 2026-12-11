@@ -332,8 +332,9 @@ function personalToPreview(request: PersonalWechatSendRequest): {
   msg: string
 } {
   if (request.type === 'text') return { type: 'text', to: request.to, msg: request.text }
+  if (request.type === 'music') return { type: 'music', to: request.to, msg: request.title }
   return {
-    type: request.type === 'image' ? 'image' : 'voice',
+    type: request.type === 'image' ? 'image' : request.type === 'file' ? 'file' : 'voice',
     to: request.to,
     msg: request.filePath
   }

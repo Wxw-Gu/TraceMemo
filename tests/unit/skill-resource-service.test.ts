@@ -7,6 +7,7 @@ import {
   getSkillCandidates,
   parseSkillFrontmatter,
   readSkillDocument,
+  resolveMusicFinderSkillBundle,
   resolveSkillResourceStatus
 } from '../../src/main/services/skill-resource-service'
 
@@ -211,5 +212,20 @@ describe('SKILL.md frontmatter contract', () => {
       version: declared![1],
       filePath: skillPath
     })
+  })
+
+  it('resolves the bundled wechat-music-finder skill and its search script', () => {
+    const workspace = resolve(__dirname, '../..')
+    const bundle = resolveMusicFinderSkillBundle({
+      appPath: workspace,
+      cwd: workspace,
+      resourcesPath: join(workspace, 'node_modules', 'electron', 'resources'),
+      execPath: join(workspace, 'node_modules', 'electron', 'electron.exe'),
+      packaged: false
+    })
+    expect(bundle).not.toBeNull()
+    expect(bundle?.name).toBe('wechat-music-finder')
+    expect(bundle?.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(bundle?.files.map((item) => item.path)).toEqual(['SKILL.md', 'scripts/search_music.py'])
   })
 })

@@ -257,7 +257,7 @@ export function deriveMacWechatSenderStatus({
   }
 
   const runtimeCapabilities = new Set(manifest.capabilities)
-  const supportsCapability = (name: 'text' | 'image' | 'voice' | 'file'): boolean => {
+  const supportsCapability = (name: 'text' | 'image' | 'voice' | 'file' | 'music'): boolean => {
     if (manifest.capabilitiesByVersion) return versionCapabilities?.[name] === 'verified'
     return runtimeCapabilities.has(name)
   }
@@ -277,6 +277,10 @@ export function deriveMacWechatSenderStatus({
   const canSendFile =
     bindingReady &&
     supportsCapability('file') &&
+    versionCapabilities?.textMechanism === 'tm-message-source-send'
+  const canSendMusic =
+    bindingReady &&
+    supportsCapability('music') &&
     versionCapabilities?.textMechanism === 'tm-message-source-send'
   const sessionAttached = identityMatches && (binding?.sessionAttached ?? false)
   const scriptLoaded = identityMatches && (binding?.scriptLoaded ?? false)
@@ -301,12 +305,14 @@ export function deriveMacWechatSenderStatus({
     imageHookInstalled: identityMatches && (binding?.canSendImage ?? false),
     imageHookReady: identityMatches && (binding?.canSendImage ?? false),
     messageListenerReady: scriptLoaded,
-    canSend: canSendText || canSendImage || canSendVoice || canSendVideo || canSendFile,
+    canSend:
+      canSendText || canSendImage || canSendVoice || canSendVideo || canSendFile || canSendMusic,
     canSendText,
     canSendImage,
     canSendVoice,
     canSendVideo,
     canSendFile,
+    canSendMusic,
     message,
     error: state === 'error' ? message : undefined
   }

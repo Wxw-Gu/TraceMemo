@@ -2510,7 +2510,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       request.type === 'text' ||
       request.type === 'image' ||
       request.type === 'video' ||
-      request.type === 'file'
+      request.type === 'file' ||
+      request.type === 'music'
     ) {
       const to = String(request.to || '').trim()
       const recipient = {
@@ -2546,7 +2547,9 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
               ? 'manual_video'
               : request.type === 'file'
                 ? 'manual_file'
-                : 'manual_image',
+                : request.type === 'music'
+                  ? 'manual_music'
+                  : 'manual_image',
         triggerType: 'user',
         recipient,
         content:
@@ -2564,7 +2567,19 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
                     path: String(request.filePath || ''),
                     ...(request.fileName ? { name: request.fileName } : {})
                   }
-                : { type: 'image', path: String(request.filePath || '') }
+                : request.type === 'music'
+                  ? {
+                      type: 'music',
+                      title: String(request.title || ''),
+                      url: String(request.url || ''),
+                      ...(request.dataurl ? { dataurl: request.dataurl } : {}),
+                      ...(request.lowdataurl ? { lowdataurl: request.lowdataurl } : {}),
+                      ...(request.des ? { des: request.des } : {}),
+                      ...(request.albumUrl ? { albumUrl: request.albumUrl } : {}),
+                      ...(request.lyric ? { lyric: request.lyric } : {}),
+                      ...(request.appid ? { appid: request.appid } : {})
+                    }
+                  : { type: 'image', path: String(request.filePath || '') }
       })
       // 返回契约保持 `PersonalWechatSendResult`，界面判读不用改。
       return toPersonalWechatSendResult(action, await currentPersonalWechatSenderStatus())

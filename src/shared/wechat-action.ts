@@ -78,6 +78,17 @@ export type WechatActionContent =
   | { type: 'video'; path: string }
   | { type: 'voice'; path: string }
   | { type: 'file'; path: string; name?: string }
+  | {
+      type: 'music'
+      title: string
+      url: string
+      dataurl?: string
+      lowdataurl?: string
+      des?: string
+      albumUrl?: string
+      lyric?: string
+      appid?: string
+    }
 
 export interface WechatActionRequest {
   /** 可选的操作编号；未提供时会自动生成。 */

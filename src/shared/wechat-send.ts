@@ -19,7 +19,7 @@ export type WechatSendTransport = 'personal' | 'ilink'
  * 3. `PersonalWechatSendCapability.capabilities` 与各平台的 `send*` 分支；
  * 4. `tests/integration/wechat-send-api.test.ts` 增加该类型的请求形状断言。
  */
-export const WECHAT_SEND_TYPES = ['text', 'image', 'voice', 'file'] as const
+export const WECHAT_SEND_TYPES = ['text', 'image', 'voice', 'file', 'music'] as const
 export type WechatSendType = (typeof WECHAT_SEND_TYPES)[number]
 
 /**
@@ -82,7 +82,7 @@ export interface WechatSendLogEntry {
 
 export const MAX_SEND_PREVIEW_LENGTH = 200
 
-const SUPPORTED_TYPES: ReadonlySet<string> = new Set(['text', 'image', 'voice', 'file'])
+const SUPPORTED_TYPES: ReadonlySet<string> = new Set(WECHAT_SEND_TYPES)
 
 function asTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -95,7 +95,7 @@ function asTrimmedString(value: unknown): string {
 export function buildSendPreview(msg: string, type: WechatSendType): string {
   const raw = String(msg ?? '')
   let preview = raw
-  if (type !== 'text') {
+  if (type !== 'text' && type !== 'music') {
     preview = filenameOf(raw)
   }
   const normalized = preview.replace(/\s+/g, ' ').trim()

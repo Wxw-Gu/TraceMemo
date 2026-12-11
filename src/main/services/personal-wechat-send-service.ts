@@ -678,6 +678,9 @@ export function buildWindowsWechatRequest(
       body: { toWxid: target, type: 'file', msg: String(request.filePath || '').trim() }
     }
   }
+  if (request.type === 'music') {
+    throw new Error('Windows 个人微信发送组件暂不支持音乐卡片')
+  }
 
   const fromId = String(request.fromId || '').trim()
   const filePath = String(options.filePath || request.filePath || '').trim()
@@ -717,6 +720,7 @@ function windowsStatusBase(host = windowsHookHost() || ''): PersonalWechatSender
     canSendVoice: false,
     canSendVideo: false,
     canSendFile: false,
+    canSendMusic: false,
     message: '正在检查 Windows 微信消息接口'
   }
 }
@@ -881,6 +885,7 @@ export class PersonalWechatSendService {
       if (request.type === 'voice') return this.sendMacVoice(request)
       if (request.type === 'video') return this.sendMacVideo(request)
       if (request.type === 'file') return this.sendMacFile(request)
+      if (request.type === 'music') return this.sendMacMusic(request)
     }
     return {
       success: false,
@@ -985,6 +990,7 @@ export class PersonalWechatSendService {
         canSendVoice: true,
         canSendVideo: true,
         canSendFile: true,
+        canSendMusic: true,
         message: '微信发送能力已连接，可以发送消息'
       }
     } catch (error) {
@@ -1253,6 +1259,49 @@ export class PersonalWechatSendService {
     }
   }
 
+  private async sendMacMusic(
+    request: Extract<PersonalWechatSendRequest, { type: 'music' }>
+  ): Promise<PersonalWechatSendResult> {
+    const status = await this.ensureMacSenderReady()
+    if (!status.canSendMusic) {
+      return {
+        success: false,
+        status,
+        error: status.message || '当前微信发送组件不支持音乐卡片，请升级后重试'
+      }
+    }
+    const title = String(request.title || '').trim()
+    const url = String(request.url || '').trim()
+    const dataurl = String(request.dataurl || '').trim() || url
+    const shareUrl = url || dataurl
+    if (!title || !shareUrl) {
+      return { success: false, status, error: '音乐卡片缺少 title 或 url/dataurl' }
+    }
+    const payload: Record<string, unknown> = {
+      to: request.to,
+      type: 'music',
+      title,
+      url: shareUrl,
+      dataurl,
+      lowdataurl: String(request.lowdataurl || '').trim() || dataurl
+    }
+    const des = String(request.des || '').trim()
+    const albumUrl = String(request.albumUrl || '').trim()
+    const lyric = String(request.lyric || '').trim()
+    const appid = String(request.appid || '').trim()
+    if (des) payload.des = des
+    if (albumUrl) payload.album_url = albumUrl
+    if (lyric) payload.lyric = lyric
+    if (appid) payload.appid = appid
+
+    const result = await this.postMacHost('/sendMsg', payload, 45_000)
+    const latest = await this.resolveMacCurrentStatus()
+    if (!result?.ok) {
+      return { success: false, status: latest, error: result?.message || '音乐卡片发送失败' }
+    }
+    return { success: true, status: latest }
+  }
+
   private async sendMacImage(
     request: Extract<PersonalWechatSendRequest, { type: 'image' }>
   ): Promise<PersonalWechatSendResult> {
@@ -1429,6 +1478,10 @@ export class PersonalWechatSendService {
     if (!to) {
       const status = await this.getWindowsStatus()
       return { success: false, status, error: '接收者不能为空' }
+    }
+    if (request.type === 'music') {
+      const status = await this.getWindowsStatus()
+      return { success: false, status, error: 'Windows 个人微信发送组件暂不支持音乐卡片' }
     }
     if (request.type === 'text') {
       const text = String(request.text || '').trim()

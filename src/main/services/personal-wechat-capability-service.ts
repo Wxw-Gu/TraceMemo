@@ -38,7 +38,8 @@ export class PersonalWechatCapabilityService {
       image: Boolean(senderStatus.canSendImage),
       voice: Boolean(senderStatus.canSendVoice),
       video: Boolean(senderStatus.canSendVideo),
-      file: Boolean(senderStatus.canSendFile)
+      file: Boolean(senderStatus.canSendFile),
+      music: Boolean(senderStatus.canSendMusic)
     }
     const status = this.mapState(senderStatus)
     const ready = status === 'ready'
