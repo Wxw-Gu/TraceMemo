@@ -108,6 +108,12 @@ interface ContactLoadOptions {
 const MAC_KEY_FAQ_URL = 'https://github.com/Wxw-Gu/TraceMemo/blob/main/docs/mac-disable-sip.md'
 const FIRST_USE_WELCOME_SEEN_KEY = 'wxe_first_use_welcome_seen'
 const MESSAGE_MONITOR_DEBOUNCE_MS = 350
+/**
+ * native monitor 未挂上时 `wcdb-change` 永不触发，只能靠轮询兜底。
+ * 间隔取值：会话页只读最新 20 条，可以密一点；会话列表要重读全部摘要，必须更稀。
+ */
+const MESSAGE_MONITOR_FALLBACK_POLL_MS = 10_000
+const CONTACT_MONITOR_FALLBACK_POLL_MS = 30_000
 const INITIAL_MESSAGE_COUNT = 20
 const MESSAGE_PAGE_SIZE = 100
 const MESSAGE_PREFETCH_COUNT = INITIAL_MESSAGE_COUNT + MESSAGE_PAGE_SIZE
@@ -1461,7 +1467,7 @@ function App(): React.ReactElement {
   }
 
   React.useEffect(() => {
-    if (!isAuthenticated || !selectedContact || !isNativeMonitorActive) return
+    if (!isAuthenticated || !isDatabaseConnected || !selectedContact) return
 
     let disposed = false
     let refreshTimer: number | null = null
@@ -1522,13 +1528,23 @@ function App(): React.ReactElement {
       }, MESSAGE_MONITOR_DEBOUNCE_MS)
     })
 
+    // monitor 未挂上时事件永不触发，这里是唯一的自动刷新来源。
+    const fallbackTimer = isNativeMonitorActive
+      ? null
+      : window.setInterval(() => {
+          if (document.visibilityState === 'hidden') return
+          void refreshCurrentConversation()
+        }, MESSAGE_MONITOR_FALLBACK_POLL_MS)
+
     return () => {
       disposed = true
       if (refreshTimer) window.clearTimeout(refreshTimer)
+      if (fallbackTimer) window.clearInterval(fallbackTimer)
       unsubscribe()
     }
   }, [
     isAuthenticated,
+    isDatabaseConnected,
     isNativeMonitorActive,
     selectedContact,
     logGroupSnapshot,
@@ -1537,7 +1553,7 @@ function App(): React.ReactElement {
   ])
 
   React.useEffect(() => {
-    if (!isAuthenticated || !isNativeMonitorActive) return
+    if (!isAuthenticated || !isDatabaseConnected) return
 
     let disposed = false
     let refreshTimer: number | null = null
@@ -1585,12 +1601,21 @@ function App(): React.ReactElement {
       scheduleContactRefresh()
     })
 
+    // monitor 未挂上时事件永不触发；列表重读全量摘要，间隔必须比会话页更稀。
+    const fallbackTimer = isNativeMonitorActive
+      ? null
+      : window.setInterval(() => {
+          if (document.visibilityState === 'hidden') return
+          void refreshContactList()
+        }, CONTACT_MONITOR_FALLBACK_POLL_MS)
+
     return () => {
       disposed = true
       if (refreshTimer) window.clearTimeout(refreshTimer)
+      if (fallbackTimer) window.clearInterval(fallbackTimer)
       unsubscribe()
     }
-  }, [isAuthenticated, isNativeMonitorActive])
+  }, [isAuthenticated, isDatabaseConnected, isNativeMonitorActive])
 
   const handleSearchContacts = (keyword: string): void => {
     contactSearchTermRef.current = keyword
