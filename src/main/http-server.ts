@@ -647,6 +647,16 @@ const WECHAT_SEND_MAX_IDEMPOTENCY_KEY_LENGTH = 200
 const WECHAT_SEND_CONTENT_TYPES = WECHAT_SEND_TYPES
 type WechatSendContentType = WechatSendType
 
+// 类型名必须查表：三元链每漏一个类型，报错文案就会与实际请求的类型对不上。
+const WECHAT_SEND_TYPE_LABELS: Record<string, string> = {
+  text: '文字',
+  image: '图片',
+  voice: '语音',
+  video: '视频',
+  file: '文件',
+  music: '音乐'
+}
+
 interface WechatSendApiDependencies {
   getCapability: () => Promise<PersonalWechatSendCapability>
   execute: (request: WechatActionRequest) => Promise<WechatActionResult>
@@ -962,14 +972,7 @@ function createWechatSendRoute(
     }
     const contentType = parsed.content.type
     if (!capability.capabilities[contentType]) {
-      const label =
-        contentType === 'text'
-          ? '文字'
-          : contentType === 'image'
-            ? '图片'
-            : contentType === 'file'
-              ? '文件'
-              : '语音'
+      const label = WECHAT_SEND_TYPE_LABELS[contentType] ?? contentType
       return sendWechatSendError(res, 503, 'SEND_NOT_READY', `当前微信发送能力不支持发送${label}`, {
         capabilityStatus: capability.status,
         capabilities: capability.capabilities

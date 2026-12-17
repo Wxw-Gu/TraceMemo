@@ -64,7 +64,7 @@ function capabilityOf(
     supported: true,
     ready: true,
     status: 'ready',
-    capabilities: { text: true, image: true, voice: true, file: true, music: true },
+    capabilities: { text: true, image: true, voice: true, video: true, file: true, music: true },
     senderStatus: {} as PersonalWechatSendCapability['senderStatus'],
     message: '可以发送',
     ...overrides
@@ -186,6 +186,39 @@ describe('POST /api/v1/wechat/send', () => {
     const response = await post({ to: 'filehelper', type: 'file' })
     expect(response.status).toBe(400)
     expect((await response.json()).errorCode).toBe('INVALID_REQUEST')
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('type=video 时接受 filePath 并按 video 动作投递', async () => {
+    const filePath = path.join(root, 'demo.mp4')
+    await fs.writeFile(filePath, 'fake-mp4')
+
+    const response = await post({ to: 'filehelper', type: 'video', filePath })
+    expect(response.status).toBe(200)
+    expect((await response.json()).success).toBe(true)
+
+    const action = lastAction()
+    expect(action.purpose).toBe('api_video')
+    expect(action.content).toEqual({ type: 'video', path: filePath })
+  })
+
+  it('type=video 缺少 filePath 时返回 400，不进入投递', async () => {
+    const response = await post({ to: 'filehelper', type: 'video' })
+    expect(response.status).toBe(400)
+    expect((await response.json()).errorCode).toBe('INVALID_REQUEST')
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('type=video 能力缺失时返回 503 且文案是「视频」', async () => {
+    capability = capabilityOf({
+      capabilities: { text: true, image: true, voice: true, file: true, music: true }
+    })
+    const filePath = path.join(root, 'demo.mp4')
+    await fs.writeFile(filePath, 'fake-mp4')
+
+    const response = await post({ to: 'filehelper', type: 'video', filePath })
+    expect(response.status).toBe(503)
+    expect((await response.json()).error).toContain('视频')
     expect(execute).not.toHaveBeenCalled()
   })
 
