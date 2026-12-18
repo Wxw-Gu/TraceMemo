@@ -550,11 +550,18 @@ async function queryConversationMessages(
   if (!contact?.md5) throw new ExtensionError('DATABASE_NOT_READY', '找不到该会话或数据库未连接')
   const startMs = request.startTime ?? Date.now() - 86_400_000
   const endMs = request.endTime ?? Date.now()
+  const canPushdownLimit =
+    typeof request.limit === 'number' &&
+    Number.isFinite(request.limit) &&
+    request.limit > 0 &&
+    request.order !== 'asc' &&
+    !request.cursor &&
+    (!request.types || request.types.length === 0)
   const rawMessages = await listMessagesAsync(
     contact.md5,
     Math.floor(startMs / 1000),
     Math.ceil(endMs / 1000),
-    undefined,
+    canPushdownLimit ? { limit: Math.floor(request.limit!) + 1 } : undefined,
     '',
     'unknown'
   )
