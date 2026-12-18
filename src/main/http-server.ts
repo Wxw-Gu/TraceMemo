@@ -500,6 +500,16 @@ const routes: Record<string, RouteHandler> = {
     const timeParam = url.searchParams.get('time')
     const startParam = url.searchParams.get('startTime')
     const endParam = url.searchParams.get('endTime')
+    const limitParam = url.searchParams.get('limit')
+
+    let limit: number | undefined
+    if (limitParam !== null && limitParam.trim() !== '') {
+      const parsedLimit = Number(limitParam)
+      if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
+        return sendError(res, 400, '参数 limit 必须是正整数')
+      }
+      limit = Math.min(Math.floor(parsedLimit), 5000)
+    }
 
     let startTime: number | undefined
     let endTime: number | undefined
@@ -524,12 +534,18 @@ const routes: Record<string, RouteHandler> = {
       resolved.md5,
       startTime,
       endTime,
-      undefined,
+      limit !== undefined ? { limit } : undefined,
       String(res.getHeader('X-Request-Id') || '')
     )
     sendJson(res, 200, {
       contact: resolved,
-      query: { talker, time: timeParam, startTime, endTime },
+      query: {
+        talker,
+        time: timeParam,
+        startTime,
+        endTime,
+        ...(limit !== undefined ? { limit } : {})
+      },
       count: messages.length,
       messages: messages.map((message) =>
         sanitizeChatlogMessage(
