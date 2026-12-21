@@ -1503,13 +1503,21 @@ export class Wcdb4Client {
     try {
       const cursorMessages = this.getMessagesByCursor(username, startTime, endTime, maxRows)
       if (cursorMessages && cursorMessages.length > 0) {
+        const tableMessages =
+          maxRows !== undefined && this.wcdbExecQuery
+            ? this.getMessagesByTableScan(username, startTime, endTime, maxRows)
+            : []
         /*
          * 老 recall journal 的合并必须跟开关联动：无条件合并会让「关掉防撤回」失效。
          */
         const recoveredMessages = this.recallJournalEnabled
           ? this.readRecallJournal(username, startTime, endTime)
           : []
-        const mergedMessages = this.mergeMessageRows(cursorMessages, recoveredMessages, maxRows)
+        const mergedMessages = this.mergeMessageRows(
+          this.mergeMessageRows(cursorMessages, tableMessages),
+          recoveredMessages,
+          maxRows
+        )
         console.log(
           `[WCDB4] getMessages cursor ok username=${username} rows=${mergedMessages.length} recovered=${recoveredMessages.length} cost=${Date.now() - startedAt}ms`
         )
@@ -1599,19 +1607,15 @@ export class Wcdb4Client {
     }
 
     // Older pages may live in message shards that the native cursor does not
-    // enumerate. A bounded query must inspect all matching stores so history
-    // cannot silently stop at a shard boundary.
+    // enumerate, and a limited cursor stops after reading maxRows from its first
+    // shard. Inspect all matching stores whenever bounded by endTime or limit.
     let tableMessages: Wcdb4Message[] = []
-    const cursorSatisfiesLimit = maxRows !== undefined && cursorMessages.length >= maxRows
-    const cursorMissingSource =
-      cursorMessages.length > 0 &&
-      cursorMessages.some(
-        (msg) => !msg.raw || !Object.prototype.hasOwnProperty.call(msg.raw, 'source')
-      )
+    const canScanMessageTables = Boolean(this.wcdbGetMessageTableStats && this.wcdbExecQuery)
     let tableScanExecuted = false
     if (
-      (!cursorSatisfiesLimit && (endTime || cursorMessages.length === 0)) ||
-      (Boolean(endTime) && cursorMissingSource)
+      Boolean(endTime) ||
+      cursorMessages.length === 0 ||
+      (maxRows !== undefined && canScanMessageTables)
     ) {
       tableScanExecuted = true
       tableMessages = await this.getMessagesByTableScanAsync(
@@ -1623,7 +1627,7 @@ export class Wcdb4Client {
       )
     }
     wcdbDebugLog(
-      `[${requestId}] WCDB message source decision cursorSatisfiesLimit=${cursorSatisfiesLimit} tableScanExecuted=${tableScanExecuted} cursorRows=${cursorMessages.length} tableRows=${tableMessages.length}`
+      `[${requestId}] WCDB message source decision tableScanExecuted=${tableScanExecuted} cursorRows=${cursorMessages.length} tableRows=${tableMessages.length}`
     )
     const mergeStartedAt = Date.now()
     const recoveredMessages = this.recallJournalEnabled
@@ -1966,7 +1970,7 @@ export class Wcdb4Client {
       try {
         const order = limit ? 'DESC' : 'ASC'
         const rowLimit = limit || 5000
-        const sql = `${this.messageTableSelect(table)}${whereSql} ORDER BY "create_time" ${order} LIMIT ${rowLimit}`
+        const sql = `${this.messageTableSelect(table)}${whereSql} ORDER BY "create_time" ${order}, "local_id" ${order} LIMIT ${rowLimit}`
         const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
           this.wcdbExecQuery!(handle, 'message', table.dbPath, sql, outJson)
         )
@@ -1979,7 +1983,11 @@ export class Wcdb4Client {
       }
     }
 
-    return this.finalizeMessages(username, allRows, startTime, endTime, limit)
+    return this.mergeMessageRows(
+      this.finalizeMessages(username, allRows, startTime, endTime),
+      [],
+      limit
+    )
   }
 
   /**
@@ -2144,7 +2152,8 @@ export class Wcdb4Client {
       }
     }
 
-    const result = this.finalizeMessages(username, allRows, startTime, endTime, limit)
+    const finalized = this.finalizeMessages(username, allRows, startTime, endTime)
+    const result = this.mergeMessageRows(finalized, [], limit)
     wcdbDebugLog(
       `[${requestId}] WCDB table scan end rows=${result.length} cost=${Date.now() - startedAt}ms`
     )
@@ -2923,7 +2932,11 @@ export class Wcdb4Client {
       }
     }
 
-    return this.finalizeMessages(username, allRows, startTime, endTime, limit)
+    return this.mergeMessageRows(
+      this.finalizeMessages(username, allRows, startTime, endTime),
+      [],
+      limit
+    )
   }
 
   /** 分页必须走这里：`finalizeMessages` 的排序与截断作用在整段行集上，对一页调用语义不同。 */
@@ -2980,7 +2993,11 @@ export class Wcdb4Client {
         if (endTime && createTime > endTime) return false
         return true
       })
-      .sort((a, b) => Number(a.msgCreateTime) - Number(b.msgCreateTime))
+      .sort(
+        (a, b) =>
+          Number(a.msgCreateTime || 0) - Number(b.msgCreateTime || 0) ||
+          Number(a.mesLocalID || 0) - Number(b.mesLocalID || 0)
+      )
 
     return limit && sorted.length > limit ? sorted.slice(-limit) : sorted
   }
