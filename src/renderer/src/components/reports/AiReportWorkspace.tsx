@@ -16,7 +16,14 @@ import { ReportRangeSelector } from './ReportRangeSelector'
 import { ReportMemberNameSelector } from './ReportMemberNameSelector'
 import { ReportGroupMemberSelector } from './ReportGroupMemberSelector'
 import { ReportSectionSelector } from './ReportSectionSelector'
-import { ReportTemplateSelector, ReportTemplateSelectionId } from './ReportTemplateSelector'
+import { ReportStrategyPromptPanel } from './ReportStrategyPromptPanel'
+import { ReportThemeSelectorV2 } from './ReportThemeSelectorV2'
+import type { ReportTemplateSelectionId } from './ReportTemplateSelector'
+import type {
+  ReportGenerationConfig,
+  ReportPreset,
+  ReportProtocolVersion
+} from '../../../../shared/report-v2'
 import { Button, Input } from '../ui'
 
 interface AiReportWorkspaceProps {
@@ -53,6 +60,16 @@ interface AiReportWorkspaceProps {
   onMemberNamePreferenceChange: (value: ReportMemberNamePreference) => void
   reportTimeoutSeconds: number
   onReportTimeoutSecondsChange: (value: number) => void
+  protocolVersion: ReportProtocolVersion
+  onProtocolVersionChange: (version: ReportProtocolVersion) => void
+  reportConfig: ReportGenerationConfig
+  onReportConfigChange: (patch: Partial<ReportGenerationConfig>) => void
+  reportPresets: ReportPreset[]
+  boundPresetId?: string
+  onSaveReportPreset: (name: string) => Promise<void>
+  onApplyReportPreset: (preset: ReportPreset) => void
+  onDeleteReportPreset: (presetId: string) => Promise<void>
+  onBindConfigToCurrentGroup: () => Promise<void>
 }
 
 const rangeLabel = (range: SummaryDateRange): string => {
@@ -104,7 +121,17 @@ export function AiReportWorkspace({
   memberNamePreference,
   onMemberNamePreferenceChange,
   reportTimeoutSeconds,
-  onReportTimeoutSecondsChange
+  onReportTimeoutSecondsChange,
+  protocolVersion,
+  onProtocolVersionChange,
+  reportConfig,
+  onReportConfigChange,
+  reportPresets,
+  boundPresetId,
+  onSaveReportPreset,
+  onApplyReportPreset,
+  onDeleteReportPreset,
+  onBindConfigToCurrentGroup
 }: AiReportWorkspaceProps): React.ReactElement {
   const [actionStatus, setActionStatus] = useState('')
   const groupName = sourceContact?.m_nsNickName || sourceContact?.m_nsUsrName || '未选择群聊'
@@ -170,12 +197,40 @@ export function AiReportWorkspace({
           disabled={configDisabled}
           onChange={onSummaryMessageTypesChange}
         />
-        <ReportSectionSelector />
-        <ReportDensitySelector />
-        <ReportTemplateSelector
-          value={templateId}
-          onChange={onTemplateIdChange}
+        <ReportStrategyPromptPanel
+          config={reportConfig}
+          presets={reportPresets}
+          currentGroupId={sourceContact?.m_nsUsrName || sourceContact?.md5}
+          currentGroupName={groupName}
+          boundPresetId={boundPresetId}
           disabled={configDisabled}
+          onConfigChange={onReportConfigChange}
+          onSavePreset={onSaveReportPreset}
+          onApplyPreset={onApplyReportPreset}
+          onDeletePreset={onDeleteReportPreset}
+          onBindToCurrentGroup={onBindConfigToCurrentGroup}
+        />
+        <ReportSectionSelector
+          strategyId={reportConfig.strategyId}
+          moduleMode={reportConfig.moduleMode}
+          modules={reportConfig.modules}
+          disabled={configDisabled}
+          onModuleModeChange={(moduleMode) => onReportConfigChange({ moduleMode })}
+          onModulesChange={(modules) => onReportConfigChange({ modules })}
+        />
+        <ReportDensitySelector
+          value={reportConfig.density}
+          disabled={configDisabled}
+          onChange={(density) => onReportConfigChange({ density })}
+        />
+        <ReportThemeSelectorV2
+          protocolVersion={protocolVersion}
+          themeId={reportConfig.themeId}
+          legacyTemplateId={templateId}
+          disabled={configDisabled}
+          onProtocolVersionChange={onProtocolVersionChange}
+          onThemeIdChange={(themeId) => onReportConfigChange({ themeId })}
+          onLegacyTemplateIdChange={onTemplateIdChange}
         />
         <ReportMemberNameSelector
           value={memberNamePreference}

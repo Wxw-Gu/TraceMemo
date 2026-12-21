@@ -13,11 +13,13 @@ import type {
 } from '../../shared/ai-provider'
 import { AppPage } from './components/layout/navigation'
 import { AiReportWorkspace } from './components/reports/AiReportWorkspace'
+import { ReportDigestTimelineView } from './components/reports/ReportDigestTimelineView'
 import { ReportHistorySidebar } from './components/reports/ReportHistorySidebar'
 import { ReportInfoPanel } from './components/reports/ReportInfoPanel'
 import { ReportSourceSidebar } from './components/reports/ReportSourceSidebar'
 import { ReportTaskStatusPanel } from './components/reports/ReportTaskStatusPanel'
 import { ReportViewer } from './components/reports/ReportViewer'
+import type { ReportV2ThemeId } from '../../shared/report-v2'
 import { ReportTemplateMarketWorkspace } from './components/reports/ReportTemplateMarketWorkspace'
 import { contactDisplayName } from './components/reports/types'
 import type { GeneratedReportRecord, ReportWorkspaceView } from './components/reports/types'
@@ -293,7 +295,7 @@ function App(): React.ReactElement {
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('account-database')
   const [reportSourceContact, setReportSourceContact] = useState<Contact | null>(null)
   const [reportWorkspaceView, setReportWorkspaceView] = useState<ReportWorkspaceView>('result')
-  const [reportSection, setReportSection] = useState<'today' | 'market'>('today')
+  const [reportSection, setReportSection] = useState<'timeline' | 'today' | 'market'>('timeline')
   const [generatedReports, setGeneratedReports] = useState<GeneratedReportRecord[]>([])
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
   const [latestGeneratedReportId, setLatestGeneratedReportId] = useState<string | null>(null)
@@ -1775,6 +1777,7 @@ function App(): React.ReactElement {
 
   const openReport = (reportId: string): void => {
     setSelectedReportId(reportId)
+    setReportSection('today')
     setReportWorkspaceView('result')
     setActivePage('report')
   }
@@ -1848,7 +1851,15 @@ function App(): React.ReactElement {
         generationLogs: reportGeneration.generationMetadata.generationLogs,
         reportSnapshot,
         reportMetadata,
-        templateId: reportGeneration.templateId
+        templateId: reportGeneration.templateId,
+        ...(reportGeneration.documentV2
+          ? {
+              schemaVersion: 2 as const,
+              documentV2: reportGeneration.documentV2,
+              digestMeta: reportGeneration.digestMeta || reportGeneration.documentV2.digestMeta,
+              generationConfig: reportGeneration.documentV2.meta.generationConfig
+            }
+          : {})
       })
 
       if (!result.success || !result.record) {
@@ -1872,6 +1883,8 @@ function App(): React.ReactElement {
     aiVisionModelConfig?.modelName,
     reportTextModelConfig.model,
     reportTextModelConfig.modelName,
+    reportGeneration.digestMeta,
+    reportGeneration.documentV2,
     reportGeneration.generatedImage,
     reportGeneration.generationMetadata,
     reportGeneration.phase,
@@ -1903,6 +1916,7 @@ function App(): React.ReactElement {
   }
 
   const openReportConfigure = (): void => {
+    setReportSection('today')
     setReportWorkspaceView('configure')
   }
 
@@ -1911,6 +1925,7 @@ function App(): React.ReactElement {
       const source = contacts.find((contact) => contact.md5 === selectedReport.contactId)
       if (source) setReportSourceContact(source)
     }
+    setReportSection('today')
     setReportWorkspaceView('configure')
   }
 
@@ -1947,6 +1962,35 @@ function App(): React.ReactElement {
         current.map((item) => (item.id === report.id ? updated.record! : item))
       )
       reportGeneration.setTemplateId(templateId)
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  const handleSwitchReportThemeV2 = async (
+    report: GeneratedReportRecord,
+    themeId: ReportV2ThemeId
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (typeof window.api.switchGeneratedReportThemeV2 !== 'function') {
+      return { success: false, error: '当前环境不支持 V2 主题导出同步' }
+    }
+    try {
+      const updated = await withTimeout(
+        window.api.switchGeneratedReportThemeV2({
+          reportId: report.id,
+          themeId
+        }),
+        120_000,
+        '主题重渲染超时，请稍后重试'
+      )
+      if (!updated.success || !updated.record) {
+        return { success: false, error: updated.error || 'V2 主题切换失败' }
+      }
+      setGeneratedReports((current) =>
+        current.map((item) => (item.id === report.id ? updated.record! : item))
+      )
+      reportGeneration.updateReportConfig({ themeId })
       return { success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -2011,11 +2055,32 @@ function App(): React.ReactElement {
         <button
           type="button"
           role="tab"
-          aria-selected={reportSection === 'today'}
-          className={reportSection === 'today' ? 'active' : ''}
-          onClick={() => setReportSection('today')}
+          aria-selected={reportSection === 'timeline'}
+          className={reportSection === 'timeline' ? 'active' : ''}
+          onClick={() => setReportSection('timeline')}
         >
-          今日日报
+          简报时间轴
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={reportSection === 'today' && reportWorkspaceView === 'configure'}
+          className={reportSection === 'today' && reportWorkspaceView === 'configure' ? 'active' : ''}
+          onClick={openReportConfigure}
+        >
+          新建日报
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={reportSection === 'today' && reportWorkspaceView === 'result'}
+          className={reportSection === 'today' && reportWorkspaceView === 'result' ? 'active' : ''}
+          onClick={() => {
+            setReportSection('today')
+            setReportWorkspaceView('result')
+          }}
+        >
+          历史长图库
         </button>
         <button
           type="button"
@@ -2040,6 +2105,16 @@ function App(): React.ReactElement {
             value={reportGeneration.templateId}
             onChange={reportGeneration.setTemplateId}
           />
+        ) : reportSection === 'timeline' ? (
+          <ReportDigestTimelineView
+            reports={generatedReports}
+            onOpenReport={openReport}
+            onCreateReport={openReportConfigure}
+            onOpenGallery={() => {
+              setReportSection('today')
+              setReportWorkspaceView('result')
+            }}
+          />
         ) : reportWorkspaceView === 'result' ? (
           <div className="report-center-page">
             <ReportHistorySidebar
@@ -2062,6 +2137,7 @@ function App(): React.ReactElement {
               onCopyImage={handleCopyReportImage}
               onReveal={handleRevealReport}
               onSwitchTemplate={handleSwitchReportTemplate}
+              onSwitchThemeV2={handleSwitchReportThemeV2}
               sendTarget={selectedReportContact}
               onOpenPersonalWechatSettings={openWechatSendSettings}
             />
@@ -2121,6 +2197,16 @@ function App(): React.ReactElement {
               onMemberNamePreferenceChange={reportGeneration.setMemberNamePreference}
               reportTimeoutSeconds={reportGeneration.reportTimeoutSeconds}
               onReportTimeoutSecondsChange={reportGeneration.setReportTimeoutSeconds}
+              protocolVersion={reportGeneration.protocolVersion}
+              onProtocolVersionChange={reportGeneration.setProtocolVersion}
+              reportConfig={reportGeneration.reportConfig}
+              onReportConfigChange={reportGeneration.updateReportConfig}
+              reportPresets={reportGeneration.reportPresets}
+              boundPresetId={reportGeneration.boundPresetId}
+              onSaveReportPreset={reportGeneration.saveReportPreset}
+              onApplyReportPreset={reportGeneration.applyReportPreset}
+              onDeleteReportPreset={reportGeneration.deleteReportPreset}
+              onBindConfigToCurrentGroup={reportGeneration.bindConfigToCurrentGroup}
             />
             <ReportTaskStatusPanel
               phase={reportGeneration.phase}

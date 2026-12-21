@@ -448,7 +448,11 @@ export class AutomationActionRunner {
       reportStep.startedAt = this.now()
       let result: AgentGroupReportResult
       try {
-        result = await this.generateReport({ group: input.conversationId, range: 'today' })
+        result = await this.generateReport({
+          group: input.conversationId,
+          range: 'today',
+          triggerSource: 'automation'
+        })
       } catch (error) {
         result = {
           success: false,
@@ -628,7 +632,8 @@ export class AutomationActionRunner {
         messageTypes: input.config.report.messageTypes,
         templateId: input.config.report.templateId,
         memberNameMode: input.config.report.memberNameMode,
-        timeoutSeconds: input.config.report.timeoutSeconds
+        timeoutSeconds: input.config.report.timeoutSeconds,
+        triggerSource: 'scheduled'
       })
     } catch (error) {
       generated = {

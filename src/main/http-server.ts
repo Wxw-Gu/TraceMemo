@@ -589,7 +589,13 @@ const routes: Record<string, RouteHandler> = {
   '/api/v1/agent/group-report': withMethods(['POST'], async ({ req, res, body }) => {
     if (req.method !== 'POST') return sendError(res, 405, '需要 POST 请求')
     if (!isReady()) return sendError(res, 503, 'TraceMemo 数据库未初始化')
-    let request: { group?: string; range?: 'today' | 'yesterday' | '7days' }
+    let request: {
+      group?: string
+      range?: 'today' | 'yesterday' | '7days'
+      protocolVersion?: 1 | 2
+      presetId?: string
+      skipExport?: boolean
+    }
     try {
       request = JSON.parse(typeof body === 'string' ? body : '{}')
     } catch {
@@ -597,7 +603,10 @@ const routes: Record<string, RouteHandler> = {
     }
     const result = await generateAgentGroupReport({
       group: request.group || '',
-      range: request.range
+      range: request.range,
+      ...(request.protocolVersion === 2 ? { protocolVersion: 2 as const } : {}),
+      ...(request.presetId ? { presetId: request.presetId } : {}),
+      ...(request.skipExport ? { skipExport: true } : {})
     })
     sendJson(res, result.success ? 200 : 400, result)
   }),

@@ -12,6 +12,8 @@ import type {
   UpdateGeneratedReportTemplateResult
 } from '../shared/report-history'
 import type { GroupReportRenderSnapshot } from '../shared/group-report'
+import { adaptV1ReportToV2, type ReportV2ThemeId } from '../shared/report-v2'
+import { exportReportDocumentV2 } from './group-report-service'
 
 const REPORTS_DIR = 'reports'
 
@@ -194,7 +196,11 @@ export async function saveGeneratedReport(
       generationLogs: request.generationLogs,
       reportSnapshot: request.reportSnapshot,
       reportMetadata: request.reportMetadata,
-      templateId: request.templateId
+      templateId: request.templateId,
+      ...(request.schemaVersion ? { schemaVersion: request.schemaVersion } : {}),
+      ...(request.documentV2 ? { documentV2: request.documentV2 } : {}),
+      ...(request.digestMeta ? { digestMeta: request.digestMeta } : {}),
+      ...(request.generationConfig ? { generationConfig: request.generationConfig } : {})
     }
 
     await fs.writeFile(jsonPath, JSON.stringify(record, null, 2), 'utf8')
@@ -360,6 +366,97 @@ export async function deleteGeneratedReport(
       }
     }
     return { success: false, error: '未找到要删除的日报记录' }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 仅使用已有 V2 结构化文档（或 V1 投影）重渲染四套官方主题，零 AI 调用。 */
+export async function updateGeneratedReportThemeV2(request: {
+  reportId: string
+  themeId: ReportV2ThemeId
+  showRepoUrlInFooter?: boolean
+}): Promise<UpdateGeneratedReportTemplateResult> {
+  try {
+    const jsonFiles = await walkJsonFiles(getReportsRoot())
+    for (const jsonPath of jsonFiles) {
+      try {
+        const content = await fs.readFile(jsonPath, 'utf8')
+        const record = JSON.parse(content) as GeneratedReportRecord
+        if (record.id !== request.reportId) continue
+
+        const baseDoc =
+          record.documentV2 ||
+          (record.reportSnapshot && record.reportMetadata
+            ? adaptV1ReportToV2(record.reportSnapshot, record.reportMetadata, {
+                id: record.id,
+                themeId: request.themeId
+              })
+            : null)
+        if (!baseDoc) {
+          return { success: false, error: '当前历史日报未保存结构化内容，无法直接切换主题' }
+        }
+
+        const nextDoc = {
+          ...baseDoc,
+          meta: {
+            ...baseDoc.meta,
+            generationConfig: {
+              ...baseDoc.meta.generationConfig,
+              themeId: request.themeId,
+              ...(typeof request.showRepoUrlInFooter === 'boolean'
+                ? { showRepoUrlInFooter: request.showRepoUrlInFooter }
+                : {})
+            }
+          }
+        }
+
+        const exported = await exportReportDocumentV2(nextDoc, {
+          themeId: request.themeId,
+          showRepoUrlInFooter: nextDoc.meta.generationConfig.showRepoUrlInFooter
+        })
+        if (!exported.success || !exported.htmlPath || !exported.pngPath) {
+          return { success: false, error: exported.error || 'V2 主题重渲染失败' }
+        }
+
+        const directory = path.dirname(jsonPath)
+        const baseName = path.basename(jsonPath, '.json')
+        const htmlPath = record.htmlPath || path.join(directory, `${baseName}.html`)
+        const pngPath = record.pngPath || path.join(directory, `${baseName}.png`)
+        await fs.copyFile(exported.htmlPath, htmlPath)
+        await fs.copyFile(exported.pngPath, pngPath)
+
+        const updated: GeneratedReportRecord = {
+          ...record,
+          schemaVersion: 2,
+          documentV2: nextDoc,
+          digestMeta: nextDoc.digestMeta,
+          generationConfig: nextDoc.meta.generationConfig,
+          htmlPath,
+          pngPath,
+          jsonPath,
+          htmlStatus: 'ready',
+          pngStatus: 'ready',
+          imageSize: await readPngSize(pngPath),
+          fileSize: {
+            html: await readFileSize(htmlPath),
+            png: await readFileSize(pngPath)
+          }
+        }
+        delete updated.generatedImage
+        await fs.writeFile(jsonPath, JSON.stringify(updated, null, 2), 'utf8')
+        return {
+          success: true,
+          record: {
+            ...updated,
+            generatedImage: await readPngAsDataUrl(pngPath)
+          }
+        }
+      } catch (error) {
+        console.warn(`[ReportHistory] skip invalid report record while switching V2 theme: ${jsonPath}`, error)
+      }
+    }
+    return { success: false, error: '未找到要切换主题的日报记录' }
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }

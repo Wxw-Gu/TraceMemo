@@ -37,13 +37,18 @@ import {
   resolveFfmpegExecutable,
   type DecodedImage
 } from './image-decrypt-service'
-import { exportGroupReportSnapshot, extractGroupReportRenderSnapshot } from './group-report-service'
+import {
+  exportGroupReportSnapshot,
+  exportReportDocumentV2,
+  extractGroupReportRenderSnapshot
+} from './group-report-service'
 import {
   deleteGeneratedReport,
   listGeneratedReports,
   prepareGeneratedReportTemplateSwitch,
   saveGeneratedReport,
-  updateGeneratedReportTemplate
+  updateGeneratedReportTemplate,
+  updateGeneratedReportThemeV2
 } from './report-history-service'
 import { reportTemplateService } from './report-template-service'
 import { registerReportTemplateIpc } from './report-template-ipc'
@@ -65,6 +70,12 @@ import { apiTokenStore } from './api-token-store'
 import { ImageKeyConfigService } from './services/image-key-config-service'
 import { AIProviderService } from './services/ai-provider-service'
 import { imageInsightService } from './services/image-insight-service'
+import { reportConfigStore } from './services/report-config-store'
+import { reportGenerationEngine } from './services/report-generation-engine'
+import type {
+  ReportEngineGenerateRequest,
+  ReportGenerationConfig
+} from '../shared/report-v2'
 import { systemOcrService } from './services/system-ocr-service'
 import type {
   ImageAnalysisRequest,
@@ -4052,6 +4063,117 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     return deleteGeneratedReport(reportId)
   })
 
+  ipcMain.handle('report:generateEngine', async (event, request: ReportEngineGenerateRequest) => {
+    return reportGenerationEngine.generate(request, {
+      onProgress: (progress) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('report:generationProgress', progress)
+        }
+      }
+    })
+  })
+
+  ipcMain.handle('report:cancelEngine', (_, runId: string) => {
+    return { success: true, cancelled: reportGenerationEngine.cancel(String(runId || '')) }
+  })
+
+  ipcMain.handle(
+    'report:exportV2',
+    async (
+      _,
+      payload: {
+        document: import('../shared/report-v2').ReportDocumentV2
+        themeId?: import('../shared/report-v2').ReportV2ThemeId
+        showRepoUrlInFooter?: boolean
+      }
+    ) => {
+      return exportReportDocumentV2(payload.document, {
+        themeId: payload.themeId,
+        showRepoUrlInFooter: payload.showRepoUrlInFooter
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'report:switchThemeV2',
+    async (
+      _,
+      payload: {
+        reportId: string
+        themeId: import('../shared/report-v2').ReportV2ThemeId
+        showRepoUrlInFooter?: boolean
+      }
+    ) => {
+      return updateGeneratedReportThemeV2(payload)
+    }
+  )
+
+  ipcMain.handle('report:getConfigStore', async () => {
+    try {
+      return { success: true, data: await reportConfigStore.load() }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle(
+    'report:saveLastUsedConfig',
+    async (_, config: Partial<ReportGenerationConfig>) => {
+      try {
+        return { success: true, data: await reportConfigStore.saveLastUsed(config) }
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'report:savePreset',
+    async (
+      _,
+      input: {
+        id?: string
+        name: string
+        description?: string
+        config: Partial<ReportGenerationConfig>
+      }
+    ) => {
+      try {
+        const result = await reportConfigStore.savePreset(input)
+        return { success: true, data: result.store, preset: result.preset }
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle('report:deletePreset', async (_, presetId: string) => {
+    try {
+      return { success: true, data: await reportConfigStore.deletePreset(String(presetId || '')) }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle(
+    'report:setGroupBinding',
+    async (
+      _,
+      input: {
+        groupId: string
+        groupName?: string
+        presetId?: string | null
+        config?: Partial<ReportGenerationConfig> | null
+      }
+    ) => {
+      try {
+        return { success: true, data: await reportConfigStore.setGroupBinding(input) }
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
   ipcMain.handle('wechat-personal:getSendCapability', () => getPersonalWechatSendCapability())
 
   /**
@@ -4395,6 +4517,28 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       decryptImageToBase64: (filePath) =>
         imageDecryptService?.decryptImageToBase64(filePath) ?? null
     }
+  })
+
+  reportGenerationEngine.bind({
+    aiProvider: aiProviderService,
+    imageInsightAdapter: () => imageInsightService,
+    imageDecryptAdapter: () =>
+      imageDecryptService
+        ? {
+            findImageFile: (md5, datName, opts) =>
+              imageDecryptService?.findImageFile(md5, datName, opts) ?? null,
+            decryptImageToBase64: (filePath) =>
+              imageDecryptService?.decryptImageToBase64(filePath) ?? null
+          }
+        : null,
+    voiceAdapter: () =>
+      voiceRecognition
+        ? {
+            getModelStatus: () => voiceRecognition!.getModelStatus(),
+            getTranscriptSnapshot: (ref) => voiceRecognition!.getTranscriptSnapshot(ref),
+            recognize: (ref) => voiceRecognition!.recognize(ref)
+          }
+        : null
   })
 
   // System OCR 是独立的本地 Runtime（不是 AI Provider）：只注入项目统一的 ffmpeg

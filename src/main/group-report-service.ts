@@ -21,6 +21,12 @@ import type { ReportTemplateRef } from '../shared/report-template-package'
 import { injectReportTemplateFragmentContract } from '../shared/report-template-fragment-contract'
 import { reportTemplateService, validateReportTemplateHtml } from './report-template-service'
 import { htmlRenderService } from './services/html-render-service'
+import {
+  getReportV2ThemeDefinition,
+  renderReportDocumentV2Html,
+  type ReportDocumentV2,
+  type ReportV2ThemeId
+} from '../shared/report-v2'
 
 const LEGACY_TEMPLATE_FILES: Record<string, string> = {
   v1: 'mobile_daily_report_v1.html',
@@ -1129,6 +1135,110 @@ export const exportGroupReportSnapshot = async (
       }
     }
   } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+const collectV2AvatarNames = (doc: ReportDocumentV2): string[] => {
+  const names = new Set<string>(doc.meta.heroParticipants || [])
+  doc.facts.topSpeakers.forEach((s) => names.add(s.name))
+  doc.facts.voiceLeaderboard.forEach((v) => names.add(v.sender))
+  for (const block of doc.blocks) {
+    if (block.type === 'topic_discussions') {
+      block.data.topics.forEach((t) => t.participants.forEach((p) => names.add(p)))
+    } else if (block.type === 'important_messages') {
+      block.data.items.forEach((item) => names.add(item.sender))
+    } else if (block.type === 'fun_dialogues') {
+      block.data.quotes.forEach((q) => q.messages.forEach((m) => names.add(m.sender)))
+      block.data.badges?.forEach((b) => names.add(b.owner))
+    } else if (block.type === 'photo_stories') {
+      block.data.items.forEach((item) => names.add(item.sender))
+    } else if (block.type === 'event_timeline') {
+      block.data.events.forEach((ev) => ev.participants?.forEach((p) => names.add(p)))
+    }
+  }
+  return Array.from(names)
+    .map((n) => n.trim())
+    .filter(Boolean)
+}
+
+export const exportReportDocumentV2 = async (
+  doc: ReportDocumentV2,
+  options: { themeId?: ReportV2ThemeId; showRepoUrlInFooter?: boolean } = {}
+): Promise<GroupReportExportResult> => {
+  try {
+    const outputDir =
+      process.env.TRACEMEMO_REPORT_OUTPUT_DIR || path.join(app.getPath('documents'), '微信聊天记录')
+    await fs.ensureDir(outputDir)
+
+    // 复用 V1 头像补齐与 CDN 内联管道，确保 V2 互动预览与长图 PNG 均能稳定展示真实群友头像。
+    doc.evidenceIndex.avatars = doc.evidenceIndex.avatars || {}
+    if (doc.meta.talker) {
+      const contact = resolveMd5(doc.meta.talker)
+      const snapshot = contact ? getGroupSnapshot(contact.md5) : null
+      if (snapshot?.members?.length) {
+        const aliasIndex = buildReportAvatarAliasIndex(snapshot.members)
+        mergeReportAvatars(doc.evidenceIndex.avatars, aliasIndex)
+      }
+    }
+    const avatarNames = collectV2AvatarNames(doc)
+    if (avatarNames.length > 0) {
+      const renderedAvatars = await mapWithConcurrency(
+        avatarNames,
+        AVATAR_FETCH_CONCURRENCY,
+        async (name) => {
+          const existing = doc.evidenceIndex.avatars[name]
+          const embedded = await embedAvatar(existing, name)
+          return [name, embedded] as const
+        }
+      )
+      for (const [name, rendered] of renderedAvatars) {
+        doc.evidenceIndex.avatars[name] = rendered.source
+      }
+    }
+
+    const theme = getReportV2ThemeDefinition(options.themeId || doc.meta.generationConfig.themeId)
+    const baseName = `${sanitizeFileName(doc.meta.groupName)}日报_${doc.meta.reportDate}_${sanitizeFileName(theme.name)}`
+    const htmlPath = path.join(outputDir, `${baseName}.html`)
+    const pngPath = path.join(outputDir, `${baseName}.png`)
+
+    const htmlStartedAt = new Date()
+    const html = renderReportDocumentV2Html(doc, {
+      themeId: theme.id,
+      showRepoUrlInFooter: options.showRepoUrlInFooter
+    })
+    await fs.writeFile(htmlPath, html, 'utf8')
+    const htmlEndedAt = new Date()
+
+    const pngStartedAt = new Date()
+    const imageDataUrl = await captureFullPage(htmlPath, pngPath, undefined, {
+      captureWidth: theme.captureWidth,
+      maxCaptureWidth: theme.maxCaptureWidth,
+      maxCaptureHeight: 24000
+    })
+    const pngEndedAt = new Date()
+
+    return {
+      success: true,
+      htmlPath,
+      pngPath,
+      imageDataUrl,
+      exportTimings: {
+        html: {
+          startedAt: htmlStartedAt.toISOString(),
+          endedAt: htmlEndedAt.toISOString(),
+          duration: htmlEndedAt.getTime() - htmlStartedAt.getTime()
+        },
+        png: {
+          startedAt: pngStartedAt.toISOString(),
+          endedAt: pngEndedAt.toISOString(),
+          duration: pngEndedAt.getTime() - pngStartedAt.getTime()
+        }
+      },
+      warnings: doc.meta.warnings?.length ? doc.meta.warnings : undefined
+    }
+  } catch (error) {
+    console.error('[GroupReport] V2 export failed:', error)
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
