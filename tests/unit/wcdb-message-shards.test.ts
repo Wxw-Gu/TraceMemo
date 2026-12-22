@@ -1,5 +1,6 @@
 import fs from 'fs-extra'
 import crypto from 'crypto'
+import { DatabaseSync } from 'node:sqlite'
 import os from 'os'
 import path from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -283,5 +284,209 @@ describe('WCDB message shard pagination', () => {
 
     expect(normalize({ local_id: 1, create_time: 1800000001, mesDes: 0 }).mesDes).toBe(0)
     expect(normalize({ local_id: 2, create_time: 1800000002, mesDes: 1 }).mesDes).toBe(1)
+  })
+
+  it('matches slicing an unlimited query across real multi-shard SQLite databases even when cursor satisfies limit from an older shard', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wxe-real-multishard-'))
+    temporaryDirectories.push(root)
+    const dbStoragePath = path.join(root, 'db_storage')
+    const messageRoot = path.join(dbStoragePath, 'message')
+    fs.ensureDirSync(messageRoot)
+
+    const username = 'fixture@chatroom'
+    const tableName = `Msg_${crypto.createHash('md5').update(username).digest('hex')}`
+    const shardNames = ['message_0.db', 'message_1.db', 'message_7.db'] as const
+    const dbs = new Map<string, DatabaseSync>()
+
+    type SeedRow = {
+      localId: number
+      serverId: string
+      createTime: number
+      sortSeq: number
+      senderRowId: number
+      content: string
+    }
+
+    const seedShard = (dbPath: string, rows: SeedRow[]): void => {
+      const db = new DatabaseSync(dbPath)
+      dbs.set(dbPath, db)
+      db.exec(`
+        CREATE TABLE "Name2Id" ("user_name" TEXT);
+        INSERT INTO "Name2Id" (rowid, "user_name") VALUES (1, 'wxid_self'), (2, 'wxid_fixture_member');
+        CREATE TABLE "${tableName}" (
+          "local_id" INTEGER PRIMARY KEY,
+          "server_id" TEXT,
+          "local_type" INTEGER,
+          "sort_seq" INTEGER,
+          "real_sender_id" INTEGER,
+          "create_time" INTEGER,
+          "message_content" TEXT,
+          "source" TEXT
+        );
+      `)
+      const stmt = db.prepare(
+        `INSERT INTO "${tableName}" ("local_id", "server_id", "local_type", "sort_seq", "real_sender_id", "create_time", "message_content", "source") VALUES (?, ?, 1, ?, ?, ?, ?, '<msgsource/>')`
+      )
+      for (const item of rows) {
+        stmt.run(
+          item.localId,
+          item.serverId,
+          item.sortSeq,
+          item.senderRowId,
+          item.createTime,
+          item.content
+        )
+      }
+    }
+
+    try {
+      const shard0Path = path.join(messageRoot, shardNames[0])
+      const shard1Path = path.join(messageRoot, shardNames[1])
+      const shard7Path = path.join(messageRoot, shardNames[2])
+
+      // message_0.db: older messages including same-second rows at 1_700_000_105.
+      seedShard(shard0Path, [
+        { localId: 1, serverId: 'srv-001', createTime: 1_700_000_100, sortSeq: 100, senderRowId: 2, content: 's0-1' },
+        { localId: 2, serverId: 'srv-002', createTime: 1_700_000_101, sortSeq: 101, senderRowId: 1, content: 's0-2' },
+        { localId: 3, serverId: 'srv-003', createTime: 1_700_000_102, sortSeq: 102, senderRowId: 2, content: 's0-3' },
+        { localId: 4, serverId: 'srv-004', createTime: 1_700_000_103, sortSeq: 103, senderRowId: 2, content: 's0-4' },
+        { localId: 5, serverId: 'srv-005', createTime: 1_700_000_104, sortSeq: 104, senderRowId: 1, content: 's0-5' },
+        { localId: 6, serverId: 'srv-006', createTime: 1_700_000_105, sortSeq: 105, senderRowId: 2, content: 's0-6' },
+        { localId: 7, serverId: 'srv-007', createTime: 1_700_000_105, sortSeq: 106, senderRowId: 1, content: 's0-7' },
+        { localId: 8, serverId: 'srv-008', createTime: 1_700_000_105, sortSeq: 107, senderRowId: 2, content: 's0-8' },
+        { localId: 9, serverId: 'srv-009', createTime: 1_700_000_106, sortSeq: 108, senderRowId: 2, content: 's0-9' },
+        { localId: 10, serverId: 'srv-010', createTime: 1_700_000_107, sortSeq: 109, senderRowId: 1, content: 's0-10' }
+      ])
+
+      // message_1.db: 2 migrated duplicate rows overlapping shard 0 + middle rows + same-second rows.
+      seedShard(shard1Path, [
+        { localId: 9, serverId: 'srv-009', createTime: 1_700_000_106, sortSeq: 108, senderRowId: 2, content: 's0-9' },
+        { localId: 10, serverId: 'srv-010', createTime: 1_700_000_107, sortSeq: 109, senderRowId: 1, content: 's0-10' },
+        { localId: 101, serverId: 'srv-101', createTime: 1_700_000_200, sortSeq: 201, senderRowId: 2, content: 's1-1' },
+        { localId: 102, serverId: 'srv-102', createTime: 1_700_000_201, sortSeq: 202, senderRowId: 1, content: 's1-2' },
+        { localId: 103, serverId: 'srv-103', createTime: 1_700_000_205, sortSeq: 203, senderRowId: 2, content: 's1-3' },
+        { localId: 104, serverId: 'srv-104', createTime: 1_700_000_205, sortSeq: 204, senderRowId: 2, content: 's1-4' },
+        { localId: 105, serverId: 'srv-105', createTime: 1_700_000_205, sortSeq: 205, senderRowId: 1, content: 's1-5' },
+        { localId: 106, serverId: 'srv-106', createTime: 1_700_000_208, sortSeq: 206, senderRowId: 2, content: 's1-6' }
+      ])
+
+      // message_7.db: 2 migrated duplicate rows overlapping shard 1 + newest rows + same-second rows.
+      seedShard(shard7Path, [
+        { localId: 105, serverId: 'srv-105', createTime: 1_700_000_205, sortSeq: 205, senderRowId: 1, content: 's1-5' },
+        { localId: 106, serverId: 'srv-106', createTime: 1_700_000_208, sortSeq: 206, senderRowId: 2, content: 's1-6' },
+        { localId: 1, serverId: 'srv-701', createTime: 1_700_000_300, sortSeq: 301, senderRowId: 2, content: 's7-1' },
+        { localId: 2, serverId: 'srv-702', createTime: 1_700_000_305, sortSeq: 302, senderRowId: 1, content: 's7-2' },
+        { localId: 3, serverId: 'srv-703', createTime: 1_700_000_305, sortSeq: 303, senderRowId: 2, content: 's7-3' },
+        { localId: 4, serverId: 'srv-704', createTime: 1_700_000_305, sortSeq: 304, senderRowId: 2, content: 's7-4' },
+        { localId: 5, serverId: 'srv-705', createTime: 1_700_000_305, sortSeq: 305, senderRowId: 1, content: 's7-5' },
+        { localId: 6, serverId: 'srv-706', createTime: 1_700_000_306, sortSeq: 306, senderRowId: 2, content: 's7-6' },
+        { localId: 7, serverId: 'srv-707', createTime: 1_700_000_306, sortSeq: 307, senderRowId: 1, content: 's7-7' }
+      ])
+
+      const execSqlOnShard = (_kind: string, dbPath: string, sql: string): Record<string, unknown>[] => {
+        const db = dbs.get(dbPath)
+        if (!db) throw new Error(`unexpected shard path: ${dbPath}`)
+        return db.prepare(sql).all() as Record<string, unknown>[]
+      }
+
+      // Mirror native wcdb_open_message_cursor: iterates shards in file order
+      // (message_0 -> message_1 -> message_7) and stops once limit rows are collected.
+      const runNativeLikeCursor = (
+        clientInstance: Wcdb4Client,
+        startTime?: number,
+        endTime?: number,
+        limit?: number
+      ): Wcdb4Message[] => {
+        const where = [
+          startTime ? `"create_time" >= ${startTime}` : '',
+          endTime ? `"create_time" <= ${endTime}` : ''
+        ].filter(Boolean)
+        const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : ''
+        const order = limit ? 'DESC' : 'ASC'
+        const collected: Record<string, unknown>[] = []
+        for (const shardPath of [shard0Path, shard1Path, shard7Path]) {
+          const remaining = limit ? Math.max(0, limit - collected.length) : 5000
+          if (limit && remaining === 0) break
+          const rows = execSqlOnShard(
+            'message',
+            shardPath,
+            `SELECT m.*, n.user_name AS sender_username FROM "${tableName}" AS m LEFT JOIN "Name2Id" AS n ON n.rowid = m.real_sender_id${whereSql} ORDER BY m."sort_seq" ${order}, m."create_time" ${order}, m."local_id" ${order} LIMIT ${remaining}`
+          )
+          collected.push(...rows)
+          if (limit && collected.length >= limit) break
+        }
+        const finalize = Reflect.get(clientInstance, 'finalizeMessages').bind(clientInstance) as (
+          user: string,
+          rows: Record<string, unknown>[],
+          start?: number,
+          end?: number,
+          max?: number
+        ) => Wcdb4Message[]
+        return finalize(username, collected, startTime, endTime, limit)
+      }
+
+      const asyncQuery = vi.fn((kind: string, dbPath: string, sql: string) =>
+        execSqlOnShard(kind, dbPath, sql)
+      )
+      const syncQuery = vi.fn((_handle: number, kind: string, dbPath: string, sql: string) =>
+        execSqlOnShard(kind, dbPath, sql)
+      )
+
+      const client = Object.assign(Object.create(Wcdb4Client.prototype), {
+        dbStoragePath,
+        accountRoot: path.join(root, 'wxid_self'),
+        wxid: 'wxid_self',
+        displayNameCache: new Map(),
+        avatarCache: new Map(),
+        wcdbGetMessageTableStats: vi.fn(() => []),
+        wcdbExecQuery: asyncQuery,
+        getGroupNicknames: vi.fn(() => new Map()),
+        callJson: vi.fn((call: (handle: number, out: [null]) => unknown) => call(1, [null])),
+        callJsonAsync: vi.fn(async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+          fn(...args)
+        )
+      }) as Wcdb4Client
+
+      Reflect.set(client, 'getMessagesByCursor', (user: string, s?: number, e?: number, l?: number) => {
+        expect(user).toBe(username)
+        return runNativeLikeCursor(client, s, e, l)
+      })
+      Reflect.set(
+        client,
+        'getMessagesByCursorAsync',
+        async (user: string, s?: number, e?: number, l?: number) => {
+          expect(user).toBe(username)
+          return runNativeLikeCursor(client, s, e, l)
+        }
+      )
+
+      const windows: Array<[number | undefined, number | undefined]> = [
+        [undefined, undefined],
+        [undefined, 1_700_000_306],
+        [1_700_000_105, undefined],
+        [1_700_000_105, 1_700_000_305],
+        [1_700_000_100, 1_700_000_208]
+      ]
+
+      for (const [startTime, endTime] of windows) {
+        Reflect.set(client, 'wcdbExecQuery', asyncQuery)
+        const unlimited = await client.getMessagesAsync(username, startTime, endTime)
+        expect(unlimited.length).toBeGreaterThan(0)
+
+        for (const limit of [1, 2, 3, 4, 5, 6, 8, 12, 20, 50]) {
+          Reflect.set(client, 'wcdbExecQuery', asyncQuery)
+          const limitedAsync = await client.getMessagesAsync(username, startTime, endTime, {
+            limit
+          })
+          expect(limitedAsync).toEqual(unlimited.slice(-limit))
+
+          Reflect.set(client, 'wcdbExecQuery', syncQuery)
+          const limitedSync = client.getMessages(username, startTime, endTime, { limit })
+          expect(limitedSync).toEqual(unlimited.slice(-limit))
+        }
+      }
+    } finally {
+      for (const db of dbs.values()) db.close()
+    }
   })
 })

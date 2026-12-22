@@ -379,6 +379,68 @@ describe('Local API authentication', () => {
     }
   })
 
+  it.each(['1.5', '1.0', '0', '-1', '-20', '1e2', '0x10', 'abc', '', '   '])(
+    'rejects non-positive-integer chatlog limit (%s) with HTTP 400',
+    async (rawLimit) => {
+      const handle = await startFixtureServer()
+      const response = await fetch(
+        `${baseUrl(handle)}/api/v1/chatlog?talker=fixture&limit=${encodeURIComponent(rawLimit)}`,
+        {
+          headers: { Authorization: `Bearer ${VALID_TOKEN}` }
+        }
+      )
+      expect(response.status).toBe(400)
+      await expect(response.json()).resolves.toMatchObject({
+        status: 400,
+        error: '参数 limit 必须是正整数'
+      })
+      expect(fixture.readMessages).not.toHaveBeenCalled()
+    }
+  )
+
+  it('rejects duplicate chatlog limit parameters and forwards valid integer limits capped at 5000', async () => {
+    const handle = await startFixtureServer()
+    const headers = { Authorization: `Bearer ${VALID_TOKEN}` }
+
+    const duplicate = await fetch(
+      `${baseUrl(handle)}/api/v1/chatlog?talker=fixture&limit=5&limit=10`,
+      { headers }
+    )
+    expect(duplicate.status).toBe(400)
+    expect(fixture.readMessages).not.toHaveBeenCalled()
+
+    const ok = await fetch(`${baseUrl(handle)}/api/v1/chatlog?talker=fixture&limit=5`, {
+      headers: { ...headers, 'X-Request-Id': 'fixture-limit-5' }
+    })
+    expect(ok.status).toBe(200)
+    await expect(ok.json()).resolves.toMatchObject({
+      query: { talker: 'fixture', limit: 5 }
+    })
+    expect(fixture.readMessages).toHaveBeenCalledWith(
+      'fixture-md5',
+      undefined,
+      undefined,
+      { limit: 5 },
+      'fixture-limit-5'
+    )
+
+    fixture.readMessages.mockClear()
+    const capped = await fetch(`${baseUrl(handle)}/api/v1/chatlog?talker=fixture&limit=9999`, {
+      headers: { ...headers, 'X-Request-Id': 'fixture-limit-capped' }
+    })
+    expect(capped.status).toBe(200)
+    await expect(capped.json()).resolves.toMatchObject({
+      query: { talker: 'fixture', limit: 5000 }
+    })
+    expect(fixture.readMessages).toHaveBeenCalledWith(
+      'fixture-md5',
+      undefined,
+      undefined,
+      { limit: 5000 },
+      'fixture-limit-capped'
+    )
+  })
+
   it('returns a failed chatlog read as an error instead of an empty success', async () => {
     const handle = await startFixtureServer()
     fixture.readMessages.mockRejectedValueOnce(new Error('fixture-shard-read-failed'))

@@ -494,6 +494,23 @@ const routes: Record<string, RouteHandler> = {
     const talker = url.searchParams.get('talker')
     if (!talker) return sendError(res, 400, '缺少必要参数 talker')
 
+    const limitParams = url.searchParams.getAll('limit')
+    let limit: number | undefined
+    if (limitParams.length > 0) {
+      if (limitParams.length > 1) {
+        return sendError(res, 400, '参数 limit 必须是正整数')
+      }
+      const trimmedLimit = limitParams[0].trim()
+      if (!/^[1-9]\d*$/.test(trimmedLimit)) {
+        return sendError(res, 400, '参数 limit 必须是正整数')
+      }
+      const parsedLimit = Number(trimmedLimit)
+      if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+        return sendError(res, 400, '参数 limit 必须是正整数')
+      }
+      limit = Math.min(parsedLimit, 5000)
+    }
+
     const resolved = resolveMd5(talker)
     if (!resolved) return sendError(res, 404, `未找到会话: ${talker}`)
 
@@ -524,12 +541,18 @@ const routes: Record<string, RouteHandler> = {
       resolved.md5,
       startTime,
       endTime,
-      undefined,
+      limit !== undefined ? { limit } : undefined,
       String(res.getHeader('X-Request-Id') || '')
     )
     sendJson(res, 200, {
       contact: resolved,
-      query: { talker, time: timeParam, startTime, endTime },
+      query: {
+        talker,
+        time: timeParam,
+        startTime,
+        endTime,
+        ...(limit !== undefined ? { limit } : {})
+      },
       count: messages.length,
       messages: messages.map((message) =>
         sanitizeChatlogMessage(
