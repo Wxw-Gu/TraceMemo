@@ -143,6 +143,46 @@ describe('VideoAssetService local fallback', () => {
     expect(service.pathForUrl(result.url!)).toBe(join(month, `${targetStem}.mp4`))
   })
 
+  it('does not pair an undownloaded video with an unrelated file matching only thumbnail size and duration', async () => {
+    const { accountRoot, service } = createService()
+    const month = join(accountRoot, 'msg', 'video', '2026-09')
+    mkdirSync(month, { recursive: true })
+    const stem = '1a2b3c4d5e6f708192a3b4c5d6e7f809'
+    writeFileSync(join(month, `${stem}.mp4`), mp4Fixture(2.6, 'unrelated-local-video'))
+    writeFileSync(join(month, `${stem}_thumb.jpg`), jpegFixture(1280, 720))
+
+    const result = await service.resolve(['f'.repeat(32)], {
+      createTime: monthTimestamp(2026, 9),
+      byteLength: 412737,
+      duration: 2,
+      width: 1280,
+      height: 720
+    })
+
+    expect(result).toEqual({ success: false, error: '本地未找到该视频文件' })
+  })
+
+  it('still finds a video by content MD5 when its byte length differs from the message metadata', async () => {
+    const { accountRoot, service } = createService()
+    const month = join(accountRoot, 'msg', 'video', '2026-10')
+    mkdirSync(month, { recursive: true })
+    const content = mp4Fixture(9, 'compressed-variant')
+    const filePath = join(month, `${'3'.repeat(32)}.mp4`)
+    writeFileSync(filePath, content)
+    const contentHash = createHash('md5').update(content).digest('hex')
+
+    const result = await service.resolve([contentHash], {
+      createTime: monthTimestamp(2026, 10),
+      byteLength: content.length + 1000,
+      duration: 9,
+      width: 1280,
+      height: 720
+    })
+
+    expect(result.success).toBe(true)
+    expect(service.pathForUrl(result.url!)).toBe(filePath)
+  })
+
   it('prefers _raw original video over compressed mp4 when both exist', async () => {
     const { accountRoot, service } = createService()
     const month = join(accountRoot, 'msg', 'video', '2026-11')
