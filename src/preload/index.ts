@@ -4,6 +4,11 @@ import type {
   GroupReportExportRequest,
   GroupReportRenderSnapshotExportRequest
 } from '../shared/group-report'
+import type {
+  ReportEngineGenerateRequest,
+  ReportEngineProgressEvent,
+  ReportGenerationConfig
+} from '../shared/report-v2'
 import type { ReportTemplateOperationResult } from '../shared/report-template-package'
 import type { MessagesAroundResult } from '../shared/types'
 import type {
@@ -693,6 +698,41 @@ const api = {
   },
   exportGroupReport: (request: GroupReportExportRequest) =>
     ipcRenderer.invoke('report:export', request),
+  generateReportViaEngine: (request: ReportEngineGenerateRequest) =>
+    ipcRenderer.invoke('report:generateEngine', request),
+  cancelReportGeneration: (runId: string) => ipcRenderer.invoke('report:cancelEngine', runId),
+  exportReportV2: (payload: {
+    document: import('../shared/report-v2').ReportDocumentV2
+    themeId?: import('../shared/report-v2').ReportV2ThemeId
+    showRepoUrlInFooter?: boolean
+  }) => ipcRenderer.invoke('report:exportV2', payload),
+  switchGeneratedReportThemeV2: (payload: {
+    reportId: string
+    themeId: import('../shared/report-v2').ReportV2ThemeId
+    showRepoUrlInFooter?: boolean
+  }) => ipcRenderer.invoke('report:switchThemeV2', payload),
+  onReportGenerationProgress: (callback: (progress: ReportEngineProgressEvent) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, progress: ReportEngineProgressEvent): void =>
+      callback(progress)
+    ipcRenderer.on('report:generationProgress', listener)
+    return () => ipcRenderer.removeListener('report:generationProgress', listener)
+  },
+  getReportConfigStore: () => ipcRenderer.invoke('report:getConfigStore'),
+  saveLastUsedReportConfig: (config: Partial<ReportGenerationConfig>) =>
+    ipcRenderer.invoke('report:saveLastUsedConfig', config),
+  saveReportPreset: (input: {
+    id?: string
+    name: string
+    description?: string
+    config: Partial<ReportGenerationConfig>
+  }) => ipcRenderer.invoke('report:savePreset', input),
+  deleteReportPreset: (presetId: string) => ipcRenderer.invoke('report:deletePreset', presetId),
+  setReportGroupBinding: (input: {
+    groupId: string
+    groupName?: string
+    presetId?: string | null
+    config?: Partial<ReportGenerationConfig> | null
+  }) => ipcRenderer.invoke('report:setGroupBinding', input),
   exportGroupReportSnapshot: (request: GroupReportRenderSnapshotExportRequest) =>
     ipcRenderer.invoke('report:exportSnapshot', request),
   listReportTemplates: () => ipcRenderer.invoke('report-template:list'),

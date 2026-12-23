@@ -266,7 +266,7 @@ class ImageInsightService {
     query: ImageCandidateQuery,
     inputs: ImageCandidateInput[] = []
   ): Promise<ImageCandidate[]> {
-    const limit = Math.min(3, Math.max(0, query.limit ?? 3))
+    const limit = Math.min(6, Math.max(0, query.limit ?? 3))
     const candidates: ImageCandidate[] = []
     console.log('[ImageInsightService] listTopHotImages received %d inputs', inputs.length)
     for (const input of inputs) {

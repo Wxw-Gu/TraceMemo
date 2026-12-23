@@ -19,13 +19,13 @@ export type WechatSendTransport = 'personal' | 'ilink'
  * 3. `PersonalWechatSendCapability.capabilities` 与各平台的 `send*` 分支；
  * 4. `tests/integration/wechat-send-api.test.ts` 增加该类型的请求形状断言。
  */
-export const WECHAT_SEND_TYPES = ['text', 'image', 'voice', 'file', 'music'] as const
+export const WECHAT_SEND_TYPES = ['text', 'image', 'voice', 'video', 'file', 'music'] as const
 export type WechatSendType = (typeof WECHAT_SEND_TYPES)[number]
 
 /**
  * 统一发送请求。
  *
- * - `msg` 是消息主体：text 时就是文本；image / voice / file 时是本地路径或 URL。
+ * - `msg` 是消息主体：text 时就是文本；image / voice / video / file 时是本地路径或 URL。
  * - `context_token` 是 iLink 会话上下文，只在回复对应会话时传递。
  * - `transport` 缺省时按 `context_token` 推断（有 token 即 iLink 会话）。
  */

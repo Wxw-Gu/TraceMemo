@@ -19,8 +19,20 @@ import type {
 import {
   decodeExternalReportTemplateId,
   type ReportTemplateRequestId,
-  type ReportTemplateSelectionId
+  type ReportTemplateSelectionId,
+  type SelectableReportTemplateId
 } from '../../../shared/report-templates'
+import {
+  createDefaultReportGenerationConfig,
+  normalizeReportGenerationConfig,
+  type ReportDigestMeta,
+  type ReportDocumentV2,
+  type ReportEngineProgressEvent,
+  type ReportGenerationConfig,
+  type ReportPreset,
+  type ReportProtocolVersion,
+  type ReportUserConfigStoreData
+} from '../../../shared/report-v2'
 import {
   transcribeVoiceMessages as transcribeReportVoiceMessages,
   type VoiceTranscriptionProgress
@@ -302,6 +314,18 @@ export function useGroupReportGeneration({
   setMemberNamePreference: (value: ReportMemberNamePreference) => void
   reportTimeoutSeconds: number
   setReportTimeoutSeconds: (value: number) => void
+  protocolVersion: ReportProtocolVersion
+  setProtocolVersion: (version: ReportProtocolVersion) => void
+  reportConfig: ReportGenerationConfig
+  updateReportConfig: (patch: Partial<ReportGenerationConfig>) => void
+  reportPresets: ReportPreset[]
+  boundPresetId?: string
+  saveReportPreset: (name: string) => Promise<void>
+  applyReportPreset: (preset: ReportPreset) => void
+  deleteReportPreset: (presetId: string) => Promise<void>
+  bindConfigToCurrentGroup: () => Promise<void>
+  documentV2: ReportDocumentV2 | null
+  digestMeta: ReportDigestMeta | null
 } {
   const [phase, setPhase] = useState<ReportGenerationPhase>('idle')
   const [error, setError] = useState('')
@@ -320,6 +344,13 @@ export function useGroupReportGeneration({
   const [reportPaths, setReportPaths] = useState<ReportPaths | null>(null)
   const [reportSnapshot, setReportSnapshot] = useState<GroupDailyReport | null>(null)
   const [reportMetadata, setReportMetadata] = useState<GroupReportMetadata | null>(null)
+  const [documentV2, setDocumentV2] = useState<ReportDocumentV2 | null>(null)
+  const [digestMeta, setDigestMeta] = useState<ReportDigestMeta | null>(null)
+  const [protocolVersion, setProtocolVersion] = useState<ReportProtocolVersion>(2)
+  const [reportConfig, setReportConfig] = useState<ReportGenerationConfig>(() =>
+    createDefaultReportGenerationConfig('general')
+  )
+  const [configStoreData, setConfigStoreData] = useState<ReportUserConfigStoreData | null>(null)
   const [templateId, setTemplateIdState] = useState<ReportTemplateSelectionId>('v1')
   const [memberNamePreference, setMemberNamePreferenceState] = useState<ReportMemberNamePreference>(
     () => {
@@ -336,6 +367,7 @@ export function useGroupReportGeneration({
   })
   const rangeRequestIdRef = useRef(0)
   const preparedContextRef = useRef<PreparedReportContext | null>(null)
+  const activeRunIdRef = useRef<string | null>(null)
 
   const setMemberNamePreference = useCallback((value: ReportMemberNamePreference): void => {
     localStorage.setItem('group_report_member_name_preference', value)
@@ -349,6 +381,102 @@ export function useGroupReportGeneration({
     localStorage.setItem('group_report_timeout_seconds', String(normalized))
     setReportTimeoutSecondsState(normalized)
   }, [])
+
+  // 启动时加载持久化日报配置与预设列表。
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.api?.getReportConfigStore) return
+    let active = true
+    void window.api
+      .getReportConfigStore()
+      .then((res) => {
+        if (!active || !res.success || !res.data) return
+        setConfigStoreData(res.data)
+        setReportConfig(normalizeReportGenerationConfig(res.data.lastUsed))
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // 切换群聊时自动套用该群已绑定的生成配置或预设。
+  const currentGroupKey = sourceContact?.m_nsUsrName || sourceContact?.md5 || ''
+  useEffect(() => {
+    if (!configStoreData || !currentGroupKey) return
+    const binding = configStoreData.groupBindings[currentGroupKey]
+    if (!binding) return
+    if (binding.presetId) {
+      const preset = configStoreData.presets.find((item) => item.id === binding.presetId)
+      if (preset) {
+        setReportConfig(normalizeReportGenerationConfig(preset.config))
+        return
+      }
+    }
+    if (binding.config) {
+      setReportConfig(normalizeReportGenerationConfig(binding.config))
+    }
+  }, [configStoreData, currentGroupKey])
+
+  const updateReportConfig = useCallback((patch: Partial<ReportGenerationConfig>): void => {
+    setReportConfig((prev) => {
+      const next = normalizeReportGenerationConfig({
+        ...prev,
+        ...patch,
+        mediaAnalysis: patch.mediaAnalysis
+          ? {
+              enableVoiceTranscription:
+                patch.mediaAnalysis.enableVoiceTranscription ??
+                prev.mediaAnalysis?.enableVoiceTranscription ??
+                true,
+              enableImageUnderstanding:
+                patch.mediaAnalysis.enableImageUnderstanding ??
+                prev.mediaAnalysis?.enableImageUnderstanding ??
+                true,
+              maxVoiceCount: patch.mediaAnalysis.maxVoiceCount ?? prev.mediaAnalysis?.maxVoiceCount,
+              maxImageCount: patch.mediaAnalysis.maxImageCount ?? prev.mediaAnalysis?.maxImageCount
+            }
+          : prev.mediaAnalysis
+      })
+      void window.api?.saveLastUsedReportConfig?.(next).then((res) => {
+        if (res?.success && res.data) setConfigStoreData(res.data)
+      })
+      return next
+    })
+  }, [])
+
+  const saveReportPreset = useCallback(
+    async (name: string): Promise<void> => {
+      const res = await window.api?.saveReportPreset?.({ name, config: reportConfig })
+      if (res?.success && res.data) {
+        setConfigStoreData(res.data)
+        if (res.preset) setReportConfig(normalizeReportGenerationConfig(res.preset.config))
+      }
+    },
+    [reportConfig]
+  )
+
+  const applyReportPreset = useCallback((preset: ReportPreset): void => {
+    const next = normalizeReportGenerationConfig(preset.config)
+    setReportConfig(next)
+    void window.api?.saveLastUsedReportConfig?.(next).then((res) => {
+      if (res?.success && res.data) setConfigStoreData(res.data)
+    })
+  }, [])
+
+  const deleteReportPreset = useCallback(async (presetId: string): Promise<void> => {
+    const res = await window.api?.deleteReportPreset?.(presetId)
+    if (res?.success && res.data) setConfigStoreData(res.data)
+  }, [])
+
+  const bindConfigToCurrentGroup = useCallback(async (): Promise<void> => {
+    if (!currentGroupKey) return
+    const res = await window.api?.setReportGroupBinding?.({
+      groupId: currentGroupKey,
+      groupName: sourceContact?.m_nsNickName || currentGroupKey,
+      ...(reportConfig.presetId ? { presetId: reportConfig.presetId } : { config: reportConfig })
+    })
+    if (res?.success && res.data) setConfigStoreData(res.data)
+  }, [currentGroupKey, reportConfig, sourceContact?.m_nsNickName])
 
   const isGenerating =
     phase === 'loadingMessages' ||
@@ -759,6 +887,102 @@ export function useGroupReportGeneration({
     })
 
     try {
+      // 主进程统一生成引擎可用时优先走统一链路，保证与定时/自动化/Agent 共享同一套引擎实现。
+      if (typeof window.api.generateReportViaEngine === 'function') {
+        const runId = crypto.randomUUID()
+        activeRunIdRef.current = runId
+        const externalTemplateRef = decodeExternalReportTemplateId(templateId)
+        const unsubscribe = window.api.onReportGenerationProgress?.(
+          (progress: ReportEngineProgressEvent) => {
+            if (progress.runId !== runId) return
+            if (progress.stage === 'loadingMessages') {
+              currentFailedAt = '读取聊天记录'
+              setPhase('loadingMessages')
+            } else if (progress.stage === 'transcribingVoice') {
+              currentFailedAt = '整理日报输入'
+              setPhase('transcribingVoice')
+            } else if (
+              progress.stage === 'selectingImages' ||
+              progress.stage === 'recognizingImages'
+            ) {
+              currentFailedAt = '整理日报输入'
+              setPhase('preparingInput')
+              setPreparationProgress({
+                stage: progress.stage,
+                label: progress.label,
+                completed: progress.completed,
+                total: progress.total
+              })
+            } else if (
+              progress.stage === 'analyzingSegments' ||
+              progress.stage === 'requestingModel' ||
+              progress.stage === 'repairingJson'
+            ) {
+              currentFailedAt = '调用模型生成内容'
+              setPhase('requestingModel')
+              setPreparationProgress({ stage: 'summarizingInput', label: progress.label })
+            } else if (progress.stage === 'exportingReport') {
+              currentFailedAt = '导出 HTML 与 PNG'
+              setPhase('exportingReport')
+            }
+          }
+        )
+        try {
+          const engineResult = await window.api.generateReportViaEngine({
+            runId,
+            triggerSource: 'manual',
+            group: sourceContact.m_nsUsrName || sourceContact.md5,
+            range: summaryDateRange,
+            messageTypes: summaryMessageTypes,
+            memberNameMode: memberNamePreference,
+            timeoutSeconds: reportTimeoutSeconds,
+            protocolVersion,
+            config: reportConfig,
+            mediaAnalysis: reportConfig.mediaAnalysis,
+            textModel: { providerId: modelConfig.providerId, modelId: modelConfig.model },
+            ...(visionModelConfig
+              ? {
+                  visionModel: {
+                    providerId: visionModelConfig.providerId,
+                    modelId: visionModelConfig.model
+                  }
+                }
+              : {}),
+            ...(externalTemplateRef
+              ? { templateRef: externalTemplateRef }
+              : { templateId: templateId as SelectableReportTemplateId })
+          })
+          if (
+            !engineResult.success ||
+            !engineResult.imageDataUrl ||
+            !engineResult.htmlPath ||
+            !engineResult.pngPath ||
+            !engineResult.reportSnapshot ||
+            !engineResult.reportMetadata
+          ) {
+            throw new Error(engineResult.error || '日报生成失败')
+          }
+          setGeneratedImage(engineResult.imageDataUrl)
+          setReportPaths({ htmlPath: engineResult.htmlPath, pngPath: engineResult.pngPath })
+          setReportSnapshot(engineResult.reportSnapshot)
+          setReportMetadata(engineResult.reportMetadata)
+          setDocumentV2(engineResult.documentV2 || null)
+          setDigestMeta(engineResult.digestMeta || null)
+          setGenerationMetadata({
+            durationMs: engineResult.duration ?? Date.now() - startGenerateTime,
+            modelName: engineResult.modelName || modelConfig.modelName || modelConfig.model,
+            tokenUsage: engineResult.tokenUsage,
+            generationLogs: engineResult.telemetry?.stageLogs || []
+          })
+          setPreparationProgress(null)
+          setPhase('success')
+          return
+        } finally {
+          unsubscribe?.()
+          if (activeRunIdRef.current === runId) activeRunIdRef.current = null
+        }
+      }
+
       currentFailedAt = '读取聊天记录'
       const sourceMessages = await trackStep('读取聊天记录', () => loadRangeMessages(true))
       const selectedTypes = selectedMessageTypeSet(summaryMessageTypes)
@@ -829,6 +1053,9 @@ export function useGroupReportGeneration({
     loadRangeMessages,
     memberNamePreference,
     modelConfig,
+    protocolVersion,
+    reportConfig,
+    reportTimeoutSeconds,
     runPreparedReport,
     sourceContact,
     summaryDateRange,
@@ -929,6 +1156,18 @@ export function useGroupReportGeneration({
     memberNamePreference,
     setMemberNamePreference,
     reportTimeoutSeconds,
-    setReportTimeoutSeconds
+    setReportTimeoutSeconds,
+    protocolVersion,
+    setProtocolVersion,
+    reportConfig,
+    updateReportConfig,
+    reportPresets: configStoreData?.presets || [],
+    boundPresetId: currentGroupKey ? configStoreData?.groupBindings[currentGroupKey]?.presetId : undefined,
+    saveReportPreset,
+    applyReportPreset,
+    deleteReportPreset,
+    bindConfigToCurrentGroup,
+    documentV2,
+    digestMeta
   }
 }

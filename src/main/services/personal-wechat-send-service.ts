@@ -980,17 +980,23 @@ export class PersonalWechatSendService {
           error: typeof result.error === 'string' && result.error.trim() ? result.error.trim() : msg
         }
       }
+      
+      const binding = await requestWindowsHook('/bindingStatus', {}, 8_000, 'GET', host).catch(
+        () => null
+      )
+      const reported = (name: string): boolean =>
+        typeof binding?.[name] === 'boolean' ? (binding[name] as boolean) : false
       return {
         ...base,
         ...connected,
         state: 'online' as const,
         canSend: true,
-        canSendText: true,
-        canSendImage: true,
-        canSendVoice: true,
-        canSendVideo: true,
-        canSendFile: true,
-        canSendMusic: true,
+        canSendText: reported('canSendText'),
+        canSendImage: reported('canSendImage'),
+        canSendVoice: reported('canSendVoice'),
+        canSendVideo: reported('canSendVideo'),
+        canSendFile: reported('canSendFile'),
+        canSendMusic: reported('canSendMusic'),
         message: '微信发送能力已连接，可以发送消息'
       }
     } catch (error) {
