@@ -241,6 +241,12 @@ export class VideoAssetService {
 
     let narrowed = assets
     let appliedCriteria = 0
+    // Every metadata field the message provides must agree with the candidate.
+    // A field with zero matches is a contradiction (e.g. the video was never
+    // downloaded, so no local file has its byte length), not a criterion that
+    // can be silently dropped: dropping it let thumbnail size + duration
+    // alone pair a message with an unrelated video from another conversation.
+    let metadataConsistent = true
     const byteLength = Number(options.byteLength)
     if (byteLength > 0) {
       const matches = narrowed.filter((asset) => {
@@ -253,12 +259,14 @@ export class VideoAssetService {
       if (matches.length > 0) {
         narrowed = matches
         appliedCriteria += 1
+      } else {
+        metadataConsistent = false
       }
     }
 
     const width = Number(options.width)
     const height = Number(options.height)
-    if (width > 0 && height > 0) {
+    if (metadataConsistent && width > 0 && height > 0) {
       const matches = narrowed.filter((asset) => {
         const dimensions = asset.posterPath ? this.readImageDimensions(asset.posterPath) : undefined
         return dimensions?.width === width && dimensions.height === height
@@ -266,11 +274,13 @@ export class VideoAssetService {
       if (matches.length > 0) {
         narrowed = matches
         appliedCriteria += 1
+      } else {
+        metadataConsistent = false
       }
     }
 
     const duration = Number(options.duration)
-    if (duration > 0) {
+    if (metadataConsistent && duration > 0) {
       const matches = narrowed.filter((asset) => {
         const actual = this.readMp4Duration(asset.filePath)
         return actual !== undefined && Math.abs(actual - duration) <= 1.5
@@ -278,12 +288,14 @@ export class VideoAssetService {
       if (matches.length > 0) {
         narrowed = matches
         appliedCriteria += 1
+      } else {
+        metadataConsistent = false
       }
     }
 
-    if (appliedCriteria >= 2 && narrowed.length === 1) return narrowed[0]
+    if (metadataConsistent && appliedCriteria >= 2 && narrowed.length === 1) return narrowed[0]
 
-    const hashPool = narrowed.length > 0 ? narrowed : assets
+    const hashPool = metadataConsistent && narrowed.length > 0 ? narrowed : assets
     const contentMatches: VideoAsset[] = []
     for (const asset of hashPool) {
       const contentHash = await this.hashFile(asset.filePath)
