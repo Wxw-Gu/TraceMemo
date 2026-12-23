@@ -67,15 +67,16 @@ export interface MacWechatRuntimeManifest {
   tmSendSourceSha256: string
   addressProfileSha256: string
   supportedWechatVersions: string[]
-  capabilities: Array<'text' | 'image' | 'voice' | 'file' | 'download_image'>
+  capabilities: Array<'text' | 'image' | 'voice' | 'file' | 'music' | 'download_image'>
   capabilitiesByVersion?: Record<
     string,
     {
-      text?: 'verified' | 'addresses-only' | 'unsupported'
-      image?: 'verified' | 'addresses-only' | 'unsupported'
-      voice?: 'verified' | 'addresses-only' | 'unsupported'
-      file?: 'verified' | 'addresses-only' | 'unsupported'
-      downloadImage?: 'verified' | 'addresses-only' | 'unsupported'
+      text?: 'verified' | 'addresses-only' | 'unsupported' | 'undeclared'
+      image?: 'verified' | 'addresses-only' | 'unsupported' | 'undeclared'
+      voice?: 'verified' | 'addresses-only' | 'unsupported' | 'undeclared'
+      file?: 'verified' | 'addresses-only' | 'unsupported' | 'undeclared'
+      music?: 'verified' | 'addresses-only' | 'unsupported' | 'undeclared'
+      downloadImage?: 'verified' | 'addresses-only' | 'unsupported' | 'undeclared'
       textMechanism?: string
     }
   >

@@ -1,11 +1,34 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Wcdb4Client } from '../../src/main/wcdb4-client'
 
 function setPrivate(target: object, key: string, value: unknown): void {
   Reflect.set(target, key, value)
 }
 
+function createFakeClient(
+  handle: number,
+  shutdown: ReturnType<typeof vi.fn>,
+  extra: Record<string, unknown> = {}
+): Wcdb4Client {
+  const client = Object.create(Wcdb4Client.prototype) as Wcdb4Client
+  setPrivate(client, 'nativeCallsInFlight', new Set<Promise<unknown>>())
+  setPrivate(client, 'handle', handle)
+  setPrivate(client, 'wcdbShutdown', shutdown)
+  setPrivate(client, 'monitorStarted', false)
+  setPrivate(client, 'displayNameCache', new Map())
+  setPrivate(client, 'avatarCache', new Map())
+  setPrivate(client, 'sessionStatusCache', new Map())
+  setPrivate(client, 'groupNicknameCache', new Map())
+  for (const [k, v] of Object.entries(extra)) {
+    setPrivate(client, k, v)
+  }
+  return client
+}
+
 describe('Wcdb4Client shutdown', () => {
+  beforeEach(() => {
+    Wcdb4Client.resetRuntimeStateForTesting()
+  })
   it('invalidates only requested avatar cache entries', () => {
     const client = Object.create(Wcdb4Client.prototype) as Wcdb4Client
     const avatarCache = new Map([
@@ -141,5 +164,101 @@ describe('Wcdb4Client shutdown', () => {
     })
     expect(nativeFunction.async).toHaveBeenCalledOnce()
     expect(freeString).toHaveBeenCalledWith(nativePointer)
+  })
+
+  it('does not call wcdb_shutdown while another client remains active', async () => {
+    const shutdown = vi.fn(() => 0)
+    const first = createFakeClient(1, shutdown)
+    const second = createFakeClient(2, shutdown)
+
+    ;(first as unknown as { registerActiveClient: () => void }).registerActiveClient()
+    ;(second as unknown as { registerActiveClient: () => void }).registerActiveClient()
+    expect(Wcdb4Client.getActiveClientCount()).toBe(2)
+
+    first.close()
+    expect(shutdown).not.toHaveBeenCalled()
+    expect(Wcdb4Client.getActiveClientCount()).toBe(1)
+
+    await expect(second.closeAsync(1_000)).resolves.toBe(true)
+    expect(shutdown).toHaveBeenCalledOnce()
+    expect(Wcdb4Client.getActiveClientCount()).toBe(0)
+  })
+
+  it('defers wcdb_shutdown when explicit shutdownNative=false and flushes on runtime shutdown', async () => {
+    const shutdown = vi.fn(() => 0)
+    const probe = createFakeClient(10, shutdown)
+    ;(probe as unknown as { registerActiveClient: () => void }).registerActiveClient()
+
+    probe.close({ shutdownNative: false })
+    expect(shutdown).not.toHaveBeenCalled()
+    expect(Wcdb4Client.getActiveClientCount()).toBe(0)
+
+    await expect(Wcdb4Client.shutdownNativeRuntimeAsync(1_000)).resolves.toBe(true)
+    expect(shutdown).toHaveBeenCalledOnce()
+  })
+
+  it('does not call wcdb_shutdown while a peer client is still draining async calls', async () => {
+    const shutdown = vi.fn(() => 0)
+    let releaseFirst: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const inFlight = new Set<Promise<unknown>>([pending])
+    void pending.then(() => inFlight.delete(pending))
+
+    const first = createFakeClient(1, shutdown, { nativeCallsInFlight: inFlight })
+    const second = createFakeClient(2, shutdown)
+    ;(first as unknown as { registerActiveClient: () => void }).registerActiveClient()
+    ;(second as unknown as { registerActiveClient: () => void }).registerActiveClient()
+
+    const firstClosing = first.closeAsync(1_000)
+    second.close()
+    expect(shutdown).not.toHaveBeenCalled()
+
+    releaseFirst?.()
+    await expect(firstClosing).resolves.toBe(true)
+    expect(shutdown).toHaveBeenCalledOnce()
+  })
+
+  it('does not stop native monitor owned by a newer client', async () => {
+    const stopMonitorPipe = vi.fn()
+    const shutdown = vi.fn(() => 0)
+    const oldClient = createFakeClient(1, shutdown, {
+      wcdbStartMonitorPipe: { async: vi.fn((cb: (e: unknown, rc: number) => void) => cb(null, 0)) },
+      wcdbGetMonitorPipeName: {
+        async: vi.fn((out: [unknown], cb: (e: unknown, rc: number) => void) => {
+          out[0] = { ptr: 1 }
+          cb(null, 0)
+        })
+      },
+      wcdbFreeString: vi.fn(),
+      wcdbStopMonitorPipe: stopMonitorPipe,
+      koffi: { decode: () => '/tmp/fixture.sock' },
+      connectMonitorPipe: vi.fn()
+    })
+    const newClient = createFakeClient(2, shutdown, {
+      wcdbStartMonitorPipe: { async: vi.fn((cb: (e: unknown, rc: number) => void) => cb(null, 0)) },
+      wcdbGetMonitorPipeName: {
+        async: vi.fn((out: [unknown], cb: (e: unknown, rc: number) => void) => {
+          out[0] = { ptr: 2 }
+          cb(null, 0)
+        })
+      },
+      wcdbFreeString: vi.fn(),
+      wcdbStopMonitorPipe: stopMonitorPipe,
+      koffi: { decode: () => '/tmp/fixture.sock' },
+      connectMonitorPipe: vi.fn()
+    })
+    ;(oldClient as unknown as { registerActiveClient: () => void }).registerActiveClient()
+    ;(newClient as unknown as { registerActiveClient: () => void }).registerActiveClient()
+
+    await expect(oldClient.startMonitor(() => {})).resolves.toBe(true)
+    await expect(newClient.startMonitor(() => {})).resolves.toBe(true)
+
+    oldClient.close({ shutdownNative: false })
+    expect(stopMonitorPipe).not.toHaveBeenCalled()
+
+    newClient.close()
+    expect(stopMonitorPipe).toHaveBeenCalledOnce()
   })
 })

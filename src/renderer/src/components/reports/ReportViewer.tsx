@@ -4,6 +4,12 @@ import { ReportEmptyState } from './ReportEmptyState'
 import { ReportToolbar } from './ReportToolbar'
 import { ReportZoomBar } from './ReportZoomBar'
 import type { ReportTemplateSelectionId } from '../../../../shared/report-templates'
+import {
+  REPORT_V2_THEMES,
+  adaptV1ReportToV2,
+  renderReportDocumentV2Html,
+  type ReportV2ThemeId
+} from '../../../../shared/report-v2'
 import type { Contact } from '../../../../shared/types'
 import { WechatShareCardDialog } from './WechatShareCardDialog'
 import { PersonalWechatSendDialog } from '../chat/PersonalWechatSendDialog'
@@ -19,6 +25,10 @@ interface ReportViewerProps {
   onSwitchTemplate: (
     report: GeneratedReportRecord,
     templateId: ReportTemplateSelectionId
+  ) => Promise<{ success: boolean; error?: string }>
+  onSwitchThemeV2?: (
+    report: GeneratedReportRecord,
+    themeId: ReportV2ThemeId
   ) => Promise<{ success: boolean; error?: string }>
   sendTarget?: Contact | null
   personalWechatSendSupported?: boolean
@@ -50,6 +60,7 @@ export function ReportViewer({
   onCopyImage,
   onReveal,
   onSwitchTemplate,
+  onSwitchThemeV2,
   sendTarget = null,
   personalWechatSendSupported = supportsPersonalWechatSend,
   onOpenPersonalWechatSettings
@@ -62,7 +73,26 @@ export function ReportViewer({
   const [shareDialogOpen, setShareDialogOpen] = useState(false)
   const [sendDialogOpen, setSendDialogOpen] = useState(false)
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null)
+  const [viewMode, setViewMode] = useState<'image' | 'v2'>('image')
+  const [activeV2ThemeId, setActiveV2ThemeId] = useState<ReportV2ThemeId>('v2-clean')
   const viewportRef = useRef<HTMLDivElement>(null)
+
+  const resolvedDocV2 = useMemo(() => {
+    if (!report) return null
+    if (report.documentV2) return report.documentV2
+    if (report.reportSnapshot && report.reportMetadata) {
+      return adaptV1ReportToV2(report.reportSnapshot, report.reportMetadata, {
+        id: report.id,
+        themeId: activeV2ThemeId
+      })
+    }
+    return null
+  }, [activeV2ThemeId, report])
+
+  const renderedV2Html = useMemo(() => {
+    if (!resolvedDocV2) return ''
+    return renderReportDocumentV2Html(resolvedDocV2, { themeId: activeV2ThemeId })
+  }, [activeV2ThemeId, resolvedDocV2])
 
   useEffect(() => {
     setSendDialogOpen(false)
@@ -74,6 +104,13 @@ export function ReportViewer({
       setZoom(1)
       setFitZoom(1)
       setNaturalSize(null)
+      if (report?.schemaVersion === 2 && report.documentV2) {
+        setViewMode('v2')
+        setActiveV2ThemeId(report.documentV2.meta.generationConfig.themeId)
+      } else {
+        setViewMode('image')
+        setActiveV2ThemeId(report?.generationConfig?.themeId || 'v2-clean')
+      }
     })
     return () => window.cancelAnimationFrame(frame)
   }, [report?.id])
@@ -157,6 +194,28 @@ export function ReportViewer({
     }
   }
 
+  const handleSwitchThemeV2 = async (themeId: ReportV2ThemeId): Promise<void> => {
+    if (!report) return
+    setActiveV2ThemeId(themeId)
+    setViewMode('v2')
+    if (!onSwitchThemeV2) {
+      setStatus('已即时切换主题预览，无需重新调用 AI')
+      return
+    }
+    setIsSwitchingTemplate(true)
+    setStatus('主题已即时生效，正在同步更新本地 HTML 与高清 PNG…')
+    try {
+      const result = await onSwitchThemeV2(report, themeId)
+      setStatus(
+        result.success
+          ? '已切换主题并同步更新 PNG 长图（零 AI 调用）'
+          : result.error || '同步 PNG 失败，互动预览仍可用'
+      )
+    } finally {
+      setIsSwitchingTemplate(false)
+    }
+  }
+
   if (!report) {
     return (
       <main className="report-viewer">
@@ -205,9 +264,68 @@ export function ReportViewer({
           onSendToGroup={() => setSendDialogOpen(true)}
         />
       </header>
+      {resolvedDocV2 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/25 px-4 py-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('v2')}
+              className={`appearance-none cursor-pointer rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                viewMode === 'v2'
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-slate-200 bg-white text-foreground hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-900'
+              }`}
+            >
+              日报 2.0 排版阅读
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('image')}
+              className={`appearance-none cursor-pointer rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                viewMode === 'image'
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-slate-200 bg-white text-foreground hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-900'
+              }`}
+            >
+              高清 PNG 长图
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="日报 2.0 主题热切">
+            <span className="text-[11px] text-muted-foreground">免重算切主题：</span>
+            {REPORT_V2_THEMES.map((theme) => (
+              <button
+                key={theme.id}
+                type="button"
+                disabled={isSwitchingTemplate}
+                onClick={() => void handleSwitchThemeV2(theme.id)}
+                className={`appearance-none cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  activeV2ThemeId === theme.id && viewMode === 'v2'
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'border-slate-200 bg-white text-muted-foreground hover:border-emerald-400 hover:text-foreground dark:border-zinc-700 dark:bg-zinc-900'
+                }`}
+              >
+                {theme.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {status && <div className="report-viewer-status">{status}</div>}
       <div className="report-viewer-stage" ref={viewportRef}>
-        {report.generatedImage && !imageError ? (
+        {viewMode === 'v2' && renderedV2Html ? (
+          <div className="flex h-full w-full justify-center overflow-auto bg-muted/20 p-4">
+            <iframe
+              title={`${title} 2.0 预览`}
+              sandbox=""
+              srcDoc={renderedV2Html}
+              className="min-h-[780px] rounded-xl border border-border bg-white shadow-sm"
+              style={{
+                width: activeV2ThemeId === 'v2-wide-intel' ? 'min(100%, 1140px)' : '480px',
+                height: '100%'
+              }}
+            />
+          </div>
+        ) : report.generatedImage && !imageError ? (
           <div className="report-canvas">
             <img
               src={report.generatedImage}
@@ -254,12 +372,14 @@ export function ReportViewer({
           />
         )}
       </div>
-      <ReportZoomBar
-        zoom={zoom}
-        onZoomChange={setZoom}
-        onFitPage={fitPage}
-        onActualSize={showActualSize}
-      />
+      {viewMode === 'image' && (
+        <ReportZoomBar
+          zoom={zoom}
+          onZoomChange={setZoom}
+          onFitPage={fitPage}
+          onActualSize={showActualSize}
+        />
+      )}
       {shareDialogOpen && report.pngPath && (
         <WechatShareCardDialog
           pngPath={report.pngPath}

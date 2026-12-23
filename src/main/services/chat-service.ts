@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import path from 'node:path'
 import { WechatDb, WechatMessage } from '../wechat-db'
 import {
   attachForwardBundleRecordDir,
@@ -16,7 +18,7 @@ import {
   WINDOWS_VC_RUNTIME_ERROR_MESSAGE
 } from '../../shared/windows-runtime'
 import { hasPermissionDeniedText, isPermissionDeniedError } from './path-access-probe'
-import { getNativeErrorCode } from '../wcdb4-client'
+import { getNativeErrorCode, Wcdb4Client } from '../wcdb4-client'
 import { mergeRecallArchiveMessages, recordRecallArchiveMessages } from './recall-archive-service'
 import type { ExportImageQuality } from '../../shared/image-quality'
 import type { ImageMessageCountProbe } from '../../shared/image-text-index'
@@ -246,18 +248,175 @@ export interface ImageMessageReference {
 const imageMessageReferences = new Map<string, ImageMessageReference | null>()
 let imageReferenceScope = randomUUID()
 
-/** Replace the active database and invalidate connection-scoped lookup caches. */
-export function setChatDb(db: WechatDb | null): boolean {
-  if (shutdownRequested) {
-    db?.close()
-    return false
+function normalizeKeyHex(key: string): string {
+  return String(key || '')
+    .replace(/^0x/i, '')
+    .trim()
+    .toLowerCase()
+}
+
+function canonicalAccountRoot(root?: string): string {
+  const trimmed = String(root || '').trim()
+  if (!trimmed) return ''
+  try {
+    return realpathSync(trimmed)
+  } catch {
+    return path.resolve(trimmed)
   }
-  dbRef?.close()
-  dbRef = db
+}
+
+function isSamePhysicalAccountRoot(left?: string, right?: string): boolean {
+  const a = canonicalAccountRoot(left)
+  const b = canonicalAccountRoot(right)
+  if (!a || !b) return false
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+function clearConnectionCaches(): void {
   contactSearchIndexCache = null
   imageMessageReferences.clear()
   imageReferenceScope = randomUUID()
+}
+
+export interface SwitchChatDbResult {
+  success: boolean
+  db?: WechatDb
+  recovered?: boolean
+  error?: string
+}
+
+/** 切换活跃连接并清空账号缓存；新旧连接共存时不触发进程级 wcdb_shutdown。 */
+export function setChatDb(db: WechatDb | null): boolean {
+  if (shutdownRequested) {
+    db?.close({ shutdownNative: false })
+    return false
+  }
+  const previous = dbRef
+  if (previous === db) return true
+  dbRef = db
+  clearConnectionCaches()
+  previous?.close({ shutdownNative: db === null })
   return true
+}
+
+/** 异步切换或断开活跃连接，等待旧连接在途调用排空。 */
+export async function replaceChatDbAsync(
+  db: WechatDb | null,
+  drainTimeoutMs = 3_000
+): Promise<boolean> {
+  if (shutdownRequested) {
+    await db?.closeAsync(drainTimeoutMs, { shutdownNative: false })
+    return false
+  }
+  const previous = dbRef
+  if (previous === db) return true
+  dbRef = db
+  clearConnectionCaches()
+  if (previous) {
+    await previous.closeAsync(drainTimeoutMs, { shutdownNative: db === null })
+  }
+  return true
+}
+
+/** 两段式热切换：先预检目标可读再排空释放旧连接，避免热切换失败破坏原连接或遗留旧句柄。 */
+export async function switchChatDbAsync(
+  key: string,
+  accountRoot: string,
+  drainTimeoutMs = 3_000
+): Promise<SwitchChatDbResult> {
+  if (shutdownRequested) {
+    return { success: false, recovered: true, error: '应用正在退出，数据库连接已取消' }
+  }
+  const previous = dbRef
+  const prevKey = previous ? getCurrentKey() : ''
+  const prevRoot = previous ? getCurrentAccountRoot() : ''
+
+  // WCDB 底层按物理路径池化 CipherConfig：同一物理库已正常打开时，
+  // 用不同密钥直接 open 会覆盖池内密钥并毒化当前连接。
+  if (
+    previous &&
+    isSamePhysicalAccountRoot(prevRoot, accountRoot) &&
+    normalizeKeyHex(prevKey) !== normalizeKeyHex(key)
+  ) {
+    try {
+      await previous.getWcdb4Client().getSessionsAsync({ hydrateDisplayNames: false })
+      return {
+        success: false,
+        recovered: true,
+        error: databaseKeyErrorMessage('ACCOUNT_MISMATCH')
+      }
+    } catch {
+      // 原连接已不可读（如库文件变更），允许继续走完整重开流程。
+    }
+  }
+
+  let probe: WechatDb | null = null
+  try {
+    probe = await WechatDb.create(key, accountRoot)
+    await probe.getWcdb4Client().getSessionsAsync({ hydrateDisplayNames: false })
+  } catch (error) {
+    if (probe) {
+      await probe.closeAsync(1_000, { shutdownNative: !previous }).catch(() => undefined)
+    }
+    return {
+      success: false,
+      recovered: Boolean(previous && dbRef === previous),
+      error: error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  if (shutdownRequested) {
+    await probe.closeAsync(1_000, { shutdownNative: !previous }).catch(() => undefined)
+    return { success: false, recovered: false, error: '应用正在退出，数据库连接已取消' }
+  }
+
+  if (!previous) {
+    dbRef = probe
+    clearConnectionCaches()
+    return { success: true, db: probe }
+  }
+
+  // 先关闭预检连接（不 shutdown），再排空并彻底关闭旧连接触发原生池重置，然后以唯一干净句柄重建。
+  await probe.closeAsync(1_000, { shutdownNative: false }).catch(() => undefined)
+  dbRef = null
+  clearConnectionCaches()
+  await previous.closeAsync(drainTimeoutMs).catch(() => undefined)
+
+  if (shutdownRequested) {
+    return { success: false, recovered: false, error: '应用正在退出，数据库连接已取消' }
+  }
+
+  let next: WechatDb | null = null
+  try {
+    next = await WechatDb.create(key, accountRoot)
+    await next.getWcdb4Client().getSessionsAsync({ hydrateDisplayNames: false })
+    if (shutdownRequested) {
+      await next.closeAsync(1_000).catch(() => undefined)
+      return { success: false, recovered: false, error: '应用正在退出，数据库连接已取消' }
+    }
+    dbRef = next
+    clearConnectionCaches()
+    return { success: true, db: next }
+  } catch (error) {
+    if (next) {
+      await next.closeAsync(1_000).catch(() => undefined)
+    }
+    const detail = error instanceof Error ? error.message : String(error)
+    if (prevKey && prevRoot && !shutdownRequested) {
+      try {
+        const restored = await WechatDb.create(prevKey, prevRoot)
+        await restored.getWcdb4Client().getSessionsAsync({ hydrateDisplayNames: false })
+        dbRef = restored
+        clearConnectionCaches()
+        return { success: false, recovered: true, error: detail }
+      } catch (restoreError) {
+        console.error('[ChatService] 热切换回滚旧连接失败:', restoreError)
+      }
+    }
+    dbRef = null
+    clearConnectionCaches()
+    return { success: false, recovered: false, error: detail }
+  }
 }
 
 export function getImageMessageReference(messageId: string): ImageMessageReference | null {
@@ -271,8 +430,10 @@ export async function closeChatDbForQuit(timeoutMs?: number): Promise<boolean> {
   shutdownRequested = true
   const current = dbRef
   dbRef = null
-  if (!current) return true
-  return current.closeAsync(timeoutMs)
+  clearConnectionCaches()
+  const currentDrained = current ? await current.closeAsync(timeoutMs) : true
+  const runtimeDrained = await Wcdb4Client.shutdownNativeRuntimeAsync(timeoutMs)
+  return currentDrained && runtimeDrained
 }
 
 export function getChatDb(): WechatDb | null {
@@ -1329,12 +1490,26 @@ export function testConnection(key: string, accountRoot?: string): DatabaseKeyVa
   let ownsProbe = false
   try {
     const current = dbRef
-    const canReuseCurrent =
-      current &&
-      getCurrentKey().replace(/^0x/i, '').trim() === probeKey &&
-      (!accountRoot || getCurrentAccountRoot() === accountRoot)
+    const samePhysicalRoot = Boolean(
+      current && (!accountRoot || isSamePhysicalAccountRoot(getCurrentAccountRoot(), accountRoot))
+    )
+    const sameKey = Boolean(current && normalizeKeyHex(getCurrentKey()) === normalizeKeyHex(probeKey))
+    if (current && samePhysicalRoot && !sameKey) {
+      // 避免不同密钥覆盖 WCDB 同路径连接池的 CipherConfig 导致当前正常连接失效。
+      try {
+        current.getWcdb4Client().getSessions()
+        return {
+          success: false,
+          code: 'ACCOUNT_MISMATCH',
+          error: databaseKeyErrorMessage('ACCOUNT_MISMATCH')
+        }
+      } catch {
+        // 原连接已不可读，放行新建临时连接验证。
+      }
+    }
+    const canReuseCurrent = Boolean(current && samePhysicalRoot && sameKey)
     const validationDb = canReuseCurrent
-      ? current
+      ? current!
       : accountRoot
         ? new WechatDb(probeKey, accountRoot)
         : new WechatDb(probeKey)
@@ -1360,9 +1535,8 @@ export function testConnection(key: string, accountRoot?: string): DatabaseKeyVa
     }
   } finally {
     try {
-      // macOS native shutdown is process-wide. Do not tear down the active reader
-      // when validating a replacement key; the new runtime connection takes over on save.
-      if (ownsProbe && !(process.platform === 'darwin' && dbRef)) probe?.close()
+      // 有活跃主连接时绝不触发进程级 wcdb_shutdown，避免验证连接释放当前会话句柄。
+      if (ownsProbe) probe?.close({ shutdownNative: !dbRef })
     } catch {
       // Validation probes are best-effort closed without exposing native details.
     }
@@ -1451,11 +1625,32 @@ export function reopenWithRoot(accountRoot: string): boolean {
   if (!dbRef) return false
   const key = getCurrentKey()
   if (!key) return false
+  let next: WechatDb | null = null
   try {
-    const next = new WechatDb(key, accountRoot)
+    next = new WechatDb(key, accountRoot)
+    next.getWcdb4Client().getSessions()
     return setChatDb(next)
   } catch (error) {
+    try {
+      next?.close({ shutdownNative: false })
+    } catch {
+      // 忽略临时连接清理异常，保留原连接状态。
+    }
     console.error('[ChatService] reopen with root failed:', error)
     return false
   }
+}
+
+export async function reopenWithRootAsync(
+  accountRoot: string,
+  drainTimeoutMs = 3_000
+): Promise<SwitchChatDbResult> {
+  if (!dbRef) {
+    return { success: false, recovered: false, error: '数据库未初始化' }
+  }
+  const key = getCurrentKey()
+  if (!key) {
+    return { success: false, recovered: true, error: '当前连接缺少有效密钥' }
+  }
+  return switchChatDbAsync(key, accountRoot, drainTimeoutMs)
 }

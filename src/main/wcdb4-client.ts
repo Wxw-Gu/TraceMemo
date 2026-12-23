@@ -189,12 +189,23 @@ type KoffiModule = {
   decode: (ptr: unknown, type: string, length: number) => string
 }
 
-// Module-level singleton for WCDB native handle. We perform InitProtection +
-// initial wcdb_init once and cache the resulting library reference for every
-// Wcdb4Client instance. After a full wcdb_shutdown(), wcdbNeedsReinit records
-// that the next open should call wcdb_init() again before opening an account.
+export interface Wcdb4CloseOptions {
+  shutdownNative?: boolean
+}
+
+// 进程级原生运行时状态：wcdb_shutdown 会清空整个进程的全部账号句柄，
+// 仅在最后一个活跃连接释放且无排空中连接时才允许执行。
 let wcdbBootstrapLib: KoffiLibrary | null = null
 let wcdbNeedsReinit = false
+const activeWcdbClients = new Set<Wcdb4Client>()
+const drainingWcdbClients = new Set<Wcdb4Client>()
+let nativeMonitorOwner: Wcdb4Client | null = null
+let lastWcdbShutdownFn: (() => number) | null = null
+let wcdbRuntimeDirty = false
+
+function setNativeMonitorOwner(owner: Wcdb4Client | null): void {
+  nativeMonitorOwner = owner
+}
 
 const DB_COMPONENT_UNAVAILABLE_MESSAGE = '本地数据库组件初始化失败，请确认应用安装完整。'
 
@@ -936,6 +947,7 @@ export class Wcdb4Client {
     }
 
     this.handle = handleOut[0]
+    this.registerActiveClient()
     if (this.wcdbSetMyWxid) {
       try {
         this.wcdbSetMyWxid(this.handle, this.wxid)
@@ -973,6 +985,7 @@ export class Wcdb4Client {
       )
     }
     this.handle = handleOut[0]
+    this.registerActiveClient()
     if (this.wcdbSetMyWxid) {
       try {
         await this.callAsyncCode(
@@ -986,11 +999,70 @@ export class Wcdb4Client {
     }
   }
 
-  close(): void {
+  static getActiveClientCount(): number {
+    return activeWcdbClients.size
+  }
+
+  static resetRuntimeStateForTesting(): void {
+    activeWcdbClients.clear()
+    drainingWcdbClients.clear()
+    nativeMonitorOwner = null
+    lastWcdbShutdownFn = null
+    wcdbRuntimeDirty = false
+    wcdbNeedsReinit = false
+  }
+
+  // 进程退出兜底：排空所有残留活跃连接并确保进程级 wcdb_shutdown 执行一次。
+  static async shutdownNativeRuntimeAsync(timeoutMs = 8_000): Promise<boolean> {
+    const remaining = Array.from(activeWcdbClients)
+    let allDrained = true
+    if (remaining.length > 0) {
+      const results = await Promise.allSettled(
+        remaining.map((client) => client.closeAsync(timeoutMs, { shutdownNative: false }))
+      )
+      for (const result of results) {
+        if (result.status !== 'fulfilled' || !result.value) allDrained = false
+      }
+    }
+    if (drainingWcdbClients.size > 0) {
+      const draining = Array.from(drainingWcdbClients)
+      const results = await Promise.allSettled(
+        draining.map((client) => client.waitForNativeCalls(timeoutMs))
+      )
+      for (const result of results) {
+        if (result.status !== 'fulfilled' || !result.value) allDrained = false
+      }
+    }
+    if (
+      allDrained &&
+      wcdbRuntimeDirty &&
+      activeWcdbClients.size === 0 &&
+      drainingWcdbClients.size === 0 &&
+      lastWcdbShutdownFn
+    ) {
+      try {
+        lastWcdbShutdownFn()
+        wcdbNeedsReinit = true
+        wcdbRuntimeDirty = false
+      } catch {
+        // 退出阶段尽力释放原生运行时。
+      }
+    }
+    return allDrained
+  }
+
+  private registerActiveClient(): void {
+    activeWcdbClients.add(this)
+    wcdbRuntimeDirty = true
+    if (this.wcdbShutdown) lastWcdbShutdownFn = this.wcdbShutdown
+  }
+
+  close(options?: Wcdb4CloseOptions): void {
     this.closing = true
     this.stopMonitor()
-    const canShutdownNative = this.nativeCallsInFlight.size === 0
-    if (!canShutdownNative) {
+    const allowShutdown = options?.shutdownNative !== false
+    const canShutdownNative = allowShutdown && this.nativeCallsInFlight.size === 0
+    if (allowShutdown && !canShutdownNative) {
       console.warn(
         `[WCDB4] skip synchronous native shutdown; ${this.nativeCallsInFlight.size} async call(s) still running`
       )
@@ -998,17 +1070,24 @@ export class Wcdb4Client {
     this.finishClose(canShutdownNative)
   }
 
-  async closeAsync(timeoutMs = 8_000): Promise<boolean> {
+  async closeAsync(timeoutMs = 8_000, options?: Wcdb4CloseOptions): Promise<boolean> {
     this.closing = true
-    this.stopMonitorTransport()
-    const drained = await this.waitForNativeCalls(timeoutMs)
-    this.stopNativeMonitor()
-    if (!drained) {
-      console.warn(
-        `[WCDB4] native calls did not drain within ${timeoutMs}ms; skip wcdb_shutdown during app quit`
-      )
+    const allowShutdown = options?.shutdownNative !== false
+    drainingWcdbClients.add(this)
+    let drained = false
+    try {
+      this.stopMonitorTransport()
+      drained = await this.waitForNativeCalls(timeoutMs)
+      this.stopNativeMonitor()
+      if (allowShutdown && !drained) {
+        console.warn(
+          `[WCDB4] native calls did not drain within ${timeoutMs}ms; skip wcdb_shutdown during app quit`
+        )
+      }
+    } finally {
+      drainingWcdbClients.delete(this)
     }
-    this.finishClose(drained)
+    this.finishClose(allowShutdown && drained)
     return drained
   }
 
@@ -1027,10 +1106,14 @@ export class Wcdb4Client {
   }
 
   private finishClose(shutdownNative: boolean): void {
-    if (shutdownNative && this.handle !== null && this.wcdbShutdown) {
+    activeWcdbClients.delete(this)
+    if (this.wcdbShutdown) lastWcdbShutdownFn = this.wcdbShutdown
+    const hasPeerClients = activeWcdbClients.size > 0 || drainingWcdbClients.size > 0
+    if (shutdownNative && !hasPeerClients && this.handle !== null && this.wcdbShutdown) {
       try {
         this.wcdbShutdown()
         wcdbNeedsReinit = true
+        wcdbRuntimeDirty = false
       } catch {
         // Shutdown is best-effort after all tracked native calls have completed.
       }
@@ -1095,6 +1178,7 @@ export class Wcdb4Client {
         return false
       }
       this.monitorStarted = true
+      setNativeMonitorOwner(this)
       if (this.closing) {
         this.stopMonitor()
         return false
@@ -1158,12 +1242,16 @@ export class Wcdb4Client {
   }
 
   private stopNativeMonitor(): void {
-    if (this.monitorStarted && this.wcdbStopMonitorPipe) {
+    const ownsNativeMonitor = !nativeMonitorOwner || nativeMonitorOwner === this
+    if (this.monitorStarted && ownsNativeMonitor && this.wcdbStopMonitorPipe) {
       try {
         this.wcdbStopMonitorPipe()
       } catch {
         // Native monitor cleanup is best-effort during reconnect or shutdown.
       }
+    }
+    if (nativeMonitorOwner === this) {
+      nativeMonitorOwner = null
     }
 
     this.monitorStarted = false
@@ -1415,13 +1503,21 @@ export class Wcdb4Client {
     try {
       const cursorMessages = this.getMessagesByCursor(username, startTime, endTime, maxRows)
       if (cursorMessages && cursorMessages.length > 0) {
+        const tableMessages =
+          maxRows !== undefined && this.wcdbExecQuery
+            ? this.getMessagesByTableScan(username, startTime, endTime, maxRows)
+            : []
         /*
          * 老 recall journal 的合并必须跟开关联动：无条件合并会让「关掉防撤回」失效。
          */
         const recoveredMessages = this.recallJournalEnabled
           ? this.readRecallJournal(username, startTime, endTime)
           : []
-        const mergedMessages = this.mergeMessageRows(cursorMessages, recoveredMessages, maxRows)
+        const mergedMessages = this.mergeMessageRows(
+          this.mergeMessageRows(cursorMessages, tableMessages),
+          recoveredMessages,
+          maxRows
+        )
         console.log(
           `[WCDB4] getMessages cursor ok username=${username} rows=${mergedMessages.length} recovered=${recoveredMessages.length} cost=${Date.now() - startedAt}ms`
         )
@@ -1511,19 +1607,15 @@ export class Wcdb4Client {
     }
 
     // Older pages may live in message shards that the native cursor does not
-    // enumerate. A bounded query must inspect all matching stores so history
-    // cannot silently stop at a shard boundary.
+    // enumerate, and a limited cursor stops after reading maxRows from its first
+    // shard. Inspect all matching stores whenever bounded by endTime or limit.
     let tableMessages: Wcdb4Message[] = []
-    const cursorSatisfiesLimit = maxRows !== undefined && cursorMessages.length >= maxRows
-    const cursorMissingSource =
-      cursorMessages.length > 0 &&
-      cursorMessages.some(
-        (msg) => !msg.raw || !Object.prototype.hasOwnProperty.call(msg.raw, 'source')
-      )
+    const canScanMessageTables = Boolean(this.wcdbGetMessageTableStats && this.wcdbExecQuery)
     let tableScanExecuted = false
     if (
-      (!cursorSatisfiesLimit && (endTime || cursorMessages.length === 0)) ||
-      (Boolean(endTime) && cursorMissingSource)
+      Boolean(endTime) ||
+      cursorMessages.length === 0 ||
+      (maxRows !== undefined && canScanMessageTables)
     ) {
       tableScanExecuted = true
       tableMessages = await this.getMessagesByTableScanAsync(
@@ -1535,7 +1627,7 @@ export class Wcdb4Client {
       )
     }
     wcdbDebugLog(
-      `[${requestId}] WCDB message source decision cursorSatisfiesLimit=${cursorSatisfiesLimit} tableScanExecuted=${tableScanExecuted} cursorRows=${cursorMessages.length} tableRows=${tableMessages.length}`
+      `[${requestId}] WCDB message source decision tableScanExecuted=${tableScanExecuted} cursorRows=${cursorMessages.length} tableRows=${tableMessages.length}`
     )
     const mergeStartedAt = Date.now()
     const recoveredMessages = this.recallJournalEnabled
@@ -1878,7 +1970,7 @@ export class Wcdb4Client {
       try {
         const order = limit ? 'DESC' : 'ASC'
         const rowLimit = limit || 5000
-        const sql = `${this.messageTableSelect(table)}${whereSql} ORDER BY "create_time" ${order} LIMIT ${rowLimit}`
+        const sql = `${this.messageTableSelect(table)}${whereSql} ORDER BY "create_time" ${order}, "local_id" ${order} LIMIT ${rowLimit}`
         const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
           this.wcdbExecQuery!(handle, 'message', table.dbPath, sql, outJson)
         )
@@ -1891,7 +1983,11 @@ export class Wcdb4Client {
       }
     }
 
-    return this.finalizeMessages(username, allRows, startTime, endTime, limit)
+    return this.mergeMessageRows(
+      this.finalizeMessages(username, allRows, startTime, endTime),
+      [],
+      limit
+    )
   }
 
   /**
@@ -2056,7 +2152,8 @@ export class Wcdb4Client {
       }
     }
 
-    const result = this.finalizeMessages(username, allRows, startTime, endTime, limit)
+    const finalized = this.finalizeMessages(username, allRows, startTime, endTime)
+    const result = this.mergeMessageRows(finalized, [], limit)
     wcdbDebugLog(
       `[${requestId}] WCDB table scan end rows=${result.length} cost=${Date.now() - startedAt}ms`
     )
@@ -2835,7 +2932,11 @@ export class Wcdb4Client {
       }
     }
 
-    return this.finalizeMessages(username, allRows, startTime, endTime, limit)
+    return this.mergeMessageRows(
+      this.finalizeMessages(username, allRows, startTime, endTime),
+      [],
+      limit
+    )
   }
 
   /** 分页必须走这里：`finalizeMessages` 的排序与截断作用在整段行集上，对一页调用语义不同。 */
@@ -2892,7 +2993,11 @@ export class Wcdb4Client {
         if (endTime && createTime > endTime) return false
         return true
       })
-      .sort((a, b) => Number(a.msgCreateTime) - Number(b.msgCreateTime))
+      .sort(
+        (a, b) =>
+          Number(a.msgCreateTime || 0) - Number(b.msgCreateTime || 0) ||
+          Number(a.mesLocalID || 0) - Number(b.mesLocalID || 0)
+      )
 
     return limit && sorted.length > limit ? sorted.slice(-limit) : sorted
   }
@@ -4224,6 +4329,7 @@ export class Wcdb4Client {
       if (initResult !== 0) {
         console.warn(`[WCDB4] wcdb_init 返回 ${initResult}，继续尝试 wcdb_open_account`)
       }
+      wcdbBootstrapLib = lib
     }
 
     this.wcdbInit = lib.func('int32 wcdb_init()') as () => number

@@ -14,6 +14,10 @@ extraResources:
     to: skill/tracememo-reader
     filter:
       - '**/*'
+  - from: docs/skill/wechat-music-finder
+    to: skill/wechat-music-finder
+    filter:
+      - '**/*'
 mac:
   target:
     - dmg

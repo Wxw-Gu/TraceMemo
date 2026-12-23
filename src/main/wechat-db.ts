@@ -1,4 +1,9 @@
-import { Wcdb4Client, Wcdb4GroupMember, Wcdb4MessageQueryOptions } from './wcdb4-client'
+import {
+  Wcdb4Client,
+  Wcdb4CloseOptions,
+  Wcdb4GroupMember,
+  Wcdb4MessageQueryOptions
+} from './wcdb4-client'
 import { wcdbDebugLog } from './wcdb-debug'
 import { isGroupSession } from '../shared/wechat-identities'
 
@@ -58,10 +63,12 @@ function mergeExportMessages(messages: WechatMessage[]): WechatMessage[] {
   )
 }
 
+type ChatTables = ReturnType<Wcdb4Client['getChatTables']>
+
 export class WechatDb {
   private wcdb4Client: Wcdb4Client
   private chatMd5ToUsername = new Map<string, string>()
-  private chatTableMappingLoaded = false
+  private mappedChatTables?: ChatTables
 
   static async create(rawKey: string, accountRoot?: string): Promise<WechatDb> {
     const client = new Wcdb4Client(rawKey, accountRoot)
@@ -73,28 +80,33 @@ export class WechatDb {
     rawKey: string,
     accountRoot?: string,
     clientOverride?: Wcdb4Client,
-    initialChatTables?: { name: string; db_number: string }[]
+    initialChatTables?: ChatTables
   ) {
     console.log(`Initializing WechatDb with key length: ${rawKey.trim().length}`)
     const client = clientOverride || new Wcdb4Client(rawKey, accountRoot)
     if (!clientOverride) client.open()
     this.wcdb4Client = client
-    for (const table of initialChatTables || []) {
-      if (table.name.startsWith('Chat_')) {
-        this.chatMd5ToUsername.set(table.name.substring(5), table.db_number)
-      }
-    }
-    this.chatTableMappingLoaded = Boolean(initialChatTables)
+    if (initialChatTables) this.ensureChatTableMapping(initialChatTables)
   }
 
-  private ensureChatTableMapping(): void {
-    if (this.chatTableMappingLoaded) return
-    for (const table of this.wcdb4Client.getChatTables()) {
+  private ensureChatTableMapping(tables: ChatTables): void {
+    if (this.mappedChatTables === tables) return
+    this.chatMd5ToUsername.clear()
+    for (const table of tables) {
       if (table.name.startsWith('Chat_')) {
         this.chatMd5ToUsername.set(table.name.substring(5), table.db_number)
       }
     }
-    this.chatTableMappingLoaded = true
+    this.mappedChatTables = tables
+  }
+
+  private resolveChatUsername(userMd5: string): string | undefined {
+    const cached = this.chatMd5ToUsername.get(userMd5)
+    if (cached) return cached
+
+    // 会话缓存失效后，WCDB 会返回新的聊天表数组。仅在未命中时检查，避免每次收到消息都重建映射。
+    this.ensureChatTableMapping(this.wcdb4Client.getChatTables())
+    return this.chatMd5ToUsername.get(userMd5)
   }
 
   public getUserList(nicknameFilter?: string): UserContact[] {
@@ -175,8 +187,7 @@ export class WechatDb {
   }
 
   public getGroupMembersForChat(userMd5: string): Record<string, string> {
-    this.ensureChatTableMapping()
-    const username = this.chatMd5ToUsername.get(userMd5)
+    const username = this.resolveChatUsername(userMd5)
     if (!username || !isGroupSession(username)) return {}
 
     const members: Record<string, string> = {}
@@ -196,7 +207,7 @@ export class WechatDb {
     )
   }
 
-  public getAllChatTables(): { name: string; db_number: string }[] {
+  public getAllChatTables(): ChatTables {
     return this.wcdb4Client.getChatTables()
   }
 
@@ -208,12 +219,12 @@ export class WechatDb {
     return this.wcdb4Client
   }
 
-  public close(): void {
-    this.wcdb4Client.close()
+  public close(options?: Wcdb4CloseOptions): void {
+    this.wcdb4Client.close(options)
   }
 
-  public closeAsync(timeoutMs?: number): Promise<boolean> {
-    return this.wcdb4Client.closeAsync(timeoutMs)
+  public closeAsync(timeoutMs?: number, options?: Wcdb4CloseOptions): Promise<boolean> {
+    return this.wcdb4Client.closeAsync(timeoutMs, options)
   }
 
   public getUserMessages(
@@ -222,8 +233,7 @@ export class WechatDb {
     endTime?: number,
     options?: Wcdb4MessageQueryOptions
   ): WechatMessage[] {
-    this.ensureChatTableMapping()
-    const username = this.chatMd5ToUsername.get(userMd5)
+    const username = this.resolveChatUsername(userMd5)
     if (!username) return []
     return this.wcdb4Client.getMessages(username, startTime, endTime, options).map((message) => ({
       ...message.raw,
@@ -238,8 +248,7 @@ export class WechatDb {
     options?: Wcdb4MessageQueryOptions,
     requestId = 'NO-REQUEST'
   ): Promise<WechatMessage[]> {
-    this.ensureChatTableMapping()
-    const username = this.chatMd5ToUsername.get(userMd5)
+    const username = this.resolveChatUsername(userMd5)
     if (!username) return []
     const startedAt = Date.now()
     wcdbDebugLog(`[${requestId}] WechatDb getUserMessagesAsync start username=${username}`)
@@ -262,8 +271,7 @@ export class WechatDb {
     startTime?: number,
     endTime?: number
   ): Promise<WechatMessage[]> {
-    this.ensureChatTableMapping()
-    const username = this.chatMd5ToUsername.get(userMd5)
+    const username = this.resolveChatUsername(userMd5)
     if (!username) return []
     if (startTime && endTime && startTime > endTime) return []
 
@@ -283,8 +291,7 @@ export class WechatDb {
     startTime?: number,
     endTime?: number
   ): Promise<number | null> {
-    this.ensureChatTableMapping()
-    const username = this.chatMd5ToUsername.get(userMd5)
+    const username = this.resolveChatUsername(userMd5)
     if (!username) return 0
     return this.wcdb4Client.countVoiceMessagesAsync(username, startTime, endTime)
   }

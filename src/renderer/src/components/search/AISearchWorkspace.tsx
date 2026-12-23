@@ -1310,7 +1310,7 @@ export function AISearchWorkspace({
                 <SelectTrigger aria-label="选择单聊联系人" className="mt-2 w-full">
                   <SelectValue placeholder="选择联系人" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="z-modal">
                   {allContacts
                     .filter((contact) => contact.type !== 'group')
                     .map((contact) => (

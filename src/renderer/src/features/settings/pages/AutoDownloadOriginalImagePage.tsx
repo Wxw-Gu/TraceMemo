@@ -243,7 +243,7 @@ export function AutoDownloadOriginalImagePage({
                     <strong className="text-base">收到新图片时自动下载原图</strong>
                     <p className="text-sm text-muted-foreground">
                       默认关闭。开启后，每当微信收到新图片消息，TraceMemo
-                      会在后台自动调用微信原生下载器拉取原图并写入本地缓存，进入会话点开图片即可直接查看原图。
+                      会拉取原图并写入本地缓存，进入会话点开图片即可直接查看原图。
                     </p>
                   </div>
                   <Switch
@@ -262,7 +262,7 @@ export function AutoDownloadOriginalImagePage({
                     <span className="settings-card-kicker">视频缓存</span>
                     <strong className="text-base">收到新视频时自动下载视频</strong>
                     <p className="text-sm text-muted-foreground">
-                      默认关闭。开启后，收到新视频消息时会在后台自动请求微信下载视频（优先原视频）并写入本地缓存，直接可播放；同样遵循下方群聊/联系人过滤范围。
+                      默认关闭。开启后，收到新视频消息时，TraceMemo 会下载视频并写入本地缓存，直接可播放；同样遵循下方群聊/联系人过滤范围。
                     </p>
                   </div>
                   <Switch

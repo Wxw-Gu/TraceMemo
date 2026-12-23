@@ -31,6 +31,14 @@ import {
   GroupReportRenderSnapshotExportRequest
 } from '../shared/group-report'
 import type {
+  ReportEngineGenerateRequest,
+  ReportEngineGenerateResult,
+  ReportEngineProgressEvent,
+  ReportGenerationConfig,
+  ReportPreset,
+  ReportUserConfigStoreData
+} from '../shared/report-v2'
+import type {
   InstalledReportTemplate,
   ReportTemplateOperationResult
 } from '../shared/report-template-package'
@@ -582,6 +590,59 @@ declare global {
       revealExport: (path: string) => Promise<{ success: boolean; error?: string }>
       onExportProgress: (callback: (progress: ExportJobProgress) => void) => () => void
       exportGroupReport: (request: GroupReportExportRequest) => Promise<GroupReportExportResult>
+      generateReportViaEngine?: (
+        request: ReportEngineGenerateRequest
+      ) => Promise<ReportEngineGenerateResult>
+      cancelReportGeneration?: (runId: string) => Promise<{ success: boolean; cancelled: boolean }>
+      exportReportV2?: (payload: {
+        document: import('../shared/report-v2').ReportDocumentV2
+        themeId?: import('../shared/report-v2').ReportV2ThemeId
+        showRepoUrlInFooter?: boolean
+      }) => Promise<GroupReportExportResult>
+      switchGeneratedReportThemeV2?: (payload: {
+        reportId: string
+        themeId: import('../shared/report-v2').ReportV2ThemeId
+        showRepoUrlInFooter?: boolean
+      }) => Promise<UpdateGeneratedReportTemplateResult>
+      onReportGenerationProgress?: (
+        callback: (progress: ReportEngineProgressEvent) => void
+      ) => () => void
+      getReportConfigStore?: () => Promise<{
+        success: boolean
+        data?: ReportUserConfigStoreData
+        error?: string
+      }>
+      saveLastUsedReportConfig?: (config: Partial<ReportGenerationConfig>) => Promise<{
+        success: boolean
+        data?: ReportUserConfigStoreData
+        error?: string
+      }>
+      saveReportPreset?: (input: {
+        id?: string
+        name: string
+        description?: string
+        config: Partial<ReportGenerationConfig>
+      }) => Promise<{
+        success: boolean
+        data?: ReportUserConfigStoreData
+        preset?: ReportPreset
+        error?: string
+      }>
+      deleteReportPreset?: (presetId: string) => Promise<{
+        success: boolean
+        data?: ReportUserConfigStoreData
+        error?: string
+      }>
+      setReportGroupBinding?: (input: {
+        groupId: string
+        groupName?: string
+        presetId?: string | null
+        config?: Partial<ReportGenerationConfig> | null
+      }) => Promise<{
+        success: boolean
+        data?: ReportUserConfigStoreData
+        error?: string
+      }>
       exportGroupReportSnapshot: (
         request: GroupReportRenderSnapshotExportRequest
       ) => Promise<GroupReportExportResult>

@@ -25,7 +25,10 @@ import { VideoAssetService } from '../video-asset-service'
 import { VoiceService } from '../voice-service'
 import type { VoiceTranscriptionGateway } from '../voice-pipeline/voice-transcription-gateway'
 import { ExtensionError } from '../../shared/extensions/errors'
-import type { ExtensionMessageRef } from '../../shared/extensions/media'
+import {
+  decodeMessagesQueryCursor,
+  type ExtensionMessageRef
+} from '../../shared/extensions/media'
 import type {
   ExtensionMessagesQueryRequest,
   ExtensionMessagesQueryResult,
@@ -541,23 +544,127 @@ async function resolveMediaMessageByRef(
   return null
 }
 
-async function queryConversationMessages(
+async function fetchBoundedLatestMessages(
+  md5: string,
+  startSec: number,
+  endSec: number,
+  fetchLimit: number
+): Promise<FormattedMessage[]> {
+  if (endSec < 0 || startSec > endSec) return []
+  if (endSec === 0) {
+    const zeroRows = await listMessagesAsync(md5, 0, 1, undefined, '', 'unknown')
+    return zeroRows.filter((msg) => Math.floor(msg.createTime ?? 0) === 0)
+  }
+  const latest = await listMessagesAsync(
+    md5,
+    startSec,
+    endSec,
+    { limit: fetchLimit },
+    '',
+    'unknown'
+  )
+  if (latest.length < fetchLimit) return latest
+
+  const boundarySec = latest.reduce(
+    (min, msg) => Math.min(min, Math.floor(msg.createTime ?? 0)),
+    Number.POSITIVE_INFINITY
+  )
+  const strictlyNewer = latest.filter((msg) => Math.floor(msg.createTime ?? 0) > boundarySec)
+  if (
+    strictlyNewer.length >= fetchLimit ||
+    !Number.isFinite(boundarySec) ||
+    boundarySec < startSec
+  ) {
+    return latest
+  }
+
+  // Expand the full boundary second so (timestamp, messageId) ordering never
+  // drops or skips same-second rows whose local_id order differs from messageId.
+  const boundaryWindow =
+    boundarySec > 0
+      ? await listMessagesAsync(md5, boundarySec, boundarySec, undefined, '', 'unknown')
+      : await listMessagesAsync(md5, 0, 1, undefined, '', 'unknown')
+  const sameBoundary = boundaryWindow.filter(
+    (msg) => Math.floor(msg.createTime ?? 0) === boundarySec
+  )
+  return [...sameBoundary, ...strictlyNewer]
+}
+
+export async function queryConversationMessages(
   request: ExtensionMessagesQueryRequest,
   accountId: string,
   encodeRef: (ref: ExtensionMessageRef) => string
 ): Promise<ExtensionMessagesQueryResult> {
   const contact = resolveMd5(request.conversationId)
   if (!contact?.md5) throw new ExtensionError('DATABASE_NOT_READY', '找不到该会话或数据库未连接')
-  const startMs = request.startTime ?? Date.now() - 86_400_000
-  const endMs = request.endTime ?? Date.now()
-  const rawMessages = await listMessagesAsync(
-    contact.md5,
-    Math.floor(startMs / 1000),
-    Math.ceil(endMs / 1000),
-    undefined,
-    '',
-    'unknown'
-  )
+
+  const decodedCursor = request.cursor ? decodeMessagesQueryCursor(request.cursor) : null
+  if (
+    (request.cursor && !decodedCursor) ||
+    (decodedCursor && request.order && decodedCursor.order !== request.order) ||
+    (decodedCursor && request.order === undefined && decodedCursor.order !== 'desc')
+  ) {
+    return paginateQueriedMessages([], request)
+  }
+
+  const nowMs = Date.now()
+  const startSec =
+    request.startTime !== undefined
+      ? Math.max(0, Math.ceil(request.startTime / 1000))
+      : Math.max(0, Math.floor((nowMs - 86_400_000) / 1000))
+  const endSec =
+    request.endTime !== undefined ? Math.floor(request.endTime / 1000) : Math.ceil(nowMs / 1000)
+
+  if (endSec < 0 || startSec > endSec) {
+    return paginateQueriedMessages([], request)
+  }
+
+  const hasTypeFilter =
+    Array.isArray(request.types) && request.types.some((item) => String(item).trim().length > 0)
+  const isReversePagination = request.order === undefined || request.order === 'desc'
+  const effectiveLimit = Math.max(1, Math.min(Number(request.limit) || 50, 500))
+  const fetchLimit = effectiveLimit + 1
+
+  let rawMessages: FormattedMessage[]
+  if (isReversePagination && !hasTypeFilter) {
+    if (!decodedCursor) {
+      rawMessages = await fetchBoundedLatestMessages(contact.md5, startSec, endSec, fetchLimit)
+    } else {
+      const cursorSec = Math.floor(decodedCursor.timestamp / 1000)
+      if (cursorSec < startSec) {
+        return paginateQueriedMessages([], request)
+      }
+      const cursorSecMessages =
+        cursorSec <= endSec
+          ? (cursorSec > 0
+              ? await listMessagesAsync(contact.md5, cursorSec, cursorSec, undefined, '', 'unknown')
+              : await listMessagesAsync(contact.md5, 0, 1, undefined, '', 'unknown')
+            ).filter((msg) => Math.floor(msg.createTime ?? 0) === cursorSec)
+          : []
+      const qualifyingAtCursor = cursorSecMessages.filter((msg) => {
+        const msgTimestamp = Math.round((msg.createTime ?? 0) * 1000)
+        if (msgTimestamp !== decodedCursor.timestamp) return msgTimestamp < decodedCursor.timestamp
+        const msgId = msg.serverId || String(msg.localId ?? msg.id)
+        return msgId < decodedCursor.messageId
+      }).length
+      const remainingNeeded = fetchLimit - qualifyingAtCursor
+      const olderEndSec = Math.min(endSec, cursorSec - 1)
+      const olderMessages =
+        remainingNeeded > 0 && olderEndSec >= startSec
+          ? await fetchBoundedLatestMessages(contact.md5, startSec, olderEndSec, remainingNeeded)
+          : []
+      rawMessages = [...olderMessages, ...cursorSecMessages]
+    }
+  } else {
+    rawMessages = await listMessagesAsync(
+      contact.md5,
+      startSec,
+      Math.max(1, endSec),
+      undefined,
+      '',
+      'unknown'
+    )
+  }
   const mapped: ExtensionQueriedMessage[] = rawMessages.map((message) => {
     const normalizedType = normalizeQueriedMessageType(message.type)
     const quoteText =

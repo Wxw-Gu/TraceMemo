@@ -420,6 +420,25 @@ const routes: Record<string, RouteHandler> = {
     })
   }),
 
+  // 返回找歌 Skill 与配套脚本全文（不暴露本机绝对路径），供 Agent 按需拉取使用。
+  '/api/v1/skill/wechat-music-finder': withMethods(['GET'], ({ res }) => {
+    const bundle = skillResourceService.getMusicFinderBundle()
+    if (!bundle) {
+      return sendJson(res, 503, {
+        error: 'skill_unavailable',
+        message: '未找到本机 WeChat Music Finder Skill 文件，请确认应用安装是否完整。'
+      })
+    }
+    sendJson(res, 200, {
+      name: bundle.name,
+      version: bundle.version || null,
+      contentHash: bundle.contentHash,
+      modifiedAt: bundle.modifiedAt,
+      markdown: bundle.markdown,
+      files: bundle.files
+    })
+  }),
+
   '/api/v1/current_time': withMethods(['GET'], ({ res }) => {
     const now = new Date()
     sendJson(res, 200, {
@@ -475,6 +494,23 @@ const routes: Record<string, RouteHandler> = {
     const talker = url.searchParams.get('talker')
     if (!talker) return sendError(res, 400, '缺少必要参数 talker')
 
+    const limitParams = url.searchParams.getAll('limit')
+    let limit: number | undefined
+    if (limitParams.length > 0) {
+      if (limitParams.length > 1) {
+        return sendError(res, 400, '参数 limit 必须是正整数')
+      }
+      const trimmedLimit = limitParams[0].trim()
+      if (!/^[1-9]\d*$/.test(trimmedLimit)) {
+        return sendError(res, 400, '参数 limit 必须是正整数')
+      }
+      const parsedLimit = Number(trimmedLimit)
+      if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+        return sendError(res, 400, '参数 limit 必须是正整数')
+      }
+      limit = Math.min(parsedLimit, 5000)
+    }
+
     const resolved = resolveMd5(talker)
     if (!resolved) return sendError(res, 404, `未找到会话: ${talker}`)
 
@@ -505,12 +541,18 @@ const routes: Record<string, RouteHandler> = {
       resolved.md5,
       startTime,
       endTime,
-      undefined,
+      limit !== undefined ? { limit } : undefined,
       String(res.getHeader('X-Request-Id') || '')
     )
     sendJson(res, 200, {
       contact: resolved,
-      query: { talker, time: timeParam, startTime, endTime },
+      query: {
+        talker,
+        time: timeParam,
+        startTime,
+        endTime,
+        ...(limit !== undefined ? { limit } : {})
+      },
       count: messages.length,
       messages: messages.map((message) =>
         sanitizeChatlogMessage(
@@ -570,7 +612,13 @@ const routes: Record<string, RouteHandler> = {
   '/api/v1/agent/group-report': withMethods(['POST'], async ({ req, res, body }) => {
     if (req.method !== 'POST') return sendError(res, 405, '需要 POST 请求')
     if (!isReady()) return sendError(res, 503, 'TraceMemo 数据库未初始化')
-    let request: { group?: string; range?: 'today' | 'yesterday' | '7days' }
+    let request: {
+      group?: string
+      range?: 'today' | 'yesterday' | '7days'
+      protocolVersion?: 1 | 2
+      presetId?: string
+      skipExport?: boolean
+    }
     try {
       request = JSON.parse(typeof body === 'string' ? body : '{}')
     } catch {
@@ -578,7 +626,10 @@ const routes: Record<string, RouteHandler> = {
     }
     const result = await generateAgentGroupReport({
       group: request.group || '',
-      range: request.range
+      range: request.range,
+      ...(request.protocolVersion === 2 ? { protocolVersion: 2 as const } : {}),
+      ...(request.presetId ? { presetId: request.presetId } : {}),
+      ...(request.skipExport ? { skipExport: true } : {})
     })
     sendJson(res, result.success ? 200 : 400, result)
   }),
@@ -627,6 +678,16 @@ const WECHAT_SEND_MAX_IDEMPOTENCY_KEY_LENGTH = 200
 // 白名单真源在 `shared/wechat-send.ts`；这里只做别名，避免第二份清单漂移。
 const WECHAT_SEND_CONTENT_TYPES = WECHAT_SEND_TYPES
 type WechatSendContentType = WechatSendType
+
+// 类型名必须查表：三元链每漏一个类型，报错文案就会与实际请求的类型对不上。
+const WECHAT_SEND_TYPE_LABELS: Record<string, string> = {
+  text: '文字',
+  image: '图片',
+  voice: '语音',
+  video: '视频',
+  file: '文件',
+  music: '音乐'
+}
 
 interface WechatSendApiDependencies {
   getCapability: () => Promise<PersonalWechatSendCapability>
@@ -751,6 +812,65 @@ function parseWechatSendPayload(payload: unknown): ParsedWechatSend {
       at = Object.fromEntries(entries.map(([wxid, name]) => [wxid.trim(), String(name).trim()]))
     }
     content = { type: 'text', text, ...(at ? { at } : {}) }
+  } else if (type === 'music') {
+    const title = readSendString(body.title)
+    if (!title) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: 'type=music 时 title（歌曲名）必填'
+      }
+    }
+    if (title.length > 200) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: `title 长度 ${title.length} 超过上限 200 字符`
+      }
+    }
+    const rawUrl = readSendString(body.url)
+    const rawDataUrl = readSendString(body.dataurl) || readSendString(body.stream_url)
+    const dataurl = rawDataUrl || rawUrl
+    const shareUrl = rawUrl || dataurl
+    if (!shareUrl) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: 'type=music 时 url 或 dataurl 至少填写一个有效链接'
+      }
+    }
+    if (!/^https?:\/\//i.test(shareUrl) || (dataurl && !/^https?:\/\//i.test(dataurl))) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_REQUEST',
+        message: 'url 与 dataurl 必须以 http:// 或 https:// 开头'
+      }
+    }
+    const lowdataurl = readSendString(body.lowdataurl)
+    const des = readSendString(body.des) || readSendString(body.singer) || readSendString(body.artist)
+    const albumUrl =
+      readSendString(body.album_url) ||
+      readSendString(body.albumUrl) ||
+      readSendString(body.img) ||
+      readSendString(body.cover) ||
+      readSendString(body.thumb_url)
+    const lyric = readSendString(body.lyric)
+    const appid = readSendString(body.appid)
+    content = {
+      type: 'music',
+      title,
+      url: shareUrl,
+      ...(dataurl ? { dataurl } : {}),
+      ...(lowdataurl ? { lowdataurl } : {}),
+      ...(des ? { des } : {}),
+      ...(albumUrl ? { albumUrl } : {}),
+      ...(lyric ? { lyric } : {}),
+      ...(appid ? { appid } : {})
+    }
   } else {
     const filePath = readSendString(body.filePath)
     if (!filePath) {
@@ -884,14 +1004,7 @@ function createWechatSendRoute(
     }
     const contentType = parsed.content.type
     if (!capability.capabilities[contentType]) {
-      const label =
-        contentType === 'text'
-          ? '文字'
-          : contentType === 'image'
-            ? '图片'
-            : contentType === 'file'
-              ? '文件'
-              : '语音'
+      const label = WECHAT_SEND_TYPE_LABELS[contentType] ?? contentType
       return sendWechatSendError(res, 503, 'SEND_NOT_READY', `当前微信发送能力不支持发送${label}`, {
         capabilityStatus: capability.status,
         capabilities: capability.capabilities

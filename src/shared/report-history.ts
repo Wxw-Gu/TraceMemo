@@ -3,6 +3,12 @@ import type {
   GroupReportMetadata,
   GroupReportRenderSnapshot
 } from './group-report'
+import type {
+  ReportDigestMeta,
+  ReportDocumentV2,
+  ReportGenerationConfigSnapshot,
+  ReportProtocolVersion
+} from './report-v2'
 import type { ReportTemplateSelectionId } from './report-templates'
 import type { ReportTemplateRef } from './report-template-package'
 
@@ -66,6 +72,11 @@ export interface GeneratedReportRecord {
   reportMetadata?: GroupReportMetadata
   reportRenderSnapshot?: GroupReportRenderSnapshot
   templateId?: ReportTemplateSelectionId
+  /** 未设置时视为 V1 历史记录。 */
+  schemaVersion?: ReportProtocolVersion
+  documentV2?: ReportDocumentV2
+  digestMeta?: ReportDigestMeta
+  generationConfig?: ReportGenerationConfigSnapshot
 }
 
 export interface SaveGeneratedReportRequest {
@@ -100,6 +111,10 @@ export interface SaveGeneratedReportRequest {
   reportSnapshot?: GroupDailyReport
   reportMetadata?: GroupReportMetadata
   templateId?: ReportTemplateSelectionId
+  schemaVersion?: ReportProtocolVersion
+  documentV2?: ReportDocumentV2
+  digestMeta?: ReportDigestMeta
+  generationConfig?: ReportGenerationConfigSnapshot
 }
 
 export interface UpdateGeneratedReportTemplateRequest {

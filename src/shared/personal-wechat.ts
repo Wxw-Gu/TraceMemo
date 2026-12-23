@@ -42,6 +42,7 @@ export interface PersonalWechatSenderStatus {
   /** 视频与图片共用媒体通道；旧 runtime 不报告该字段。 */
   canSendVideo?: boolean
   canSendFile?: boolean
+  canSendMusic?: boolean
   message: string
   error?: string
 }
@@ -66,6 +67,7 @@ export interface PersonalWechatSendCapability {
     /** 图片/视频共用媒体通道；未报告的旧 runtime 视为 false。 */
     video?: boolean
     file?: boolean
+    music?: boolean
   }
   senderStatus: PersonalWechatSenderStatus
   message: string
@@ -116,12 +118,25 @@ export interface PersonalWechatSendFileRequest extends PersonalWechatSendBaseReq
   fileName?: string
 }
 
+export interface PersonalWechatSendMusicRequest extends PersonalWechatSendBaseRequest {
+  type: 'music'
+  title: string
+  url: string
+  dataurl?: string
+  lowdataurl?: string
+  des?: string
+  albumUrl?: string
+  lyric?: string
+  appid?: string
+}
+
 export type PersonalWechatSendRequest =
   | PersonalWechatSendTextRequest
   | PersonalWechatSendImageRequest
   | PersonalWechatSendVoiceRequest
   | PersonalWechatSendVideoRequest
   | PersonalWechatSendFileRequest
+  | PersonalWechatSendMusicRequest
 
 /** Renderer 请求发送刚刚生成的 TTS 语音；Action 元数据由主进程补齐。 */
 export interface PersonalWechatGeneratedTtsVoiceRequest {

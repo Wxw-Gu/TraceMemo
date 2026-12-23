@@ -1,5 +1,57 @@
 import { describe, expect, it, vi } from 'vitest'
+import { Wcdb4Client } from '../../src/main/wcdb4-client'
 import { WechatDb, type WechatMessage } from '../../src/main/wechat-db'
+
+describe('WechatDb chat table mapping', () => {
+  it('reads a new conversation after session invalidation without reopening the database', async () => {
+    const username = 'wxid_fixture_new'
+    const getMessagesAsync = vi.fn(async (user: string) => [{ msgContent: user, raw: {} }])
+    const client = Object.assign(Object.create(Wcdb4Client.prototype), {
+      cachedSessions: [{ username: 'wxid_fixture_existing' }],
+      sessionCacheGeneration: 0,
+      sessionStatusCache: new Map(),
+      getMessagesAsync
+    }) as Wcdb4Client
+    const db = new WechatDb('', undefined, client)
+    const md5 = db.md5(username)
+
+    expect(await db.getUserMessagesAsync(md5)).toEqual([])
+    const rescan = vi.spyOn(client.getChatTables(), Symbol.iterator)
+    expect(await db.getUserMessagesAsync(md5)).toEqual([])
+    expect(rescan).not.toHaveBeenCalled()
+    expect(getMessagesAsync).not.toHaveBeenCalled()
+
+    client.invalidateSessionCache()
+    Object.assign(client, { cachedSessions: [{ username: 'wxid_fixture_existing' }, { username }] })
+    expect(await db.getUserMessagesAsync(md5)).toEqual([{ msgContent: username, raw: {} }])
+    expect(getMessagesAsync).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes a seeded mapping on a miss and reuses it for other read paths', async () => {
+    const known = { name: 'Chat_known', db_number: 'wxid_fixture_known' }
+    const group = { name: 'Chat_new', db_number: 'fixture_new@chatroom' }
+    const tables = [known, group]
+    const client = {
+      getChatTables: vi.fn(() => tables),
+      getMessages: vi.fn(() => []),
+      getMessagesAsync: vi.fn(async () => []),
+      countVoiceMessagesAsync: vi.fn(async () => 2),
+      getGroupMembers: vi.fn(() => [{ m_nsUsrName: 'wxid_fixture_member', nickname: 'Member' }])
+    }
+    const db = new WechatDb('', undefined, client as unknown as Wcdb4Client, [known])
+
+    db.getUserMessages('known')
+    expect(client.getChatTables).not.toHaveBeenCalled()
+    expect(db.getGroupMembersForChat('new')).toEqual({ wxid_fixture_member: 'Member' })
+    db.getUserMessages('new', 1, 2)
+    await db.getUserMessagesForExport('new', 1, 2)
+    expect(await db.getUserVoiceMessageCountAsync('new', 1, 2)).toBe(2)
+    expect(client.getMessages).toHaveBeenLastCalledWith(group.db_number, 1, 2, undefined)
+    expect(client.getMessagesAsync).toHaveBeenCalledWith(group.db_number, 1, 2)
+    expect(client.countVoiceMessagesAsync).toHaveBeenCalledWith(group.db_number, 1, 2)
+    expect(client.getChatTables).toHaveBeenCalledOnce()
+  })
+})
 
 describe('WechatDb normalized messages', () => {
   it('keeps normalized identity fields when raw table columns conflict', async () => {

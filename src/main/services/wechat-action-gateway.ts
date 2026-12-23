@@ -611,6 +611,47 @@ export function normalizeActionRequest(value: unknown): WechatActionRequest | nu
       content: { type: 'text', text, ...(at ? { at } : {}) }
     } as WechatActionRequest
   }
+  if (contentType === 'music') {
+    const raw = content as Record<string, unknown>
+    const title = String(raw.title || '').trim()
+    const url = String(raw.url || '').trim()
+    const dataurl = String(raw.dataurl || '').trim() || url
+    const shareUrl = url || dataurl
+    if (!title || title.length > 200 || !shareUrl) return null
+    const lowdataurl = String(raw.lowdataurl || '').trim()
+    const des = String(raw.des || '').trim()
+    const albumUrl = String(raw.albumUrl || '').trim()
+    const lyric = String(raw.lyric || '').trim()
+    const appid = String(raw.appid || '').trim()
+    return {
+      ...input,
+      origin,
+      purpose,
+      triggerType,
+      ...(input.id ? { id: String(input.id).trim() } : {}),
+      ...(input.idempotencyKey ? { idempotencyKey: String(input.idempotencyKey).trim() } : {}),
+      ...(input.sourceId ? { sourceId: String(input.sourceId).trim() } : {}),
+      ...(input.executionId ? { executionId: String(input.executionId).trim() } : {}),
+      recipient: {
+        type: recipientType,
+        id: recipientId,
+        ...((recipient as { name?: unknown }).name
+          ? { name: String((recipient as { name?: unknown }).name).trim() }
+          : {})
+      },
+      content: {
+        type: 'music',
+        title,
+        url: shareUrl,
+        ...(dataurl ? { dataurl } : {}),
+        ...(lowdataurl ? { lowdataurl } : {}),
+        ...(des ? { des } : {}),
+        ...(albumUrl ? { albumUrl } : {}),
+        ...(lyric ? { lyric } : {}),
+        ...(appid ? { appid } : {})
+      }
+    } as WechatActionRequest
+  }
   if (
     contentType !== 'image' &&
     contentType !== 'video' &&
@@ -693,6 +734,20 @@ function toPersonalWechatSendRequest(request: WechatActionRequest): PersonalWech
       ...(request.content.name ? { fileName: request.content.name } : {})
     }
   }
+  if (request.content.type === 'music') {
+    return {
+      ...base,
+      type: 'music',
+      title: request.content.title,
+      url: request.content.url,
+      ...(request.content.dataurl ? { dataurl: request.content.dataurl } : {}),
+      ...(request.content.lowdataurl ? { lowdataurl: request.content.lowdataurl } : {}),
+      ...(request.content.des ? { des: request.content.des } : {}),
+      ...(request.content.albumUrl ? { albumUrl: request.content.albumUrl } : {}),
+      ...(request.content.lyric ? { lyric: request.content.lyric } : {}),
+      ...(request.content.appid ? { appid: request.content.appid } : {})
+    }
+  }
   const metadata = request.metadata && typeof request.metadata === 'object' ? request.metadata : {}
   const fromId = typeof metadata.fromId === 'string' ? metadata.fromId.trim() : ''
   const durationMs =
@@ -737,6 +792,14 @@ export function toPersonalWechatSendResult(
 function contentAudit(
   content: WechatActionContent
 ): Pick<WechatActionAuditRecord, 'contentPreview' | 'contentHash'> {
+  if (content.type === 'music') {
+    const preview = content.des ? `${content.title} - ${content.des}` : content.title
+    const hashInput = `${content.title}\n${content.dataurl || content.url}`
+    return {
+      contentPreview: preview.slice(0, MAX_CONTENT_PREVIEW_LENGTH),
+      contentHash: createHash('sha256').update(hashInput).digest('hex')
+    }
+  }
   const raw = content.type === 'text' ? content.text : content.path
   const preview =
     content.type === 'text'
@@ -759,7 +822,9 @@ function contentTypeLabel(type: WechatActionContent['type']): string {
         ? '视频'
         : type === 'file'
           ? '文件'
-          : '语音'
+          : type === 'music'
+            ? '音乐卡片'
+            : '语音'
 }
 
 function normalizeAuditRecords(values: unknown[]): WechatActionAuditRecord[] {

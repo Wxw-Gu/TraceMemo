@@ -64,7 +64,7 @@ function capabilityOf(
     supported: true,
     ready: true,
     status: 'ready',
-    capabilities: { text: true, image: true, voice: true, file: true },
+    capabilities: { text: true, image: true, voice: true, video: true, file: true, music: true },
     senderStatus: {} as PersonalWechatSendCapability['senderStatus'],
     message: '可以发送',
     ...overrides
@@ -189,6 +189,39 @@ describe('POST /api/v1/wechat/send', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it('type=video 时接受 filePath 并按 video 动作投递', async () => {
+    const filePath = path.join(root, 'demo.mp4')
+    await fs.writeFile(filePath, 'fake-mp4')
+
+    const response = await post({ to: 'filehelper', type: 'video', filePath })
+    expect(response.status).toBe(200)
+    expect((await response.json()).success).toBe(true)
+
+    const action = lastAction()
+    expect(action.purpose).toBe('api_video')
+    expect(action.content).toEqual({ type: 'video', path: filePath })
+  })
+
+  it('type=video 缺少 filePath 时返回 400，不进入投递', async () => {
+    const response = await post({ to: 'filehelper', type: 'video' })
+    expect(response.status).toBe(400)
+    expect((await response.json()).errorCode).toBe('INVALID_REQUEST')
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('type=video 能力缺失时返回 503 且文案是「视频」', async () => {
+    capability = capabilityOf({
+      capabilities: { text: true, image: true, voice: true, file: true, music: true }
+    })
+    const filePath = path.join(root, 'demo.mp4')
+    await fs.writeFile(filePath, 'fake-mp4')
+
+    const response = await post({ to: 'filehelper', type: 'video', filePath })
+    expect(response.status).toBe(503)
+    expect((await response.json()).error).toContain('视频')
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('发送能力未就绪时返回 503', async () => {
     capability = capabilityOf({
       ready: false,
@@ -299,6 +332,65 @@ describe('POST /api/v1/wechat/send', () => {
     const response = await post({ to: 'filehelper', type: 'image', filePath: imagePath })
     expect(response.status).toBe(200)
     expect(lastAction().content).toEqual({ type: 'image', path: imagePath })
+  })
+
+  it('音乐卡片透传完整字段并支持参数别名，未传 appid 时不自动填充', async () => {
+    const response = await post({
+      to: 'filehelper',
+      type: 'music',
+      title: '测试歌曲',
+      singer: '测试歌手',
+      url: 'https://example.invalid/song/1',
+      stream_url: 'https://example.invalid/song/1.mp3',
+      img: 'https://example.invalid/cover.jpg',
+      lyric: '[00:00.000] 词'
+    })
+    expect(response.status).toBe(200)
+    expect(lastAction().content).toEqual({
+      type: 'music',
+      title: '测试歌曲',
+      des: '测试歌手',
+      url: 'https://example.invalid/song/1',
+      dataurl: 'https://example.invalid/song/1.mp3',
+      albumUrl: 'https://example.invalid/cover.jpg',
+      lyric: '[00:00.000] 词'
+    })
+  })
+
+  it('音乐卡片显式传入 appid 时原样透传', async () => {
+    const response = await post({
+      to: 'filehelper',
+      type: 'music',
+      title: '测试歌曲',
+      dataurl: 'https://example.invalid/only.mp3',
+      appid: 'wxe6f1e2780ae2a481'
+    })
+    expect(response.status).toBe(200)
+    expect(lastAction().content).toEqual({
+      type: 'music',
+      title: '测试歌曲',
+      url: 'https://example.invalid/only.mp3',
+      dataurl: 'https://example.invalid/only.mp3',
+      appid: 'wxe6f1e2780ae2a481'
+    })
+  })
+
+  it('音乐卡片缺少 title 或链接非法时返回 400', async () => {
+    const missingTitle = await post({
+      to: 'filehelper',
+      type: 'music',
+      url: 'https://example.invalid/only.mp3'
+    })
+    expect(missingTitle.status).toBe(400)
+
+    const badUrl = await post({
+      to: 'filehelper',
+      type: 'music',
+      title: '测试歌曲',
+      url: '/local/file.mp3'
+    })
+    expect(badUrl.status).toBe(400)
+    expect(execute).not.toHaveBeenCalled()
   })
 
   it('底层发送失败时返回 502 并带上 errorCode', async () => {

@@ -8,9 +8,13 @@ const SKILL_RELATIVE_PATHS = [
   join('skill', 'tracememo-reader', 'SKILL.md'),
   join('skill', 'wechatexplorer-reader', 'SKILL.md')
 ]
+const MUSIC_FINDER_SKILL_RELATIVE_PATHS = [join('skill', 'wechat-music-finder', 'SKILL.md')]
 const GITHUB_URL = 'https://github.com/Wxw-Gu/TraceMemo/tree/main/docs/skill/tracememo-reader'
+const MUSIC_FINDER_GITHUB_URL =
+  'https://github.com/Wxw-Gu/TraceMemo/tree/main/docs/skill/wechat-music-finder'
 
 export const READER_SKILL_NAME = 'tracememo-reader'
+export const MUSIC_FINDER_SKILL_NAME = 'wechat-music-finder'
 
 type SkillResourceSource = 'development' | 'bundled'
 
@@ -46,6 +50,15 @@ export interface SkillDocument {
   modifiedAt: string
   markdown: string
   filePath: string
+}
+
+export interface SkillBundleFile {
+  path: string
+  content: string
+}
+
+export interface SkillBundleDocument extends SkillDocument {
+  files: SkillBundleFile[]
 }
 
 export interface SkillFrontmatter {
@@ -154,15 +167,18 @@ export function readSkillDocument(filePath: string): SkillDocument | null {
   }
 }
 
-export function getSkillCandidates(environment?: SkillPathEnvironment): SkillCandidate[] {
+export function getSkillCandidatesFor(
+  relativePaths: string[],
+  environment?: SkillPathEnvironment
+): SkillCandidate[] {
   const runtime = environment || currentEnvironment()
-  const developmentPaths = SKILL_RELATIVE_PATHS.flatMap((relativePath) => [
+  const developmentPaths = relativePaths.flatMap((relativePath) => [
     join(runtime.appPath, 'docs', relativePath),
     join(runtime.cwd, 'docs', relativePath),
     join(dirname(runtime.appPath), 'docs', relativePath)
   ])
   const execDirectory = dirname(runtime.execPath)
-  const bundledPaths = SKILL_RELATIVE_PATHS.flatMap((relativePath) => [
+  const bundledPaths = relativePaths.flatMap((relativePath) => [
     join(runtime.resourcesPath, relativePath),
     join(runtime.resourcesPath, 'resources', relativePath),
     join(dirname(runtime.appPath), relativePath),
@@ -177,6 +193,44 @@ export function getSkillCandidates(environment?: SkillPathEnvironment): SkillCan
           ...bundledPaths.map((path) => ({ path, source: 'bundled' as const }))
         ]
   )
+}
+
+export function getSkillCandidates(environment?: SkillPathEnvironment): SkillCandidate[] {
+  return getSkillCandidatesFor(SKILL_RELATIVE_PATHS, environment)
+}
+
+export function resolveMusicFinderSkillBundle(
+  environment?: SkillPathEnvironment
+): SkillBundleDocument | null {
+  try {
+    const candidates = getSkillCandidatesFor(MUSIC_FINDER_SKILL_RELATIVE_PATHS, environment)
+    const resolved = candidates.find((candidate) => existsSync(candidate.path))
+    if (!resolved) return null
+    const stats = statSync(resolved.path)
+    const markdown = readFileSync(resolved.path, 'utf-8')
+    const frontmatter = parseSkillFrontmatter(markdown)
+    const skillDir = dirname(resolved.path)
+    const files: SkillBundleFile[] = [{ path: 'SKILL.md', content: markdown }]
+    const scriptPath = join(skillDir, 'scripts', 'search_music.py')
+    if (existsSync(scriptPath)) {
+      files.push({
+        path: 'scripts/search_music.py',
+        content: readFileSync(scriptPath, 'utf-8')
+      })
+    }
+    const document: SkillBundleDocument = {
+      name: frontmatter.name || MUSIC_FINDER_SKILL_NAME,
+      contentHash: hashSkillContent(files.map((item) => `${item.path}\n${item.content}`).join('\n')),
+      modifiedAt: stats.mtime.toISOString(),
+      markdown,
+      filePath: resolved.path,
+      files
+    }
+    if (frontmatter.version) document.version = frontmatter.version
+    return document
+  } catch {
+    return null
+  }
 }
 
 export function resolveSkillResourceStatus(
@@ -231,6 +285,12 @@ export const skillResourceService = {
     if (!status.available || !status.filePath) return null
     return readSkillDocument(status.filePath)
   },
+
+  getMusicFinderBundle(): SkillBundleDocument | null {
+    return resolveMusicFinderSkillBundle()
+  },
+
+  musicFinderGithubUrl: MUSIC_FINDER_GITHUB_URL,
 
   async read(): Promise<{ success: boolean; content?: string; error?: string }> {
     const status = this.getStatus()
