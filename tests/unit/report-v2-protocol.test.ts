@@ -307,7 +307,7 @@ describe('report-v2 protocol, prompt compiler and safety', () => {
       id: 'render_test',
       config,
       configSnapshot: renderSnapshot,
-      metadata: baseMeta,
+      metaBase: baseMeta,
       facts: baseFacts,
       evidenceIndex: { avatars: {}, images: {} },
       rawLlmOutput: JSON.stringify({
