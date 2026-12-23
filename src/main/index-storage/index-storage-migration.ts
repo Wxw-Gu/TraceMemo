@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   INDEX_STORAGE_IMAGE_TEXT_DIR,
   INDEX_STORAGE_KNOWLEDGE_DIR,
+  INDEX_STORAGE_MARKER_FILE,
   type IndexStorageActionResult,
   type IndexStorageFailure,
   type IndexStorageMigrationPhase,
@@ -334,6 +335,17 @@ function compareTrees(sourceRoot: string, stagedRoot: string): string | null {
     try {
       entries = fs.readdirSync(source, { withFileTypes: true })
     } catch (error) {
+      // 顶层源索引目录尚未创建时（如仅建了图片文字索引），与 copyTree 保持一致，核验暂存侧为空目录即放行。
+      if (relative === '' && (error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        try {
+          const stagedEntries = fs.readdirSync(stagedRoot)
+          if (stagedEntries.length === 0) return null
+          return `源目录不存在但目标目录非空：${stagedRoot}`
+        } catch (stagedError) {
+          if ((stagedError as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+          return `无法读取目标目录：${stagedRoot}（${stagedError instanceof Error ? stagedError.message : String(stagedError)}）`
+        }
+      }
       // 源目录读不到 = 校验无法完成，绝不能当成"通过"。
       return `无法读取源目录：${source}（${error instanceof Error ? error.message : String(error)}）`
     }
@@ -1024,8 +1036,34 @@ export class IndexStorageMigration {
       )
       throw new Error(`${reason}（回退失败）`)
     }
+    this.cleanupRevertedTarget(plan)
     this.setPhase(plan, 'failed', `${reason}，已回退到原位置`)
     throw new Error(reason)
+  }
+
+  /** 配置已安全回退时，清理本次迁移写入目标目录的副本，避免原地重试被残留目录阻塞。 */
+  private cleanupRevertedTarget(plan: IndexStorageMigrationPlan): void {
+    if (plan.restoreDefault || !plan.committedInstanceId) return
+    const marker = readIndexRootMarker(plan.targetRoot)
+    if (!marker || marker.instanceId !== plan.committedInstanceId) return
+    for (const [name, sqliteName] of [
+      [INDEX_STORAGE_KNOWLEDGE_DIR, 'knowledge.sqlite'],
+      [INDEX_STORAGE_IMAGE_TEXT_DIR, 'image-text-index.sqlite']
+    ] as const) {
+      const target = path.join(plan.targetRoot, name)
+      if (!fs.existsSync(target)) continue
+      try {
+        if (!assertOwnedIndexDirectory(target, sqliteName).ok) continue
+        fs.rmSync(target, { recursive: true, force: true })
+      } catch {
+        // 清理失败不影响已完成的回退结果，源目录仍保持完好。
+      }
+    }
+    try {
+      fs.rmSync(path.join(plan.targetRoot, INDEX_STORAGE_MARKER_FILE), { force: true })
+    } catch {
+      // 忽略 marker 删除失败。
+    }
   }
 
   private async copyStage(
@@ -1155,7 +1193,7 @@ export class IndexStorageMigration {
     }
     const instanceId = plan.committedInstanceId
 
-    const moveOne = (name: string): void => {
+    const moveOne = (name: string, sqliteName: string): void => {
       const staged = path.join(staging, name)
       const target = path.join(plan.targetRoot, name)
       if (!fs.existsSync(staged)) {
@@ -1166,15 +1204,24 @@ export class IndexStorageMigration {
       if (fs.existsSync(target)) {
         const leftovers = fs.readdirSync(target)
         if (leftovers.length > 0) {
-          throw new Error(`目标目录已存在且非空：${target}`)
+          // 仅当目标根为本应用专属目录且子目录不含任何陌生文件时，才替换上次失败回退遗留的副本。
+          const canReplaceOwnedLeftover =
+            !plan.restoreDefault &&
+            Boolean(readIndexRootMarker(plan.targetRoot)) &&
+            assertOwnedIndexDirectory(target, sqliteName).ok
+          if (!canReplaceOwnedLeftover) {
+            throw new Error(`目标目录已存在且非空：${target}`)
+          }
+          fs.rmSync(target, { recursive: true, force: true })
+        } else {
+          fs.rmdirSync(target)
         }
-        fs.rmdirSync(target)
       }
       fs.renameSync(staged, target)
     }
 
-    moveOne(INDEX_STORAGE_KNOWLEDGE_DIR)
-    moveOne(INDEX_STORAGE_IMAGE_TEXT_DIR)
+    moveOne(INDEX_STORAGE_KNOWLEDGE_DIR, 'knowledge.sqlite')
+    moveOne(INDEX_STORAGE_IMAGE_TEXT_DIR, 'image-text-index.sqlite')
 
     // 目标目录已经就位，但配置还没写 —— 最危险的一个窗口：新盘有数据、应用还认旧路径。
     crashPoint('after-rename')

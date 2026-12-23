@@ -753,3 +753,174 @@ describe('迁移互斥锁', () => {
     expect(harness.migration.readPlan()?.phase).toBe('cleanup-pending')
   })
 })
+
+describe('IndexStorageService 端到端迁移与 Windows 回归修复', () => {
+  it('构造迁移器时正确透传 getStoredInstanceId，完整迁移并清理旧副本不报身份不一致', async () => {
+    const userData = tempDir('svc-e2e-userdata')
+    const parent = tempDir('svc-e2e-target')
+    seedIndexes(userData)
+
+    let configuredRoot = ''
+    let storedInstanceId = ''
+    const service = new IndexStorageService({
+      userDataPath: userData,
+      supported: true,
+      getConfiguredRoot: () => configuredRoot,
+      getStoredInstanceId: () => storedInstanceId,
+      setConfiguredRoot: (root, instanceId) => {
+        configuredRoot = root
+        storedInstanceId = instanceId
+        return { ok: true }
+      },
+      protectedRoots: [],
+      log: () => undefined
+    })
+
+    const prepared = service.prepareMigration(parent)
+    expect(prepared.ok).toBe(true)
+
+    const outcome = await service.getMigration().runPendingPlan({})
+    expect(outcome.error).toBeUndefined()
+    expect(outcome.plan?.phase).toBe('cleanup-pending')
+    expect(configuredRoot).toBe(path.join(parent, 'TraceMemo-Indexes'))
+    expect(storedInstanceId).toBeTruthy()
+    expect(service.getIdentity().status).toBe('bound')
+
+    const cleanup = await service.cleanupSource()
+    expect(cleanup.ok).toBe(true)
+  })
+
+  it('源目录只有图片文字索引、尚未创建 knowledge 目录时不报 ENOENT 并成功迁移', async () => {
+    const userData = tempDir('svc-imgonly-userdata')
+    const parent = tempDir('svc-imgonly-target')
+    // 只创建图片文字索引，刻意不创建 knowledge 目录。
+    createDatabase(path.join(userData, 'image-text-index', ACCOUNT_A, 'image-text-index.sqlite'), {
+      table: 'image_text_entries',
+      rows: 5
+    })
+    expect(fs.existsSync(path.join(userData, 'knowledge'))).toBe(false)
+
+    let configuredRoot = ''
+    let storedInstanceId = ''
+    const service = new IndexStorageService({
+      userDataPath: userData,
+      supported: true,
+      getConfiguredRoot: () => configuredRoot,
+      getStoredInstanceId: () => storedInstanceId,
+      setConfiguredRoot: (root, instanceId) => {
+        configuredRoot = root
+        storedInstanceId = instanceId
+        return { ok: true }
+      },
+      protectedRoots: [],
+      log: () => undefined
+    })
+
+    expect(service.prepareMigration(parent).ok).toBe(true)
+    const outcome = await service.getMigration().runPendingPlan({})
+    expect(outcome.error).toBeUndefined()
+    expect(outcome.plan?.phase).toBe('cleanup-pending')
+    expect(
+      fs.existsSync(
+        path.join(parent, 'TraceMemo-Indexes', 'image-text-index', ACCOUNT_A, 'image-text-index.sqlite')
+      )
+    ).toBe(true)
+  })
+
+  it('健康检查失败回退时清理本次写入的残留副本，允许原地重试成功', async () => {
+    const userData = tempDir('svc-revert-userdata')
+    const parent = tempDir('svc-revert-target')
+    seedIndexes(userData)
+
+    let configuredRoot = ''
+    let storedInstanceId = ''
+    let tamperInstanceOnce = true
+    const service = new IndexStorageService({
+      userDataPath: userData,
+      supported: true,
+      getConfiguredRoot: () => configuredRoot,
+      getStoredInstanceId: () => (tamperInstanceOnce ? '' : storedInstanceId),
+      setConfiguredRoot: (root, instanceId) => {
+        configuredRoot = root
+        storedInstanceId = instanceId
+        return { ok: true }
+      },
+      protectedRoots: [],
+      log: () => undefined
+    })
+
+    expect(service.prepareMigration(parent).ok).toBe(true)
+    const failed = await service.getMigration().runPendingPlan({})
+    expect(failed.error).toContain('配置里的存储身份与目标目录不一致')
+    expect(configuredRoot).toBe('')
+    // 本次写入目标的残留目录应已被回退清理，避免阻塞下次重试。
+    const targetRoot = path.join(parent, 'TraceMemo-Indexes')
+    expect(fs.existsSync(path.join(targetRoot, 'knowledge'))).toBe(false)
+
+    tamperInstanceOnce = false
+    expect(service.prepareMigration(parent).ok).toBe(true)
+    const retried = await service.getMigration().runPendingPlan({})
+    expect(retried.error).toBeUndefined()
+    expect(retried.plan?.phase).toBe('cleanup-pending')
+  })
+
+  it('旧版本失败遗留的本应用索引副本允许安全覆盖重试，但含陌生文件时仍严格拒绝', async () => {
+    const userData = tempDir('svc-leftover-userdata')
+    const parent = tempDir('svc-leftover-target')
+    seedIndexes(userData)
+    const targetRoot = path.join(parent, 'TraceMemo-Indexes')
+    // 模拟旧版本回退残留：目标目录有 TraceMemo marker 和纯账号子目录副本。
+    seedIndexes(targetRoot)
+    writeIndexRootMarker(targetRoot, { instanceId: 'old-failed-instance' })
+
+    let configuredRoot = ''
+    let storedInstanceId = ''
+    const service = new IndexStorageService({
+      userDataPath: userData,
+      supported: true,
+      getConfiguredRoot: () => configuredRoot,
+      getStoredInstanceId: () => storedInstanceId,
+      setConfiguredRoot: (root, instanceId) => {
+        configuredRoot = root
+        storedInstanceId = instanceId
+        return { ok: true }
+      },
+      protectedRoots: [],
+      log: () => undefined
+    })
+
+    expect(service.prepareMigration(parent).ok).toBe(true)
+    const okOutcome = await service.getMigration().runPendingPlan({})
+    expect(okOutcome.error).toBeUndefined()
+    expect(okOutcome.plan?.phase).toBe('cleanup-pending')
+
+    // 若目标 knowledge 下混入了用户的陌生文件，则绝不覆盖删除。
+    const parent2 = tempDir('svc-stranger-target')
+    const targetRoot2 = path.join(parent2, 'TraceMemo-Indexes')
+    seedIndexes(targetRoot2)
+    writeIndexRootMarker(targetRoot2, { instanceId: 'old-failed-instance-2' })
+    fs.writeFileSync(path.join(targetRoot2, 'knowledge', 'user-notes.txt'), 'keep me')
+
+    const userData2 = tempDir('svc-stranger-userdata')
+    seedIndexes(userData2)
+    let root2 = ''
+    let id2 = ''
+    const service2 = new IndexStorageService({
+      userDataPath: userData2,
+      supported: true,
+      getConfiguredRoot: () => root2,
+      getStoredInstanceId: () => id2,
+      setConfiguredRoot: (root, instanceId) => {
+        root2 = root
+        id2 = instanceId
+        return { ok: true }
+      },
+      protectedRoots: [],
+      log: () => undefined
+    })
+    expect(service2.prepareMigration(parent2).ok).toBe(true)
+    const blocked = await service2.getMigration().runPendingPlan({})
+    expect(blocked.error).toContain('目标目录已存在且非空')
+    expect(fs.existsSync(path.join(targetRoot2, 'knowledge', 'user-notes.txt'))).toBe(true)
+  })
+})
