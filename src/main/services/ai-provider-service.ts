@@ -746,6 +746,24 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
   return Object.keys(headers).some((header) => header.toLowerCase() === normalizedName)
 }
 
+/**
+ * OpenCode Go 要求每次请求带 x-opencode-session 与 User-Agent。
+ * 所有发往 opencode.ai/zen/go 的路径（普通聊天、测试连接、Tool Calling）都必须经过这里。
+ */
+function withOpencodeGoHeaders(provider: AIProviderSummary, sessionId?: string): AIProviderSummary {
+  // Match the endpoint, not the editable provider name or model name.
+  const url = new URL(provider.baseUrl)
+  if (url.hostname !== 'opencode.ai' || !/^\/zen\/go(?:\/|$)/.test(url.pathname)) return provider
+  const extraHeaders = Object.fromEntries(
+    Object.entries(provider.advanced.extraHeaders).filter(
+      ([name]) => name.toLowerCase() !== 'x-opencode-session'
+    )
+  )
+  extraHeaders['x-opencode-session'] = sessionId?.trim() || randomUUID()
+  if (!hasHeader(extraHeaders, 'user-agent')) extraHeaders['user-agent'] = 'TraceMemo'
+  return { ...provider, advanced: { ...provider.advanced, extraHeaders } }
+}
+
 function requestProvider(
   provider: AIProviderSummary,
   apiKey: string,
@@ -756,18 +774,7 @@ function requestProvider(
   onDelta?: AIChatDeltaHandler,
   sessionId?: string
 ): Promise<AIRequestResult> {
-  // Match the endpoint, not the editable provider name or model name.
-  const url = new URL(provider.baseUrl)
-  if (url.hostname === 'opencode.ai' && /^\/zen\/go(?:\/|$)/.test(url.pathname)) {
-    const extraHeaders = Object.fromEntries(
-      Object.entries(provider.advanced.extraHeaders).filter(
-        ([name]) => name.toLowerCase() !== 'x-opencode-session'
-      )
-    )
-    extraHeaders['x-opencode-session'] = sessionId?.trim() || randomUUID()
-    if (!hasHeader(extraHeaders, 'user-agent')) extraHeaders['user-agent'] = 'TraceMemo'
-    provider = { ...provider, advanced: { ...provider.advanced, extraHeaders } }
-  }
+  provider = withOpencodeGoHeaders(provider, sessionId)
   if (provider.type === 'anthropic-messages') {
     return requestAnthropic(provider, apiKey, model, messages, testing, signal)
   }
@@ -1034,6 +1041,7 @@ async function requestOpenAICompatibleWithTools(
   usage?: AIRequestResult['usage']
   elapsedMs?: number
 }> {
+  provider = withOpencodeGoHeaders(provider)
   const responses = provider.advanced.apiProtocol === 'responses'
   const endpoint = responses
     ? responsesEndpoint(provider.baseUrl)
