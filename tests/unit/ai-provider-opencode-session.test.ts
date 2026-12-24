@@ -83,6 +83,26 @@ describe('OpenCode Go session headers', () => {
     ).toEqual({ 'x-custom': 'kept' })
   })
 
+  it('sends OpenCode Go headers on the Tool Calling path used by 问问微信', async () => {
+    const { service, fetchMock } = setup()
+    const tools = [
+      {
+        type: 'function' as const,
+        function: {
+          name: 'noop',
+          description: 'noop',
+          parameters: { type: 'object', properties: {} }
+        }
+      }
+    ]
+    const result = await service.chatWithTools([{ role: 'user', content: 'q' }], tools)
+    expect(result.success).toBe(true)
+    expect(headers(fetchMock).get('x-opencode-session')).toMatch(uuid)
+    expect(headers(fetchMock).get('user-agent')).toBe('TraceMemo')
+    expect(headers(fetchMock).get('authorization')).toBe('Bearer test-key')
+    expect(headers(fetchMock).get('x-custom')).toBe('kept')
+  })
+
   it.each(['chat-completions', 'responses', 'anthropic'] as const)(
     'covers %s inference and connection tests',
     async (protocol) => {

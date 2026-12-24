@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from 'vitest'
 // 图片引用会挂载 ImageBubble，这里不需要真的去取图。
 vi.mock('../../src/renderer/src/components/image-loader', () => ({
   getCachedLoadedImage: vi.fn(() => undefined),
-  requestImage: vi.fn(() => Promise.resolve({ data: '', isThumbnail: true }))
+  requestImage: vi.fn(() => Promise.resolve({ data: '', isThumbnail: true })),
+  setCachedLoadedImage: vi.fn(),
+  subscribeOriginalImageDownloaded: vi.fn(() => () => undefined)
 }))
 
 import { RichMessageBubble } from '../../src/renderer/src/components/RichMessageBubble'

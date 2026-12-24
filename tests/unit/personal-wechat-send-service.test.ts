@@ -479,6 +479,26 @@ describe('Windows request', () => {
     })
   })
 
+  it('builds the unified text request with group @ targets', () => {
+    expect(
+      buildWindowsWechatRequest({
+        to: 'room@chatroom',
+        type: 'text',
+        text: ' 测试发送 ',
+        isGroup: true,
+        at: { wxid_fixture_member: '测试成员' }
+      })
+    ).toEqual({
+      endpoint: '/SendMsg',
+      body: {
+        toWxid: 'room@chatroom',
+        type: 'text',
+        msg: '测试发送',
+        at: { wxid_fixture_member: '测试成员' }
+      }
+    })
+  })
+
   it('builds the unified image request with a local path', () => {
     expect(
       buildWindowsWechatRequest({

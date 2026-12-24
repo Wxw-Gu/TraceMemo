@@ -2055,6 +2055,7 @@ async function runSingleExport(
               imageDatName?: string
               cdnFileId?: string
               cdnAesKey?: string
+              cdnFileType?: number
               exportMediaUrl?: string
               nested?: unknown[]
             }>,
@@ -2117,15 +2118,39 @@ async function runSingleExport(
                 try {
                   const saveDir = join(app.getPath('userData'), 'original-images')
                   await fs.mkdir(saveDir, { recursive: true })
-                  const hostResult = await macWechatRuntimeManager.downloadOriginalImage({
-                    fileid: item.cdnFileId,
-                    aeskey: item.cdnAesKey,
-                    ...(item.imageMd5 || item.thumbMd5
-                      ? { md5: item.imageMd5 || item.thumbMd5 }
-                      : {}),
-                    save_path: saveDir,
-                    timeout_ms: 45_000
-                  })
+                  const primaryFileType =
+                    typeof item.cdnFileType === 'number' && item.cdnFileType > 0
+                      ? item.cdnFileType
+                      : 1
+                  const candidateFileTypes = Array.from(
+                    new Set<number>([primaryFileType, primaryFileType === 2 ? 1 : 2])
+                  )
+                  let hostResult: Awaited<
+                    ReturnType<typeof macWechatRuntimeManager.downloadOriginalImage>
+                  > = { success: false }
+                  for (const fileTypeAttempt of candidateFileTypes) {
+                    hostResult = await macWechatRuntimeManager.downloadOriginalImage({
+                      fileid: item.cdnFileId,
+                      aeskey: item.cdnAesKey,
+                      ...(item.imageMd5 || item.thumbMd5
+                        ? { md5: item.imageMd5 || item.thumbMd5 }
+                        : {}),
+                      file_type: fileTypeAttempt,
+                      save_path: saveDir,
+                      timeout_ms: 25_000
+                    })
+                    if (
+                      hostResult.success &&
+                      hostResult.file_path &&
+                      (await pathExists(hostResult.file_path))
+                    ) {
+                      break
+                    }
+                    const retryable = ['TIMEOUT', 'CDN_TIMEOUT', 'DOWNLOAD_FAILED', 'INVALID_PARAMS'].includes(
+                      String(hostResult.error_code || '').toUpperCase()
+                    )
+                    if (!retryable) break
+                  }
                   if (
                     hostResult.success &&
                     hostResult.file_path &&

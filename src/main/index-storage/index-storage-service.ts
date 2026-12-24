@@ -52,6 +52,8 @@ export interface IndexStorageServiceDeps {
   listRunningTasks?: () => string[]
   /** 微信原始数据目录，禁止把索引放进去。 */
   getWechatRoots?: () => string[]
+  /** 仅测试沙箱覆盖系统保护目录清单。 */
+  protectedRoots?: string[]
 }
 
 export class IndexStorageService {
@@ -63,8 +65,10 @@ export class IndexStorageService {
       userDataPath: deps.userDataPath,
       getConfiguredRoot: deps.getConfiguredRoot,
       setConfiguredRoot: deps.setConfiguredRoot,
+      ...(deps.getStoredInstanceId ? { getStoredInstanceId: deps.getStoredInstanceId } : {}),
       log: deps.log,
-      ...(deps.listRunningTasks ? { listRunningTasks: deps.listRunningTasks } : {})
+      ...(deps.listRunningTasks ? { listRunningTasks: deps.listRunningTasks } : {}),
+      ...(deps.protectedRoots ? { protectedRoots: deps.protectedRoots } : {})
     })
   }
 

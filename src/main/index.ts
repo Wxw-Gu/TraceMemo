@@ -29,7 +29,7 @@ import { createTrayImage } from './tray-icon'
 import { bootstrapWcdbNativeAsync, Wcdb4Client } from './wcdb4-client'
 import { VoiceService } from './voice-service'
 import { StickerService } from './sticker-service'
-import { parseMessageContent } from './message-parser'
+import { collectForwardBundleImages, parseMessageContent } from './message-parser'
 import {
   ImageDecryptService,
   inspectImageDecoderExecutable,
@@ -2762,11 +2762,15 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     const sessionId = String(request?.sessionId || '').trim()
     const localId = Math.trunc(Number(request?.localId) || 0)
     const createTime = Math.trunc(Number(request?.createTime) || 0)
-    const imageMd5 = String(request?.imageMd5 || '').trim() || undefined
+    const imageMd5 = String(request?.imageMd5 || '').trim().toLowerCase() || undefined
     const imageDatName = String(request?.imageDatName || '').trim() || undefined
     const fileId = String(request?.fileId || '').trim() || undefined
     const aesKey = String(request?.aesKey || '').trim() || undefined
     const rawXml = String(request?.rawXml || '').trim() || undefined
+    const explicitFileType =
+      typeof request?.fileType === 'number' && Number.isInteger(request.fileType) && request.fileType > 0
+        ? request.fileType
+        : undefined
 
     try {
       let xml: string | undefined
@@ -2799,17 +2803,67 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
         }
       }
 
+      const isForwardDataItem = Boolean(!xml && rawXml && /<dataitem\b/i.test(rawXml))
+      const rawDataItemFileTypeMatch = isForwardDataItem
+        ? /<filetype>\s*(\d+)\s*<\/filetype>/i.exec(rawXml!)
+        : null
+      const parsedDataItemFileType = rawDataItemFileTypeMatch?.[1]
+        ? Number.parseInt(rawDataItemFileTypeMatch[1], 10)
+        : 0
+      const resolvedFileType =
+        explicitFileType ??
+        (parsedDataItemFileType > 0 ? parsedDataItemFileType : isForwardDataItem ? 1 : undefined)
+
       const saveDir = join(app.getPath('userData'), 'original-images')
       await fsPromises.mkdir(saveDir, { recursive: true })
 
-      const hostResult = await macWechatRuntimeManager.downloadOriginalImage({
-        ...(xml ? { xml } : {}),
-        ...(fileId ? { fileid: fileId } : {}),
-        ...(aesKey ? { aeskey: aesKey } : {}),
-        ...(imageMd5 ? { md5: imageMd5 } : {}),
-        save_path: saveDir,
-        timeout_ms: 180_000
-      })
+      const isRetryableFileTypeError = (errorCode?: string): boolean => {
+        const code = String(errorCode || '').toUpperCase()
+        return (
+          code === 'TIMEOUT' ||
+          code === 'CDN_TIMEOUT' ||
+          code === 'DOWNLOAD_FAILED' ||
+          code === 'INVALID_PARAMS'
+        )
+      }
+
+      // 合并转发 <dataitem> 的 CDN 文件类型常为 1（而非默认 2），按声明优先并在超时时切换 1/2 兜底。
+      const candidateFileTypes: Array<number | undefined> = xml
+        ? [undefined]
+        : isForwardDataItem || resolvedFileType !== undefined
+          ? Array.from(
+              new Set<number>([
+                resolvedFileType ?? 1,
+                resolvedFileType === 2 ? 1 : 2
+              ])
+            )
+          : [undefined]
+
+      let hostResult: Awaited<ReturnType<typeof macWechatRuntimeManager.downloadOriginalImage>> = {
+        success: false,
+        error_code: 'DOWNLOAD_FAILED',
+        error: '原图下载失败'
+      }
+      for (let attemptIdx = 0; attemptIdx < candidateFileTypes.length; attemptIdx += 1) {
+        const fileTypeAttempt = candidateFileTypes[attemptIdx]
+        const attemptTimeoutMs =
+          !xml && candidateFileTypes.length > 1 ? 25_000 : 180_000
+        hostResult = await macWechatRuntimeManager.downloadOriginalImage({
+          ...(xml ? { xml } : {}),
+          ...(fileId ? { fileid: fileId } : {}),
+          ...(aesKey ? { aeskey: aesKey } : {}),
+          ...(imageMd5 ? { md5: imageMd5 } : {}),
+          ...(fileTypeAttempt !== undefined ? { file_type: fileTypeAttempt } : {}),
+          save_path: saveDir,
+          timeout_ms: attemptTimeoutMs
+        })
+        if (hostResult.success && hostResult.file_path && existsSync(hostResult.file_path)) {
+          break
+        }
+        if (attemptIdx + 1 >= candidateFileTypes.length || !isRetryableFileTypeError(hostResult.error_code)) {
+          break
+        }
+      }
 
       if (!hostResult.success || !hostResult.file_path || !existsSync(hostResult.file_path)) {
         const errorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
@@ -2861,9 +2915,10 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       }
       const xmlMd5Match = xml ? /(?:\s|^)md5\s*=\s*["']([0-9a-fA-F]{32})["']/i.exec(xml) : null
       const xmlMd5 = xmlMd5Match?.[1]?.toLowerCase()
-      const resolvedMd5 = imageMd5 || xmlMd5 || hostResult.md5 || ''
+      const hostMd5 = hostResult.md5 ? hostResult.md5.toLowerCase() : ''
+      const resolvedMd5 = imageMd5 || xmlMd5 || hostMd5 || ''
       const md5Keys = Array.from(
-        new Set([resolvedMd5, xmlMd5 || '', hostResult.md5 || ''].filter(Boolean))
+        new Set([resolvedMd5, xmlMd5 || '', hostMd5].filter(Boolean))
       )
       const datVariants = imageDatName ? [imageDatName, ''] : ['']
       for (const md5Key of md5Keys) {
@@ -3138,6 +3193,85 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
         data: result.data
       }
       return { result, event }
+    },
+    downloadForwardForMessage: async (message) => {
+      const localIdNum = Math.trunc(Number(message.localId) || 0)
+      if (!message.sessionId || localIdNum <= 0) return { skipped: true }
+
+      let xml: string | undefined
+      const client = chat.getChatDb()?.getWcdb4Client()
+      if (client) {
+        const raw = client.getRawMessageContent(
+          message.sessionId,
+          localIdNum,
+          message.createTime || undefined
+        )
+        if (raw) {
+          xml = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+        }
+      }
+      if (!xml && message.content) {
+        xml = message.content.trim().includes('<')
+          ? message.content.trim()
+          : unescapeXmlText(message.content.trim())
+      }
+      if (!xml) return { skipped: true }
+
+      const parsed = parseMessageContent(xml, 49)
+      if (parsed.type !== 'forwardBundle') return { skipped: true }
+      const imageItems = collectForwardBundleImages(parsed).filter(
+        (item) => Boolean(item.cdnFileId && item.cdnAesKey)
+      )
+      if (imageItems.length === 0) return { skipped: true }
+
+      const service = ensureImageDecryptService()
+      const events: OriginalImageDownloadedEvent[] = []
+      let downloadedCount = 0
+      let failedCount = 0
+      let lastError: string | undefined
+
+      for (const item of imageItems) {
+        const md5 = (item.imageMd5 || item.thumbMd5 || '').trim().toLowerCase()
+        if (service && md5) {
+          const cached = await service.getCachedDecodedImage([md5, '', 'original'].join('|'), {
+            includeData: false
+          })
+          if (cached && !cached.isThumbnail) continue
+          const existingOriginal = await service.findImageFileAsync(md5, item.imageDatName, {
+            allowThumbnail: false,
+            sessionId: message.sessionId
+          })
+          if (existingOriginal && !service.isThumbnailFile(existingOriginal)) continue
+        }
+
+        const result = await downloadAndCacheOriginalImage({
+          sessionId: message.sessionId,
+          createTime: message.createTime,
+          imageMd5: md5 || undefined,
+          imageDatName: item.imageDatName,
+          fileId: item.cdnFileId,
+          aesKey: item.cdnAesKey,
+          fileType: item.cdnFileType,
+          rawXml: item.rawXml
+        })
+        if (result.success && result.data) {
+          downloadedCount += 1
+          const resolvedMd5 = md5 || result.md5 || ''
+          events.push({
+            sessionId: message.sessionId,
+            localId: localIdNum,
+            md5: resolvedMd5,
+            ...(result.md5 && result.md5 !== resolvedMd5 ? { altMd5: result.md5 } : {}),
+            data: result.data
+          })
+        } else {
+          failedCount += 1
+          lastError = result.error || '自动下载合并转发图片失败'
+        }
+      }
+
+      if (downloadedCount === 0 && failedCount === 0) return { skipped: true }
+      return { downloadedCount, failedCount, lastError, events }
     },
     downloadVideoForMessage: async (message) => {
       const localIdNum = Math.trunc(Number(message.localId) || 0)

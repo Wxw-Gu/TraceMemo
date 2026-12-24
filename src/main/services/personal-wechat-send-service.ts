@@ -654,9 +654,10 @@ export function buildWindowsWechatRequest(
 } {
   const target = String(request.to || '').trim()
   if (request.type === 'text') {
+    const at = request.at && Object.keys(request.at).length > 0 ? { at: request.at } : {}
     return {
       endpoint: '/SendMsg',
-      body: { toWxid: target, type: 'text', msg: request.text.trim() }
+      body: { toWxid: target, type: 'text', msg: request.text.trim(), ...at }
     }
   }
   if (request.type === 'image') {

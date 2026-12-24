@@ -37,6 +37,7 @@ type ForwardedMessageItem = {
   imageDatName?: string
   cdnFileId?: string
   cdnAesKey?: string
+  cdnFileType?: number
   rawXml?: string
   exportMediaUrl?: string
   dataSize?: number
@@ -742,17 +743,32 @@ function parseForwardedItems(container: string, depth = 0): ForwardedMessageItem
         !isNestedRecord && normalizedType === 2
           ? normalizeMd5(extractXmlValue(ownBody, 'thumbfullmd5'))
           : undefined
+      const cdnDataUrl = !isNestedRecord && normalizedType === 2 ? extractXmlValue(ownBody, 'cdndataurl') : ''
+      const cdnDataKey = !isNestedRecord && normalizedType === 2 ? extractXmlValue(ownBody, 'cdndatakey') : ''
+      const cdnThumbUrl = !isNestedRecord && normalizedType === 2 ? extractXmlValue(ownBody, 'cdnthumburl') : ''
+      const cdnThumbKey = !isNestedRecord && normalizedType === 2 ? extractXmlValue(ownBody, 'cdnthumbkey') : ''
+      const useDataCdn = Boolean(cdnDataUrl && cdnDataKey)
+      const useThumbCdn = !useDataCdn && Boolean(cdnThumbUrl && cdnThumbKey)
       const cdnFileId =
         !isNestedRecord && normalizedType === 2
-          ? extractXmlValue(ownBody, 'cdndataurl') ||
-            extractXmlValue(ownBody, 'cdnthumburl') ||
+          ? (useDataCdn ? cdnDataUrl : useThumbCdn ? cdnThumbUrl : cdnDataUrl || cdnThumbUrl) ||
             undefined
           : undefined
       const cdnAesKey =
         !isNestedRecord && normalizedType === 2
-          ? extractXmlValue(ownBody, 'cdndatakey') ||
-            extractXmlValue(ownBody, 'cdnthumbkey') ||
+          ? (useDataCdn ? cdnDataKey : useThumbCdn ? cdnThumbKey : cdnDataKey || cdnThumbKey) ||
             undefined
+          : undefined
+      const parsedCdnFileType =
+        !isNestedRecord && normalizedType === 2
+          ? Number.parseInt(
+              extractXmlValue(ownBody, useThumbCdn ? 'thumbfiletype' : 'filetype') || '0',
+              10
+            )
+          : 0
+      const cdnFileType =
+        Number.isInteger(parsedCdnFileType) && parsedCdnFileType > 0
+          ? parsedCdnFileType
           : undefined
       const rawXml =
         !isNestedRecord && normalizedType === 2
@@ -792,6 +808,7 @@ function parseForwardedItems(container: string, depth = 0): ForwardedMessageItem
         thumbMd5,
         cdnFileId,
         cdnAesKey,
+        cdnFileType,
         rawXml,
         dataSize,
         thumbSize,
@@ -812,22 +829,48 @@ export function attachForwardBundleRecordDir(
 ): ForwardBundleContent {
   const normalizedDir = String(recordDir || '').trim()
   if (!normalizedDir) return bundle
-  const items = bundle.items.map((item, idx) => {
-    const dataIndex = typeof item.dataIndex === 'number' ? item.dataIndex : idx
-    if (item.messageType === 2 && !item.imageDatName) {
-      return {
-        ...item,
-        dataIndex,
-        imageDatName: `rec:${normalizedDir}:${dataIndex}`
+  const attachItems = (items: ForwardedMessageItem[], depth = 0): ForwardedMessageItem[] => {
+    if (depth > 8) return items
+    return items.map((item, idx) => {
+      const dataIndex = typeof item.dataIndex === 'number' ? item.dataIndex : idx
+      const nested = item.nested?.length ? attachItems(item.nested, depth + 1) : item.nested
+      if (item.messageType === 2 && !item.imageDatName) {
+        return {
+          ...item,
+          dataIndex,
+          imageDatName: `rec:${normalizedDir}:${dataIndex}`,
+          ...(nested ? { nested } : {})
+        }
       }
-    }
-    return item
-  })
+      return nested !== item.nested ? { ...item, nested } : item
+    })
+  }
   return {
     ...bundle,
     recordDir: normalizedDir,
-    items
+    items: attachItems(bundle.items)
   }
+}
+
+export function collectForwardBundleImages(
+  bundle: ForwardBundleContent,
+  depth = 0
+): ForwardedMessageItem[] {
+  const result: ForwardedMessageItem[] = []
+  const walk = (items: ForwardedMessageItem[], currentDepth: number): void => {
+    if (currentDepth > 8) return
+    for (const item of items) {
+      if (item.nested?.length) {
+        walk(item.nested, currentDepth + 1)
+        continue
+      }
+      if (item.messageType === 2) {
+        result.push(item)
+      }
+    }
+  }
+  walk(bundle.items, depth)
+  return result
 }
 
 function dedupeForwardedItems(items: ForwardedMessageItem[]): ForwardedMessageItem[] {
