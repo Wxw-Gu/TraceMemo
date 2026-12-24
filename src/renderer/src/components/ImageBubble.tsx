@@ -30,7 +30,9 @@ interface ImageBubbleProps {
   createTime?: number
   fileId?: string
   aesKey?: string
+  fileType?: number
   rawXml?: string
+  autoDownloadOnMiss?: boolean
   isThumb?: boolean
   fallbackUrl?: string
   onImageClick?: ImageClickHandler
@@ -45,7 +47,9 @@ export function ImageBubble({
   createTime,
   fileId,
   aesKey,
+  fileType,
   rawXml,
+  autoDownloadOnMiss = false,
   fallbackUrl,
   onImageClick
 }: ImageBubbleProps): JSX.Element {
@@ -66,6 +70,13 @@ export function ImageBubble({
   const containerRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
+  const autoDownloadAttemptedRef = useRef(false)
+  const downloadingOriginalRef = useRef(false)
+
+  const canDownloadOriginal =
+    typeof window !== 'undefined' &&
+    typeof window.api?.downloadOriginalImage === 'function' &&
+    Boolean((sessionId && (localId || serverId)) || (fileId && aesKey) || rawXml)
 
   useEffect(() => {
     mountedRef.current = true
@@ -73,6 +84,10 @@ export function ImageBubble({
       mountedRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    autoDownloadAttemptedRef.current = false
+  }, [aesKey, fileId, imageDatName, imageMd5])
 
   useEffect(() => {
     const normalizedMd5 = imageMd5?.trim().toLowerCase()
@@ -121,6 +136,77 @@ export function ImageBubble({
     }
   }, [contextMenuPos])
 
+  /** 副作用：无论谁调用，都会写图片缓存并替换气泡里的图。 */
+  const downloadOriginalImageCore = useCallback(async (): Promise<ImageOriginalDownloadOutcome> => {
+    if (downloadingOriginalRef.current) {
+      return { success: false, error: '正在下载原图，请稍候' }
+    }
+
+    downloadingOriginalRef.current = true
+    setDownloadingOriginal(true)
+    setOriginalReadyNotice(false)
+    try {
+      const result = await window.api.downloadOriginalImage({
+        sessionId,
+        localId,
+        serverId,
+        createTime,
+        imageMd5,
+        imageDatName,
+        fileId,
+        aesKey,
+        ...(fileType !== undefined ? { fileType } : {}),
+        rawXml
+      })
+      if (!result.success || !result.data) {
+        return {
+          success: false,
+          error: result.error || '原图下载失败'
+        }
+      }
+      setCachedLoadedImage(imageMd5, imageDatName, {
+        data: result.data,
+        isThumbnail: false
+      })
+      if (result.md5 && result.md5 !== imageMd5) {
+        setCachedLoadedImage(result.md5, imageDatName, {
+          data: result.data,
+          isThumbnail: false
+        })
+      }
+      if (mountedRef.current) {
+        setImageUrl(result.data)
+        setIsOriginal(true)
+        setUsingFallback(false)
+        setError(null)
+        setOriginalReadyNotice(true)
+        window.setTimeout(() => {
+          if (mountedRef.current) setOriginalReadyNotice(false)
+        }, 2500)
+      }
+      return { success: true, data: result.data }
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : '原图下载失败'
+      }
+    } finally {
+      downloadingOriginalRef.current = false
+      if (mountedRef.current) setDownloadingOriginal(false)
+    }
+  }, [
+    aesKey,
+    createTime,
+    fileId,
+    fileType,
+    imageDatName,
+    imageMd5,
+    localId,
+    rawXml,
+    serverId,
+    sessionId
+  ])
+
   const loadImage = useCallback(
     async (priority = 0) => {
       if (imageUrl) return
@@ -129,6 +215,15 @@ export function ImageBubble({
           setImageUrl(fallbackUrl)
           setUsingFallback(true)
           setError(null)
+          return
+        }
+        if (autoDownloadOnMiss && canDownloadOriginal && !autoDownloadAttemptedRef.current) {
+          autoDownloadAttemptedRef.current = true
+          const outcome = await downloadOriginalImageCore()
+          if (!mountedRef.current) return
+          if (!outcome.success) {
+            setError(outcome.error || '缺少图片标识')
+          }
           return
         }
         setError('缺少图片标识')
@@ -161,20 +256,41 @@ export function ImageBubble({
         setIsOriginal(!result.isThumbnail)
         setUsingFallback(false)
         setError(null)
-      } catch (error) {
+      } catch (err) {
         if (!mountedRef.current) return
         if (fallbackUrl) {
           setImageUrl(fallbackUrl)
           setUsingFallback(true)
           setError(null)
+        } else if (
+          autoDownloadOnMiss &&
+          canDownloadOriginal &&
+          !autoDownloadAttemptedRef.current
+        ) {
+          autoDownloadAttemptedRef.current = true
+          const outcome = await downloadOriginalImageCore()
+          if (!mountedRef.current) return
+          if (!outcome.success) {
+            setError(err instanceof Error ? err.message : outcome.error || '加载图片失败')
+          }
         } else {
-          setError(error instanceof Error ? error.message : '加载图片失败')
+          setError(err instanceof Error ? err.message : '加载图片失败')
         }
       } finally {
         if (mountedRef.current) setLoading(false)
       }
     },
-    [fallbackUrl, imageDatName, imageMd5, imageUrl, loading, sessionId]
+    [
+      autoDownloadOnMiss,
+      canDownloadOriginal,
+      downloadOriginalImageCore,
+      fallbackUrl,
+      imageDatName,
+      imageMd5,
+      imageUrl,
+      loading,
+      sessionId
+    ]
   )
 
   useEffect(() => {
@@ -231,79 +347,11 @@ export function ImageBubble({
     })
   }
 
-  /** 副作用：无论谁调用，都会写图片缓存并替换气泡里的图。 */
-  const downloadOriginalImageCore = useCallback(async (): Promise<ImageOriginalDownloadOutcome> => {
-    if (downloadingOriginal) {
-      return { success: false, error: '正在下载原图，请稍候' }
-    }
-
-    setDownloadingOriginal(true)
-    setOriginalReadyNotice(false)
-    try {
-      const result = await window.api.downloadOriginalImage({
-        sessionId,
-        localId,
-        serverId,
-        createTime,
-        imageMd5,
-        imageDatName,
-        fileId,
-        aesKey,
-        rawXml
-      })
-      if (!result.success || !result.data) {
-        return {
-          success: false,
-          error: result.error || '原图下载失败'
-        }
-      }
-      setCachedLoadedImage(imageMd5, imageDatName, {
-        data: result.data,
-        isThumbnail: false
-      })
-      if (result.md5 && result.md5 !== imageMd5) {
-        setCachedLoadedImage(result.md5, imageDatName, {
-          data: result.data,
-          isThumbnail: false
-        })
-      }
-      if (mountedRef.current) {
-        setImageUrl(result.data)
-        setIsOriginal(true)
-        setUsingFallback(false)
-        setError(null)
-        setOriginalReadyNotice(true)
-        window.setTimeout(() => {
-          if (mountedRef.current) setOriginalReadyNotice(false)
-        }, 2500)
-      }
-      return { success: true, data: result.data }
-    } catch (err) {
-      return {
-        success: false,
-        error: err instanceof Error ? err.message : '原图下载失败'
-      }
-    } finally {
-      if (mountedRef.current) setDownloadingOriginal(false)
-    }
-  }, [
-    aesKey,
-    createTime,
-    downloadingOriginal,
-    fileId,
-    imageDatName,
-    imageMd5,
-    localId,
-    rawXml,
-    serverId,
-    sessionId
-  ])
-
   const handleDownloadOriginalImage = async (event: MouseEvent): Promise<void> => {
     event.preventDefault()
     event.stopPropagation()
     setContextMenuPos(null)
-    if (downloadingOriginal) return
+    if (downloadingOriginalRef.current) return
 
     const outcome = await downloadOriginalImageCore()
     if (!mountedRef.current) return
@@ -382,11 +430,6 @@ export function ImageBubble({
     )
   }
 
-  const canDownloadOriginal =
-    typeof window !== 'undefined' &&
-    typeof window.api?.downloadOriginalImage === 'function' &&
-    Boolean((sessionId && (localId || serverId)) || (fileId && aesKey) || rawXml)
-
   const openPreview = (url: string, alreadyOriginal = isOriginal): void => {
     if (!alreadyOriginal && canDownloadOriginal) {
       onImageClick?.(url, { isOriginal: false, onDownloadOriginal: downloadOriginalImageCore })
@@ -438,11 +481,20 @@ export function ImageBubble({
     void handleClick()
   }
 
-  if (loading) {
+  const handleRetryFromError = (): void => {
+    if (autoDownloadOnMiss && canDownloadOriginal) {
+      autoDownloadAttemptedRef.current = false
+    }
+    void loadImage(0)
+  }
+
+  if (loading || (downloadingOriginal && !imageUrl)) {
     return (
       <div ref={containerRef} className="image-bubble image-loading" onClick={handleClick}>
         <div className="image-loading-skeleton" aria-hidden />
-        <div className="image-quality-badge">加载中</div>
+        <div className="image-quality-badge">
+          {downloadingOriginal ? '正在下载原图...' : '加载中'}
+        </div>
       </div>
     )
   }
@@ -451,8 +503,9 @@ export function ImageBubble({
     return (
       <>
         <div
+          ref={containerRef}
           className="image-bubble image-error"
-          onClick={() => void loadImage(0)}
+          onClick={handleRetryFromError}
           onContextMenu={handleOpenContextMenu}
         >
           <div className="image-error-text">{error || '图片未缓存'}</div>

@@ -7,7 +7,8 @@ const setCachedLoadedImage = vi.fn()
 vi.mock('../../src/renderer/src/components/image-loader', () => ({
   getCachedLoadedImage: vi.fn(() => undefined),
   requestImage: (...args: unknown[]) => requestImage(...args),
-  setCachedLoadedImage: (...args: unknown[]) => setCachedLoadedImage(...args)
+  setCachedLoadedImage: (...args: unknown[]) => setCachedLoadedImage(...args),
+  subscribeOriginalImageDownloaded: vi.fn(() => () => undefined)
 }))
 
 import { ImageBubble } from '../../src/renderer/src/components/ImageBubble'
@@ -41,7 +42,7 @@ describe('ImageBubble', () => {
     const image = await screen.findByAltText('图片')
     expect(image).toHaveAttribute('src', thumbnail)
     await userEvent.click(image)
-    await waitFor(() => expect(onImageClick).toHaveBeenCalledWith(original))
+    await waitFor(() => expect(onImageClick).toHaveBeenCalledWith(original, { isOriginal: true }))
     expect(requestImage.mock.calls[1][3]).toMatchObject({ force: true })
 
     onImageClick.mockClear()
@@ -49,7 +50,7 @@ describe('ImageBubble', () => {
     const trigger = screen.getByRole('button', { name: '查看图片' })
     trigger.focus()
     await userEvent.keyboard('{Enter}')
-    await waitFor(() => expect(onImageClick).toHaveBeenCalledWith(original))
+    await waitFor(() => expect(onImageClick).toHaveBeenCalledWith(original, { isOriginal: true }))
   })
 
   it('shows an explicit error and allows retry', async () => {
@@ -198,6 +199,37 @@ describe('ImageBubble', () => {
     expect(screen.getByText('测试群成员')).toBeInTheDocument()
     expect(container.querySelector('.quoted-message')).toHaveClass('quoted-message-image')
     expect(await screen.findByAltText('图片')).toBeVisible()
+  })
+
+  it('auto-downloads on local miss when autoDownloadOnMiss is set and retries on click after failure', async () => {
+    const downloadOriginalImage = vi
+      .fn()
+      .mockResolvedValueOnce({ success: false, error: '原图下载服务无响应' })
+      .mockResolvedValueOnce({ success: true, data: original, md5: 'fixture-fwd', isOriginal: true })
+    window.api = {
+      copyImage: vi.fn(),
+      downloadOriginalImage
+    } as unknown as typeof window.api
+
+    requestImage.mockRejectedValue(new Error('未找到图片文件'))
+    render(
+      <ImageBubble
+        imageMd5="fixture-fwd"
+        imageDatName="rec:fixture-rec:0"
+        fileId="3057_fwd"
+        aesKey="11111111111111111111111111111111"
+        fileType={1}
+        autoDownloadOnMiss
+      />
+    )
+
+    const errorNode = await screen.findByText('未找到图片文件')
+    expect(downloadOriginalImage).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(errorNode)
+    const image = await screen.findByAltText('图片')
+    expect(image).toHaveAttribute('src', original)
+    expect(downloadOriginalImage).toHaveBeenCalledTimes(2)
   })
 })
 

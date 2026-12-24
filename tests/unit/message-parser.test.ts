@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { attachForwardBundleRecordDir, parseMessageContent } from '../../src/main/message-parser'
+import {
+  attachForwardBundleRecordDir,
+  collectForwardBundleImages,
+  parseMessageContent
+} from '../../src/main/message-parser'
 
 describe('message parser', () => {
   it('parses image, voice and sticker messages without confusing their types', () => {
@@ -113,7 +117,27 @@ describe('message parser', () => {
       expect(attached.items[1].nested?.[1]).toMatchObject({
         messageType: 2,
         text: '[图片]',
-        imageMd5: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        imageMd5: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        imageDatName: 'rec:fixture-rec-0001:1'
+      })
+      expect(collectForwardBundleImages(attached)).toHaveLength(2)
+    }
+  })
+
+  it('extracts paired CDN params and filetype for forwarded images', () => {
+    const xml = `<msg><appmsg><type>19</type><title>群聊的聊天记录</title><recorditem><![CDATA[<recordinfo><datalist count="2"><dataitem datatype="2" dataid="img-a"><sourcename>张三</sourcename><cdndataurl>3057_data</cdndataurl><cdndatakey>11111111111111111111111111111111</cdndatakey><cdnthumburl>3057_thumb</cdnthumburl><cdnthumbkey>22222222222222222222222222222222</cdnthumbkey><fullmd5>0123456789abcdef0123456789abcdef</fullmd5><filetype>1</filetype><thumbfiletype>3</thumbfiletype></dataitem><dataitem datatype="2" dataid="img-b"><sourcename>李四</sourcename><cdndataurl>3057_no_key</cdndataurl><cdnthumburl>3057_thumb_only</cdnthumburl><cdnthumbkey>33333333333333333333333333333333</cdnthumbkey><thumbfullmd5>fedcba9876543210fedcba9876543210</thumbfullmd5><thumbfiletype>3</thumbfiletype></dataitem></datalist></recordinfo>]]></recorditem></appmsg></msg>`
+    const parsed = parseMessageContent(xml, 49)
+    expect(parsed.type).toBe('forwardBundle')
+    if (parsed.type === 'forwardBundle') {
+      expect(parsed.items[0]).toMatchObject({
+        cdnFileId: '3057_data',
+        cdnAesKey: '11111111111111111111111111111111',
+        cdnFileType: 1
+      })
+      expect(parsed.items[1]).toMatchObject({
+        cdnFileId: '3057_thumb_only',
+        cdnAesKey: '33333333333333333333333333333333',
+        cdnFileType: 3
       })
     }
   })

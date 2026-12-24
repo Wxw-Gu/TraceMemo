@@ -112,6 +112,7 @@ export type ForwardedMessageItem = {
   imageDatName?: string
   cdnFileId?: string
   cdnAesKey?: string
+  cdnFileType?: number
   rawXml?: string
   exportMediaUrl?: string
   dataSize?: number

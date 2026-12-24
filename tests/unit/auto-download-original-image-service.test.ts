@@ -322,4 +322,63 @@ describe('AutoDownloadOriginalImageService', () => {
     expect(status.videoDownloadedCount).toBe(1)
     expect(status.failedCount).toBe(0)
   })
+
+  it('auto-downloads images inside merged forward messages including 64-bit WeChat 4 local_type', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tracememo-auto-dl-forward-'))
+    const { service } = await createServiceInDir(dir)
+    const downloadForwardForMessage = vi.fn(async (msg: NormalizedIncomingMessage) => ({
+      downloadedCount: 2,
+      failedCount: 0,
+      events: [
+        {
+          sessionId: msg.sessionId,
+          localId: Number(msg.localId),
+          md5: '11111111111111111111111111111111',
+          data: 'wxe-media://img/fwd-1'
+        },
+        {
+          sessionId: msg.sessionId,
+          localId: Number(msg.localId),
+          md5: '22222222222222222222222222222222',
+          data: 'wxe-media://img/fwd-2'
+        }
+      ]
+    }))
+    const onDownloaded = vi.fn()
+    service.bind({
+      getSendCapability: async () => makeCapability(true),
+      downloadForMessage: vi.fn(),
+      downloadForwardForMessage,
+      onDownloaded
+    })
+
+    await service.setEnabled(true)
+
+    // 普通 appmsg 链接不触发合并转发下载
+    service.handleIncomingMessage(
+      makeImageMessage({
+        localId: '4001',
+        messageType: 49,
+        content: '<msg><appmsg><type>5</type><title>普通文章</title></appmsg></msg>'
+      })
+    )
+    // 微信 4.x 64 位复合 local_type（49 + 19 * 2^32 = 81604378673）触发合并转发下载
+    service.handleIncomingMessage(
+      makeImageMessage({
+        localId: '4002',
+        messageType: 81604378673,
+        content:
+          '<msg><appmsg><type>19</type><recorditem><dataitem datatype="2"></dataitem></recorditem></appmsg></msg>'
+      })
+    )
+
+    await vi.waitFor(() => {
+      expect(downloadForwardForMessage).toHaveBeenCalledTimes(1)
+      expect(onDownloaded).toHaveBeenCalledTimes(2)
+    })
+
+    const status = await service.getStatus()
+    expect(status.downloadedCount).toBe(2)
+    expect(status.failedCount).toBe(0)
+  })
 })

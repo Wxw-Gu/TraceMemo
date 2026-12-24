@@ -98,8 +98,10 @@ function ForwardModalItemRow({
                 imageDatName={item.imageDatName}
                 fileId={item.cdnFileId}
                 aesKey={item.cdnAesKey}
+                fileType={item.cdnFileType}
                 rawXml={item.rawXml}
                 sessionId={sessionId}
+                autoDownloadOnMiss
                 onImageClick={onImageClick}
               />
             </div>

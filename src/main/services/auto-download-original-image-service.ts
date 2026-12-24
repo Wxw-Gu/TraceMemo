@@ -26,12 +26,33 @@ import { loadSettings, saveSettings } from './settings-store'
  */
 
 const IMAGE_MESSAGE_TYPE = 3
+const APP_MESSAGE_TYPE = 49
 const VIDEO_MESSAGE_TYPES = new Set([43, 62])
 const MAX_CONCURRENCY = 2
 const MAX_QUEUE_SIZE = 100
 const SEEN_TTL_MS = 30 * 60 * 1000
 const SEEN_MAX_ENTRIES = 2_000
 const CAPABILITY_CACHE_TTL_MS = 15_000
+
+// 微信 4.x 将 appmsg 子类型编码在 local_type 高 32 位，需取低 32 位识别 49。
+function normalizeBaseMessageType(messageType: number): number {
+  if (!Number.isFinite(messageType)) return 0
+  return messageType > 0xffffffff ? messageType >>> 0 : Math.trunc(messageType)
+}
+
+function mightBeForwardBundleMessage(message: NormalizedIncomingMessage): boolean {
+  const raw = String(message.content || '')
+  if (!raw) return true
+  return /<recorditem\b|<dataitem\b|<type>\s*19\s*<\/type>/i.test(raw)
+}
+
+export interface ForwardAutoDownloadOutcome {
+  skipped?: boolean
+  downloadedCount?: number
+  failedCount?: number
+  lastError?: string
+  events?: OriginalImageDownloadedEvent[]
+}
 
 export interface AutoDownloadOriginalImageDependencies {
   getSendCapability: () => Promise<PersonalWechatSendCapability>
@@ -41,6 +62,9 @@ export interface AutoDownloadOriginalImageDependencies {
     result?: DownloadOriginalImageResult
     event?: OriginalImageDownloadedEvent
   }>
+  downloadForwardForMessage?: (
+    message: NormalizedIncomingMessage
+  ) => Promise<ForwardAutoDownloadOutcome>
   downloadVideoForMessage?: (message: NormalizedIncomingMessage) => Promise<{
     skipped?: boolean
     result?: DownloadVideoResult
@@ -53,7 +77,7 @@ export interface AutoDownloadOriginalImageDependencies {
 
 interface QueueEntry {
   key: string
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'forward'
   message: NormalizedIncomingMessage
 }
 
@@ -261,10 +285,19 @@ export class AutoDownloadOriginalImageService {
     if (!this.deps) return
     const settings = loadSettings()
 
-    let kind: 'image' | 'video' | null = null
-    if (message.messageType === IMAGE_MESSAGE_TYPE) {
+    let kind: 'image' | 'video' | 'forward' | null = null
+    const baseType = normalizeBaseMessageType(message.messageType)
+    if (baseType === IMAGE_MESSAGE_TYPE) {
       if (settings.autoDownloadOriginalImage === true) kind = 'image'
-    } else if (VIDEO_MESSAGE_TYPES.has(message.messageType)) {
+    } else if (baseType === APP_MESSAGE_TYPE) {
+      if (
+        settings.autoDownloadOriginalImage === true &&
+        this.deps.downloadForwardForMessage &&
+        mightBeForwardBundleMessage(message)
+      ) {
+        kind = 'forward'
+      }
+    } else if (VIDEO_MESSAGE_TYPES.has(baseType)) {
       if (settings.autoDownloadVideo === true && this.deps.downloadVideoForMessage) {
         kind = 'video'
       }
@@ -307,7 +340,9 @@ export class AutoDownloadOriginalImageService {
   private async processEntry(entry: QueueEntry): Promise<void> {
     if (!this.deps) return
     const settings = loadSettings()
-    if (entry.kind === 'image' && settings.autoDownloadOriginalImage !== true) return
+    if ((entry.kind === 'image' || entry.kind === 'forward') && settings.autoDownloadOriginalImage !== true) {
+      return
+    }
     if (entry.kind === 'video' && settings.autoDownloadVideo !== true) return
 
     const scope = normalizeAutoDownloadOriginalImageScope(settings.autoDownloadOriginalImageScope)
@@ -352,6 +387,35 @@ export class AutoDownloadOriginalImageService {
           console.warn(
             `[AutoDownloadVideo] failed code=${outcome.result?.errorCode ?? 'UNKNOWN'}`
           )
+        }
+        return
+      }
+
+      if (entry.kind === 'forward') {
+        const forwardFn = this.deps.downloadForwardForMessage
+        if (!forwardFn) return
+        const outcome = await forwardFn(entry.message)
+        if (outcome.skipped) return
+        const downloaded = Math.max(0, Math.trunc(outcome.downloadedCount || 0))
+        const failed = Math.max(0, Math.trunc(outcome.failedCount || 0))
+        if (downloaded > 0) {
+          this.downloadedCount += downloaded
+          this.lastDownloadedAt = this.now()
+          if (failed === 0) this.lastError = undefined
+        }
+        if (outcome.events?.length) {
+          for (const event of outcome.events) {
+            this.deps.onDownloaded?.(event)
+          }
+        }
+        if (failed > 0) {
+          this.failedCount += failed
+          this.lastError = outcome.lastError || '自动下载合并转发图片失败'
+          console.warn(
+            `[AutoDownloadOriginalImage] forward partial/failed downloaded=${downloaded} failed=${failed}`
+          )
+        } else if (downloaded > 0) {
+          console.log(`[AutoDownloadOriginalImage] forward downloaded=${downloaded}`)
         }
         return
       }

@@ -25,6 +25,7 @@ export interface DownloadOriginalImageRequest {
   imageDatName?: string
   fileId?: string
   aesKey?: string
+  fileType?: number
   rawXml?: string
 }
 
