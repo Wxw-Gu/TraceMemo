@@ -37,6 +37,14 @@ const formatFixtureDateTime = (timestampSeconds) => {
 
 const allFixtureMessages = Object.values(fixture.messages).flat()
 const uiRedesignDemo = process.env.WXE_E2E_UI_REDESIGN_DEMO === '1'
+const groupMemoryDemo = process.env.WXE_E2E_GROUP_MEMORY_DEMO === '1'
+const {
+  applyGroupMemoryFixtureData,
+  registerGroupMemoryFixtureHandlers
+} = require('./group-memory-fixture.cjs')
+if (groupMemoryDemo) {
+  applyGroupMemoryFixtureData(fixture, Math.floor(fixtureNowMs / 1000), formatFixtureDateTime)
+}
 if (uiRedesignDemo) {
   fixture.contacts[0].m_nsNickName = '北辰项目交流群'
   const demoMessages = [
@@ -515,7 +523,15 @@ const extensionNotificationSummary = () => ({
     return summary
   }, {})
 })
-handle('extension:list', () => structuredClone(extensionFixtures))
+handle('extension:list', () => {
+  const list=structuredClone(extensionFixtures)
+  if(groupMemoryDemo) {
+    list[0].permissions=['memory.group.read','memory.member.read','memory.context.read']
+    list[0].grantedPermissions=[...list[0].permissions]
+    list[0].name='群聊周报助手'
+  }
+  return list
+})
 handle('extension:get', (extensionId) =>
   structuredClone(extensionFixtures.find((extension) => extension.id === extensionId) || null)
 )
@@ -1215,7 +1231,7 @@ handle('db:getContacts', (filter) => {
 })
 handle('test:getContactReadCount', () => contactReadCount)
 handle('db:getContactAvatars', (usernames) =>
-  Object.fromEntries(
+  groupMemoryDemo ? Object.fromEntries(usernames.map(id=>[id,fixture.faces?.[id]||''])) : Object.fromEntries(
     contacts
       .filter((contact) => usernames.includes(contact.m_nsUsrName) && contact.avatar)
       .map((contact) => [contact.m_nsUsrName, contact.avatar])
@@ -1987,6 +2003,10 @@ handle('app-update:install', async () =>
       }
     : { success: true }
 )
+
+if (groupMemoryDemo) {
+  registerGroupMemoryFixtureHandlers(handle, fixture, userData, fixtureNowMs)
+}
 
 for (const channel of [
   'export:start',

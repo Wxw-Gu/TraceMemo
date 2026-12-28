@@ -52,6 +52,8 @@ import {
 } from './report-history-service'
 import { reportTemplateService } from './report-template-service'
 import { registerReportTemplateIpc } from './report-template-ipc'
+import { registerGroupMemoryIpcHandlers } from './group-memory/ipc'
+import { createProductionGroupMemoryService, type GroupMemoryService } from './group-memory/service'
 import type { GroupReportRenderSnapshotExportRequest } from '../shared/group-report'
 import type {
   SaveGeneratedReportRequest,
@@ -722,6 +724,7 @@ let voiceBatchService: VoiceBatchService | null = null
 let knowledgeSearchService: KnowledgeSearchService | null = null
 let conversationMessageCountService: ConversationMessageCountService | null = null
 let groupStatsService: GroupStatsService | null = null
+let groupMemoryService: GroupMemoryService | null = null
 let localQueryApiService: LocalQueryApiService | null = null
 let aiSearchPipelineService: AiSearchPipelineService | null = null
 let queryAgentService: QueryAgentService | null = null
@@ -1138,6 +1141,7 @@ async function detachActiveDatabaseServices(options?: {
   automationListening = false
   messageEventBroker?.resetBuffer()
   imageTextIndexService.resetAccount()
+  groupMemoryService?.onAccountChanged(null)
   if (options?.cancelKnowledgeIndex) {
     await knowledgeSearchService?.cancelCurrentAccountIndex().catch(() => undefined)
   }
@@ -1167,6 +1171,7 @@ async function rebindActiveDatabaseServices(
   imageDecryptService = null
   // 派生库按 accountId 分目录，切账号必须换句柄，否则会串账号。
   imageTextIndexService.resetAccount()
+  groupMemoryService?.onAccountChanged(chat.getSelfAccountInfo()?.wxid ?? null)
   return startMessageMonitor(wcdb4Client, messageListener)
 }
 let isQuitting = false
@@ -1856,6 +1861,27 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   // 不持有自己的数据库，也不新建索引。
   groupStatsService = new GroupStatsService(knowledgeSearchService)
   setLocalGroupStatsService(groupStatsService)
+  const broadcastGroupMemoryEvent = (channel: string, payload: unknown): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, payload)
+      }
+    }
+  }
+  groupMemoryService = createProductionGroupMemoryService({
+    userDataPath: app.getPath('userData'),
+    aiProviderService,
+    getGroupStatsService: () => groupStatsService,
+    getKnowledgeSearchService: () => knowledgeSearchService,
+    onExtractProgress: (progress) =>
+      broadcastGroupMemoryEvent('group-memory:extractProgress', progress),
+    onPreflightProgress: (progress) =>
+      broadcastGroupMemoryEvent('group-memory:preflightProgress', progress),
+    onTaskUpdated: (task) => broadcastGroupMemoryEvent('group-memory:taskUpdated', task),
+    onDataChanged: (evt) => broadcastGroupMemoryEvent('group-memory:dataChanged', evt),
+    onTaskNotification: (notif) =>
+      broadcastGroupMemoryEvent('group-memory:taskNotification', notif)
+  })
   // 图片文字索引覆盖度是**独立覆盖维度**：接到 search_messages 的 tool result 上，
   // 让 Query Agent 在图片索引没做完时不能凭 0 条证据断言"没有"。
   localQueryApiService.setImageTextCoverageProvider(() =>
@@ -2044,10 +2070,16 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   createWindow()
   app.on('activate', () => showMainWindow(false))
   void initExtensionSystem({
+    readMemory: (id,account,req)=>{
+      const contact=chat.listContacts().find(c=>c.m_nsUsrName===req.conversationId)
+      if(!contact||!groupMemoryService) throw new Error('无法读取群记忆')
+      return groupMemoryService.readMemory(id,account,contact.md5,req)
+    },
     appVersion: app.getVersion(),
     getImageDecryptService: () => ensureImageDecryptService(),
     voiceTranscriptionGateway,
     onChange: (extensionId, reason) => {
+      if(reason==='uninstalled'||reason==='disabled') groupMemoryService?.revokeExtension(extensionId)
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) {
           window.webContents.send(EXTENSION_IPC.changed, { extensionId, reason })
@@ -3678,6 +3710,7 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       return groupStatsService.getMemberStats({ userMd5, startTime, endTime })
     }
   )
+  registerGroupMemoryIpcHandlers(() => groupMemoryService)
 
   ipcMain.handle('group-exit-monitor:getState', () => groupExitMonitorService.getState())
   ipcMain.handle('group-exit-monitor:setEnabled', (_, enabled: boolean) =>
@@ -5264,6 +5297,7 @@ function runQuitCleanup(options?: {
     agentHubService.stop()
     scheduledReportService.stop()
     groupExitMonitorService.stop()
+    groupMemoryService?.close()
     if (tray) {
       tray.destroy()
       tray = null

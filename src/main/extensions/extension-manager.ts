@@ -1,3 +1,4 @@
+import { readPermission, type MemoryRead } from '../../shared/memory-profile'
 import fs from 'fs-extra'
 import path from 'node:path'
 import { ExtensionError, toExtensionErrorPayload } from '../../shared/extensions/errors'
@@ -126,6 +127,7 @@ export interface ExtensionManagerDependencies {
   getCapability: () => Promise<PersonalWechatSendCapability>
   checkEntitlement: () => Promise<ExtensionEntitlementResult>
   executeAction: (request: WechatActionRequest) => Promise<WechatActionResult>
+  readMemory?: (id:string,account:string,req:MemoryRead)=>unknown
   queryMessages: (
     request: ExtensionMessagesQueryRequest
   ) => Promise<ExtensionQueriedMessage[] | ExtensionMessagesQueryResult>
@@ -1676,6 +1678,20 @@ export class ExtensionManager {
       onActionsChanged: () => {
         this.syncRegisteredActions(extensionId, manifest.name)
         this.dependencies.onChange?.(extensionId, 'actions')
+      },
+      readMemory: (id,req) => {
+        const record=this.registry.get(id)
+        const manifest=this.readManifest(id)
+        const permission=readPermission(req.method)
+        if (!this.dependencies.isDatabaseReady() || !record?.enabled || this.isSuspended(id) ||
+          !manifest?.permissions.includes(permission) || !record.grantedPermissions.includes(permission) ||
+          !this.isConversationAllowed(id,req.conversationId) ||
+          (req.method==='getRelevantContext' && !['memory.group.read','memory.member.read'].some(p=>record.grantedPermissions.some(x=>x===p)))) {
+          throw new ExtensionError('PERMISSION_DENIED','未授权读取记忆')
+        }
+        if (!this.dependencies.readMemory) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.readMemory(id,this.dependencies.getAccountId(),{...req,
+          allowed:record.grantedPermissions.filter(p=>manifest.permissions.includes(p))})
       },
       queryMessages: (id, request) => this.queryMessages(id, request),
       mediaReadImage: (id, request) => this.mediaReadImage(id, request),

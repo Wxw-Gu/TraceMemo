@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "id": "com.example.memory-reader",
+  "name": "群记忆只读示例",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "entrypoints": { "page": "ui/index.html", "background": "background/index.js" },
+  "permissions": ["memory.group.read", "memory.member.read", "memory.context.read"]
+}

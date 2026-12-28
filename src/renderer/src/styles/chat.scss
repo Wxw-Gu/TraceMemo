@@ -2631,3 +2631,29 @@
 .database-account-status {
   text-align: right;
 }
+
+.chat-header-actions .chat-memory-action {
+  position: relative;
+  overflow: visible;
+  color: var(--wxex-success);
+  background: color-mix(in srgb, var(--wxex-success) 10%, var(--wxex-bg-elevated));
+  border-color: color-mix(in srgb, var(--wxex-success) 42%, var(--wxex-border));
+
+  &:hover, &[aria-expanded='true'] {
+    background: color-mix(in srgb, var(--wxex-success) 19%, var(--wxex-bg-elevated));
+  }
+
+  > b {
+    position: absolute;
+    right: -6px;
+    top: -8px;
+    padding: 0 4px;
+    border-radius: 6px;
+    font-size: 10px;
+    line-height: 15px;
+    color: white;
+    background: #d43c2e;
+    box-shadow: 0 0 0 1.5px var(--wxex-bg-elevated);
+    pointer-events: none;
+  }
+}

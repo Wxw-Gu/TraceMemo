@@ -13,6 +13,7 @@ interface MessageGroupProps {
   showAvatar: boolean
   onImageClick: ImageClickHandler
   jumpTargetMessageId?: string
+  onSelectGroupMember?: (senderId: string) => void
 }
 
 export function MessageGroup({
@@ -21,7 +22,8 @@ export function MessageGroup({
   isGroupChat,
   showAvatar,
   onImageClick,
-  jumpTargetMessageId
+  jumpTargetMessageId,
+  onSelectGroupMember
 }: MessageGroupProps): React.ReactElement {
   const firstMessage = group.messages[0]
 
@@ -52,23 +54,54 @@ export function MessageGroup({
       : contact.m_nsNickName
   const avatarSrc = isMine ? firstMessage.img : firstMessage.img || contact.avatar
   const shouldShowAvatar = showAvatar
+  const stableSenderId = !isMine && isGroupChat ? String(firstMessage.senderId || '').trim() : ''
+  const canOpenMemberProfile = Boolean(stableSenderId && onSelectGroupMember)
 
   return (
     <>
       {group.timeLabel && <div className="chat-time-separator">{group.timeLabel}</div>}
       <div className={`wechat-message-row ${isMine ? 'mine' : 'other'} grouped`}>
         {!isMine && shouldShowAvatar && (
-          <div className="message-avatar">
-            {avatarSrc ? (
-              <img src={avatarSrc} alt={displayName} referrerPolicy="no-referrer" />
-            ) : (
-              (displayName || '?').charAt(0)
-            )}
-          </div>
+          canOpenMemberProfile ? (
+            <button
+              type="button"
+              className="message-avatar message-avatar-trigger"
+              title={`查看 ${displayName} 的本群档案`}
+              aria-label={`查看 ${displayName} 的本群档案`}
+              onClick={() => onSelectGroupMember?.(stableSenderId)}
+            >
+              {avatarSrc ? (
+                <img src={avatarSrc} alt={displayName} referrerPolicy="no-referrer" />
+              ) : (
+                (displayName || '?').charAt(0)
+              )}
+            </button>
+          ) : (
+            <div className="message-avatar">
+              {avatarSrc ? (
+                <img src={avatarSrc} alt={displayName} referrerPolicy="no-referrer" />
+              ) : (
+                (displayName || '?').charAt(0)
+              )}
+            </div>
+          )
         )}
         {!isMine && !shouldShowAvatar && <div className="message-avatar-spacer" aria-hidden />}
         <div className="message-stack">
-          {!isMine && isGroupChat && <div className="message-sender-name">{displayName}</div>}
+          {!isMine && isGroupChat && (
+            canOpenMemberProfile ? (
+              <button
+                type="button"
+                className="message-sender-name message-sender-trigger"
+                title={`查看 ${displayName} 的本群档案`}
+                onClick={() => onSelectGroupMember?.(stableSenderId)}
+              >
+                {displayName}
+              </button>
+            ) : (
+              <div className="message-sender-name">{displayName}</div>
+            )
+          )}
           {group.messages.map((message, index) => (
             <MessageBubble
               key={message.id}

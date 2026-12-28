@@ -31,6 +31,9 @@ import { FirstUseWelcome } from './components/FirstUseWelcome'
 import { ExportWorkspace } from './components/export/ExportWorkspace'
 import { AISearchWorkspace } from './components/search/AISearchWorkspace'
 import type { EvidenceItem } from './components/search/searchTypes'
+import type { LocateEvidencePayload } from './features/group-memory/MemoryEntryCard'
+import { GroupMemoryGlobalTaskBar } from './features/group-memory/GroupMemoryTaskCenter'
+import type { GroupMemoryRefineScopeMode, GroupMemorySubject } from '../../shared/group-memory'
 import { decodeMessageRef } from '../../shared/local-query-api'
 import type { ExportJobProgress, ExportRequest, ExportTaskRecord } from '../../shared/export'
 import type { DatabaseKeyEnvironment, WechatAccountCandidate } from '../../shared/database-key'
@@ -1399,6 +1402,73 @@ function App(): React.ReactElement {
     }
   }
 
+  /** 群记忆证据定位原文：按精确消息 ID 与时间锚点加载有界上下文并高亮，不破坏原搜索跳转。 */
+  const [externalGroupMemoryTarget, setExternalGroupMemoryTarget] = useState<{
+    seq: number
+    conversationKey: string
+    tab: 'member' | 'group'
+    senderId?: string | null
+  } | null>(null)
+
+  const handleNavigateToGroupMemoryTarget = async (payload: {
+    conversationKey: string
+    subject: GroupMemorySubject
+    scopeMode: GroupMemoryRefineScopeMode
+  }): Promise<void> => {
+    const contact =
+      contacts.find((item) => item.md5 === payload.conversationKey) ??
+      (selectedContact?.md5 === payload.conversationKey ? selectedContact : null)
+    if (!contact) {
+      toast({ description: '找不到任务对应的群聊，请刷新会话列表后重试' })
+      return
+    }
+    setActivePage('archive')
+    setExternalGroupMemoryTarget((prev) => ({
+      seq: (prev?.seq ?? 0) + 1,
+      conversationKey: contact.md5,
+      tab:
+        payload.scopeMode === 'group' || payload.subject.type === 'group' ? 'group' : 'member',
+      senderId: payload.subject.type === 'member' ? payload.subject.senderId : null
+    }))
+    if (selectedContactMd5Ref.current !== contact.md5) {
+      await handleSelectContact(contact)
+    }
+  }
+
+  const handleLocateGroupMemoryEvidence = async (
+    payload: LocateEvidencePayload
+  ): Promise<void> => {
+    const contact =
+      contacts.find((item) => item.md5 === payload.conversationKey) || selectedContact
+    if (!contact) return
+    setActivePage('archive')
+    if (selectedContactMd5Ref.current !== contact.md5) {
+      await handleSelectContact(contact)
+    }
+    if (selectedContactMd5Ref.current !== contact.md5) return
+    const anchorSeconds = Math.floor(payload.sentAtMs / 1000)
+    try {
+      const around = await window.api.getMessagesAround(
+        contact.md5,
+        payload.anchorMessageId,
+        anchorSeconds
+      )
+      if (selectedContactMd5Ref.current !== contact.md5) return
+      const focusedMessages = sortMessagesChronologically(around.messages)
+      messageHistoryRef.current = focusedMessages
+      setMessages(applyGroupMemberMeta(contact, mergeSyntheticMessages(contact, focusedMessages)))
+      if (around.found) {
+        setArchiveJumpMessageId(payload.anchorMessageId)
+        setArchiveJumpTime(anchorSeconds)
+      } else {
+        setReportNotice('已打开对应会话，但暂时无法定位原消息。')
+      }
+    } catch (error) {
+      console.warn('[GroupMemory] evidence locate failed:', error)
+      setReportNotice('已打开对应会话，但暂时无法定位原消息。')
+    }
+  }
+
   React.useEffect(() => {
     if (!isDatabaseConnected || !selectedContact) return
     void handleSelectContact(selectedContact)
@@ -2062,6 +2132,8 @@ function App(): React.ReactElement {
         isAiLoading={reportGeneration.isGenerating}
         jumpToTime={archiveJumpTime}
         jumpToMessageId={archiveJumpMessageId}
+        onLocateGroupMemoryEvidence={handleLocateGroupMemoryEvidence}
+        externalGroupMemoryTarget={externalGroupMemoryTarget}
       />
     </div>
   )
@@ -2564,6 +2636,12 @@ function App(): React.ReactElement {
       onOpenGuide={openFirstUseGuide}
       appearanceTheme={appearanceSettings.theme}
       compactMode={appearanceSettings.compactMode}
+      toolbarExtra={
+        <GroupMemoryGlobalTaskBar
+          dbReady={isDatabaseConnected}
+          onNavigateToTarget={(target) => void handleNavigateToGroupMemoryTarget(target)}
+        />
+      }
     >
       <AppUpdatePrompt onDownloadStart={openUpdateSettings} onNotice={setReportNotice} />
       {showFirstUseWelcome && (

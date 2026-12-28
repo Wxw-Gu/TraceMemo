@@ -86,6 +86,30 @@ import type {
   ScheduledRuleRunOutcome
 } from '../shared/automation'
 import type { GroupMemberStatsQuery, GroupMemberStatsResult } from '../shared/group-stats'
+import type {
+  GroupMemoryBackgroundTask,
+  GroupMemoryClearScope,
+  GroupMemoryConflictResolution,
+  GroupMemoryDataChangedEvent,
+  GroupMemoryEntry,
+  GroupMemoryExtractPreflight,
+  GroupMemoryExtractProgress,
+  GroupMemoryExtractRequest,
+  GroupMemoryExtractResult,
+  GroupMemoryKind,
+  GroupMemoryOverview,
+  GroupMemoryPreflightProgress,
+  GroupMemoryPreviewRequest,
+  GroupMemoryPreviewResult,
+  GroupMemoryReplyContextResult,
+  GroupMemoryResolvedEvidenceItem,
+  GroupMemorySettingsPatch,
+  GroupMemorySettingsSnapshot,
+  GroupMemorySubject,
+  GroupMemorySubjectDetail,
+  GroupMemoryTag,
+  GroupMemoryTaskNotification
+} from '../shared/group-memory'
 import type { ActionLogEntry } from '../shared/action-log'
 import type {
   MsgInsertApplyResult,
@@ -262,6 +286,198 @@ const api = {
   getGroupSnapshot: (userMd5: string) => ipcRenderer.invoke('db:getGroupSnapshot', userMd5),
   getGroupMemberStats: (request: GroupMemberStatsQuery): Promise<GroupMemberStatsResult> =>
     ipcRenderer.invoke('group-stats:getMemberStats', request),
+  groupMemoryProfile: (request: import('../shared/memory-profile').ProfileAction) => ipcRenderer.invoke('group-memory:profile',request),
+  groupMemoryGetOverview: (conversationKey: string): Promise<GroupMemoryOverview> =>
+    ipcRenderer.invoke('group-memory:getOverview', conversationKey),
+  groupMemoryGetSubjectDetail: (payload: {
+    conversationKey: string
+    subject: GroupMemorySubject
+  }): Promise<GroupMemorySubjectDetail> =>
+    ipcRenderer.invoke('group-memory:getSubjectDetail', payload),
+  groupMemoryResolveEvidence: (payload: {
+    conversationKey: string
+    entryId: string
+  }): Promise<GroupMemoryResolvedEvidenceItem[]> =>
+    ipcRenderer.invoke('group-memory:resolveEvidence', payload),
+  groupMemoryCreateManualEntry: (payload: {
+    conversationKey: string
+    subject: GroupMemorySubject
+    kind: GroupMemoryKind
+    summary: string
+    expiresAtMs?: number
+    pinned?: boolean
+  }): Promise<GroupMemoryEntry> => ipcRenderer.invoke('group-memory:createManualEntry', payload),
+  groupMemoryConfirmEntry: (payload: {
+    conversationKey: string
+    entryId: string
+    expectedRevision: number
+  }): Promise<GroupMemoryEntry> => ipcRenderer.invoke('group-memory:confirmEntry', payload),
+  groupMemoryConfirmEntriesBatch: (payload: {
+    conversationKey: string
+    entryIds: string[]
+  }): Promise<GroupMemoryEntry[]> =>
+    ipcRenderer.invoke('group-memory:confirmEntriesBatch', payload),
+  groupMemoryRepairZeroOutputHistory: (payload: {
+    conversationKey: string
+    subject?: GroupMemorySubject
+  }): Promise<{ resetMessageCount: number; clearedRunCount: number }> =>
+    ipcRenderer.invoke('group-memory:repairZeroOutputHistory', payload),
+  groupMemoryUpdateEntry: (payload: {
+    conversationKey: string
+    entryId: string
+    expectedRevision: number
+    summary?: string
+    kind?: GroupMemoryKind
+    locked?: boolean
+    pinned?: boolean
+    expiresAtMs?: number | null
+    needsExpiryDate?: boolean
+  }): Promise<GroupMemoryEntry> => ipcRenderer.invoke('group-memory:updateEntry', payload),
+  groupMemorySetAllowReply: (payload: {
+    conversationKey: string
+    entryId: string
+    allowReply: boolean
+    expectedRevision: number
+  }): Promise<GroupMemoryEntry> => ipcRenderer.invoke('group-memory:setAllowReply', payload),
+  groupMemoryResolveConflict: (payload: {
+    conversationKey: string
+    resolution: GroupMemoryConflictResolution
+  }): Promise<{ primary: GroupMemoryEntry | null; peer: GroupMemoryEntry | null }> =>
+    ipcRenderer.invoke('group-memory:resolveConflict', payload),
+  groupMemoryForgetEntry: (payload: {
+    conversationKey: string
+    entryId: string
+    expectedRevision?: number
+    reason?: 'forgotten' | 'ignored'
+  }): Promise<boolean> => ipcRenderer.invoke('group-memory:forgetEntry', payload),
+  groupMemoryUpsertTag: (payload: {
+    conversationKey: string
+    subject: GroupMemorySubject
+    tagId?: string
+    name: string
+  }): Promise<GroupMemoryTag> => ipcRenderer.invoke('group-memory:upsertTag', payload),
+  groupMemoryDeleteTag: (payload: { conversationKey: string; tagId: string }): Promise<boolean> =>
+    ipcRenderer.invoke('group-memory:deleteTag', payload),
+  groupMemoryGetSettings: (payload: {
+    conversationKey: string
+    senderId?: string
+  }): Promise<GroupMemorySettingsSnapshot> =>
+    ipcRenderer.invoke('group-memory:getSettings', payload),
+  groupMemorySaveSettings: (payload: {
+    scopeType: 'account' | 'group' | 'member'
+    conversationKey: string
+    senderId?: string
+    patch: GroupMemorySettingsPatch
+  }): Promise<GroupMemorySettingsSnapshot> =>
+    ipcRenderer.invoke('group-memory:saveSettings', payload),
+  groupMemoryResetSettingsKey: (payload: {
+    scopeType: 'group' | 'member'
+    conversationKey: string
+    senderId?: string
+    keys: Array<keyof GroupMemorySettingsPatch>
+  }): Promise<GroupMemorySettingsSnapshot> =>
+    ipcRenderer.invoke('group-memory:resetSettingsKey', payload),
+  groupMemoryClearScope: (scope: GroupMemoryClearScope): Promise<{ success: true }> =>
+    ipcRenderer.invoke('group-memory:clearScope', scope),
+  groupMemoryPreflightExtract: (
+    request: GroupMemoryExtractRequest
+  ): Promise<GroupMemoryExtractPreflight> =>
+    ipcRenderer.invoke('group-memory:preflightExtract', request),
+  groupMemoryRunExtract: (payload: {
+    request: GroupMemoryExtractRequest
+    taskId?: string
+  }): Promise<GroupMemoryExtractResult> => ipcRenderer.invoke('group-memory:runExtract', payload),
+  groupMemoryCancelExtract: (taskId: string): Promise<boolean> =>
+    ipcRenderer.invoke('group-memory:cancelExtract', taskId),
+  groupMemoryPauseExtract: (taskId: string): Promise<boolean> =>
+    ipcRenderer.invoke('group-memory:pauseExtract', taskId),
+  groupMemoryStartPreflightTask: (
+    request: GroupMemoryExtractRequest
+  ): Promise<GroupMemoryBackgroundTask> =>
+    ipcRenderer.invoke('group-memory:startPreflightTask', request),
+  groupMemoryStartBackgroundExtractTask: (payload: {
+    request: GroupMemoryExtractRequest
+    preflightTaskId?: string
+  }): Promise<GroupMemoryBackgroundTask> =>
+    ipcRenderer.invoke('group-memory:startBackgroundExtractTask', payload),
+  groupMemoryResumeBackgroundTask: (payload: {
+    taskId: string
+    retryFailedOnly?: boolean
+    additionalAiCalls?: number
+    additionalTokens?: number
+  }): Promise<GroupMemoryBackgroundTask> =>
+    ipcRenderer.invoke('group-memory:resumeBackgroundTask', payload),
+  groupMemoryPauseBackgroundTask: (taskId: string): Promise<GroupMemoryBackgroundTask | null> =>
+    ipcRenderer.invoke('group-memory:pauseBackgroundTask', taskId),
+  groupMemoryCancelBackgroundTask: (taskId: string): Promise<GroupMemoryBackgroundTask | null> =>
+    ipcRenderer.invoke('group-memory:cancelBackgroundTask', taskId),
+  groupMemoryListBackgroundTasks: (
+    conversationKey?: string
+  ): Promise<GroupMemoryBackgroundTask[]> =>
+    ipcRenderer.invoke('group-memory:listBackgroundTasks', conversationKey),
+  groupMemoryGetBackgroundTask: (taskId: string): Promise<GroupMemoryBackgroundTask | null> =>
+    ipcRenderer.invoke('group-memory:getBackgroundTask', taskId),
+  groupMemoryInspectReplyContext: (payload: {
+    conversationKey: string
+    senderId?: string
+    question: string
+    ignoredEntryIds?: string[]
+  }): Promise<GroupMemoryReplyContextResult> =>
+    ipcRenderer.invoke('group-memory:inspectReplyContext', payload),
+  groupMemoryGenerateReplyPreview: (
+    request: GroupMemoryPreviewRequest
+  ): Promise<GroupMemoryPreviewResult> =>
+    ipcRenderer.invoke('group-memory:generateReplyPreview', request),
+  onGroupMemoryExtractProgress: (
+    callback: (progress: GroupMemoryExtractProgress) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: GroupMemoryExtractProgress
+    ): void => callback(progress)
+    ipcRenderer.on('group-memory:extractProgress', listener)
+    return () => ipcRenderer.removeListener('group-memory:extractProgress', listener)
+  },
+  onGroupMemoryPreflightProgress: (
+    callback: (progress: GroupMemoryPreflightProgress) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      progress: GroupMemoryPreflightProgress
+    ): void => callback(progress)
+    ipcRenderer.on('group-memory:preflightProgress', listener)
+    return () => ipcRenderer.removeListener('group-memory:preflightProgress', listener)
+  },
+  onGroupMemoryTaskUpdated: (
+    callback: (task: GroupMemoryBackgroundTask) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      task: GroupMemoryBackgroundTask
+    ): void => callback(task)
+    ipcRenderer.on('group-memory:taskUpdated', listener)
+    return () => ipcRenderer.removeListener('group-memory:taskUpdated', listener)
+  },
+  onGroupMemoryDataChanged: (
+    callback: (event: GroupMemoryDataChangedEvent) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      evt: GroupMemoryDataChangedEvent
+    ): void => callback(evt)
+    ipcRenderer.on('group-memory:dataChanged', listener)
+    return () => ipcRenderer.removeListener('group-memory:dataChanged', listener)
+  },
+  onGroupMemoryTaskNotification: (
+    callback: (notification: GroupMemoryTaskNotification) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      notif: GroupMemoryTaskNotification
+    ): void => callback(notif)
+    ipcRenderer.on('group-memory:taskNotification', listener)
+    return () => ipcRenderer.removeListener('group-memory:taskNotification', listener)
+  },
   getGroupExitMonitorState: (): Promise<GroupExitMonitorState> =>
     ipcRenderer.invoke('group-exit-monitor:getState'),
   listGroupExitMonitorEvents: (query?: {

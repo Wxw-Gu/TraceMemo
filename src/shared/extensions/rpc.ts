@@ -9,6 +9,7 @@ export type ExtensionHostCallMethod =
   | 'storage.set'
   | 'storage.remove'
   | 'storage.list'
+  | 'memory.read'
   | 'messages.query'
   | 'media.readImage'
   | 'media.readVoice'

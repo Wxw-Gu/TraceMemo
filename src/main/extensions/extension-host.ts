@@ -1,3 +1,4 @@
+import { readPermission, type MemoryRead } from '../../shared/memory-profile'
 import { fork, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -132,6 +133,7 @@ export interface ExtensionHostDependencies {
   onLog?: (level: 'info' | 'warn' | 'error', message: string) => void
   onStateChange?: (snapshot: ExtensionRuntimeSnapshot) => void
   onActionsChanged?: () => void
+  readMemory?: (id:string, req:MemoryRead)=>unknown
   queryMessages?: (
     extensionId: string,
     request: ExtensionMessagesQueryRequest
@@ -883,6 +885,12 @@ export class ExtensionHost {
         this.requirePermission('secrets')
         if (!this.dependencies.secrets) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
         return this.dependencies.secrets.has(extensionId, String(params.key ?? ''))
+      }
+      case 'memory.read': {
+        const request=params as unknown as MemoryRead
+        this.requirePermission(readPermission(request.method))
+        if (!this.dependencies.readMemory) throw new ExtensionError('CAPABILITY_UNAVAILABLE')
+        return this.dependencies.readMemory(extensionId,request)
       }
       case 'messages.query': {
         this.requirePermission('messages.query')

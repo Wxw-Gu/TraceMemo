@@ -14,6 +14,8 @@ import type {
   KnowledgeIndexProgress,
   KnowledgeIndexRequest,
   KnowledgeIndexResult,
+  KnowledgeMemberMessagesPageRequest,
+  KnowledgeMemberMessagesPageResult,
   KnowledgeMemberStatsResult,
   KnowledgeRuntimeStatus,
   KnowledgeNormalizedMessage,
@@ -413,6 +415,103 @@ export class KnowledgeStore {
       unattributedMessages: count("kind <> 'system' AND sender_id IS NULL"),
       excludedSystemMessages: count("kind = 'system'"),
       earliestMessageTime: Number.isFinite(earliestValue) && earliestValue > 0 ? earliestValue : null,
+      indexLatestAt
+    }
+  }
+
+  /**
+   * 群记忆专用成员历史 keyset 分页查询（无 100 条截断限制）。
+   * 走复合索引 `(conversation_id, sender_id, create_time, message_id)`，时间口径为 epoch ms。
+   */
+  queryMemberMessagesPage(
+    request: Pick<
+      KnowledgeMemberMessagesPageRequest,
+      | 'conversationId'
+      | 'senderId'
+      | 'startTime'
+      | 'endTime'
+      | 'afterCreateTime'
+      | 'afterMessageId'
+      | 'limit'
+    >
+  ): KnowledgeMemberMessagesPageResult {
+    const indexLatestAt = this.readIndexLatestAt()
+    const conversationId = String(request.conversationId || '').trim()
+    if (!conversationId) {
+      return {
+        conversationId,
+        totalConversationMessages: 0,
+        totalMatchedMessages: 0,
+        messages: [],
+        hasMore: false,
+        nextCursor: null,
+        indexLatestAt
+      }
+    }
+
+    const senderId = request.senderId ? String(request.senderId).trim() : ''
+    const pageLimit = Math.max(1, Math.min(1000, Math.floor(request.limit ?? 500)))
+    const baseScope = 'conversation_id = ? AND create_time >= ? AND create_time <= ?'
+    const baseArgs: Array<string | number> = [conversationId, request.startTime, request.endTime]
+
+    const totalConvRow = this.database
+      .prepare(`SELECT COUNT(*) AS n FROM knowledge_messages WHERE ${baseScope}`)
+      .get(...baseArgs) as DbRow | undefined
+    const totalConversationMessages = Number(totalConvRow?.n) || 0
+
+    const matchClauses = [baseScope, "kind = 'text'"]
+    const matchArgs: Array<string | number> = [...baseArgs]
+    if (senderId) {
+      matchClauses.push('sender_id = ?')
+      matchArgs.push(senderId)
+    } else {
+      matchClauses.push('sender_id IS NOT NULL')
+    }
+
+    const totalMatchedRow = this.database
+      .prepare(`SELECT COUNT(*) AS n FROM knowledge_messages WHERE ${matchClauses.join(' AND ')}`)
+      .get(...matchArgs) as DbRow | undefined
+    const totalMatchedMessages = Number(totalMatchedRow?.n) || 0
+
+    const pageClauses = [...matchClauses]
+    const pageArgs = [...matchArgs]
+    if (request.afterCreateTime !== undefined && request.afterMessageId !== undefined) {
+      pageClauses.push('(create_time > ? OR (create_time = ? AND message_id > ?))')
+      pageArgs.push(request.afterCreateTime, request.afterCreateTime, request.afterMessageId)
+    }
+
+    const rows = asRows(
+      this.database
+        .prepare(
+          `SELECT message_id, create_time, sender_id, sender_name, searchable_text, content_hash, kind
+             FROM knowledge_messages
+            WHERE ${pageClauses.join(' AND ')}
+            ORDER BY create_time ASC, message_id ASC
+            LIMIT ?`
+        )
+        .all(...pageArgs, pageLimit + 1)
+    )
+
+    const hasMore = rows.length > pageLimit
+    const slice = hasMore ? rows.slice(0, pageLimit) : rows
+    const messages = slice.map((row) => ({
+      messageId: String(row.message_id ?? ''),
+      createTime: Number(row.create_time) || 0,
+      senderId: String(row.sender_id ?? ''),
+      senderName: String(row.sender_name ?? ''),
+      searchableText: String(row.searchable_text ?? ''),
+      contentHash: String(row.content_hash ?? ''),
+      kind: String(row.kind ?? 'text')
+    }))
+    const last = messages[messages.length - 1]
+
+    return {
+      conversationId,
+      totalConversationMessages,
+      totalMatchedMessages,
+      messages,
+      hasMore,
+      nextCursor: hasMore && last ? { createTime: last.createTime, messageId: last.messageId } : null,
       indexLatestAt
     }
   }
@@ -1024,6 +1123,8 @@ export class KnowledgeStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS knowledge_messages_conversation_time
         ON knowledge_messages (conversation_id, create_time);
+      CREATE INDEX IF NOT EXISTS knowledge_messages_conversation_sender_time
+        ON knowledge_messages (conversation_id, sender_id, create_time, message_id);
       -- 跨会话 lexical probe 的短词回退路径是「全表 LIKE + ORDER BY create_time DESC LIMIT k」。
       -- 没有这个索引时 SQLite 只能 SCAN + TEMP B-TREE，代价随表增长线性上升；
       -- 有了它就能按时间倒序走索引并提前终止（同一 ORDER BY / 同一 LIMIT，结果集完全一致），

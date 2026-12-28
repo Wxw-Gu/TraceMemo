@@ -27,6 +27,7 @@ interface MessageListProps {
    * 对应多条消息，于是会定位并高亮错一条。有 id 时必须按 id 找。
    */
   jumpToMessageId?: string | null
+  onSelectGroupMember?: (senderId: string) => void
 }
 
 export function MessageList({
@@ -43,7 +44,8 @@ export function MessageList({
   onReachTop,
   onImageClick,
   jumpToTime,
-  jumpToMessageId
+  jumpToMessageId,
+  onSelectGroupMember
 }: MessageListProps): React.ReactElement {
   const groups = React.useMemo(() => buildMessageGroups(messages), [messages])
   const groupsRef = React.useRef(groups)
@@ -165,6 +167,7 @@ export function MessageList({
                 showAvatar={showAvatar}
                 onImageClick={onImageClick}
                 jumpTargetMessageId={jumpTarget?.messageId}
+                onSelectGroupMember={onSelectGroupMember}
               />
             </div>
           )

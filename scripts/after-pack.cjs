@@ -903,6 +903,9 @@ exports.default = async function afterPack(context) {
     const productName = context.packager.appInfo.productFilename
     signMacosAppBundle(path.join(context.appOutDir, productName + '.app'))
   }
+  if (['darwin', 'win32'].includes(context.electronPlatformName)) {
+    require('./version-notes.cjs').applyVersionNotes(context.packager)
+  }
 }
 
 exports.getRuntimeResources = getRuntimeResources

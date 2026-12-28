@@ -8,6 +8,8 @@ import type {
   KnowledgeIndexProgress,
   KnowledgeIndexRequest,
   KnowledgeIndexResult,
+  KnowledgeMemberMessagesPageRequest,
+  KnowledgeMemberMessagesPageResult,
   KnowledgeMemberStatsRequest,
   KnowledgeMemberStatsResult,
   KnowledgeRuntimeStatus,
@@ -107,6 +109,12 @@ export class KnowledgeWorkerHost {
   /** 单个会话内「按发送者聚合」的发言统计（群员统计用，只回聚合不回正文）。 */
   memberStats(payload: KnowledgeMemberStatsRequest): Promise<KnowledgeMemberStatsResult> {
     return this.request('memberStats', payload) as Promise<KnowledgeMemberStatsResult>
+  }
+
+  memberMessagesPage(
+    payload: KnowledgeMemberMessagesPageRequest
+  ): Promise<KnowledgeMemberMessagesPageResult> {
+    return this.request('memberMessagesPage', payload) as unknown as Promise<KnowledgeMemberMessagesPageResult>
   }
 
   /** 开始一个会话的分批索引；消息由调用方逐批推送。 */

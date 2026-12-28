@@ -24,6 +24,7 @@ interface AppShellProps {
   onOpenGuide: () => void
   appearanceTheme?: 'system' | 'light' | 'dark'
   compactMode?: boolean
+  toolbarExtra?: React.ReactNode
   children: React.ReactNode
 }
 
@@ -47,6 +48,7 @@ export function AppShell({
   onOpenGuide,
   appearanceTheme = 'system',
   compactMode = false,
+  toolbarExtra,
   children
 }: AppShellProps): React.ReactElement {
   const [navigationCompact, setNavigationCompact] = React.useState(compactMode)
@@ -116,6 +118,7 @@ export function AppShell({
       </aside>
       <main className="app-shell-main" aria-label={activeItem?.label || '工作区'}>
         <header className="app-shell-toolbar">
+          {toolbarExtra}
           <div className="app-shell-toolbar-status">
             <span className={`app-shell-connection ${dbReady ? 'is-ready' : ''}`} aria-hidden />
             <span>

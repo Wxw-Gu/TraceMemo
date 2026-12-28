@@ -5,6 +5,8 @@ import type {
   KnowledgeIndexProgress,
   KnowledgeIndexRequest,
   KnowledgeIndexResult,
+  KnowledgeMemberMessagesPageRequest,
+  KnowledgeMemberMessagesPageResult,
   KnowledgeMemberStatsRequest,
   KnowledgeMemberStatsResult,
   KnowledgeRuntimeStatus,
@@ -113,6 +115,12 @@ export class KnowledgeService {
     request: Omit<KnowledgeMemberStatsRequest, 'databaseRoot'>
   ): Promise<KnowledgeMemberStatsResult> {
     return this.worker.memberStats({ ...request, databaseRoot: this.databaseRoot })
+  }
+
+  memberMessagesPage(
+    request: Omit<KnowledgeMemberMessagesPageRequest, 'databaseRoot'>
+  ): Promise<KnowledgeMemberMessagesPageResult> {
+    return this.worker.memberMessagesPage({ ...request, databaseRoot: this.databaseRoot })
   }
 
   /** 只中止正在跑的索引任务；查询请求不受影响。 */
