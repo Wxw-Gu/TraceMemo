@@ -26,8 +26,7 @@ const PUBLIC_FILES = [
   'mobile_daily_report.html',
   'mobile_daily_report_v1.html',
   'mobile_daily_report_v2.html',
-  'xkey_helper',
-  'xkey_helper_4_1_13'
+  'get_key_helper'
 ]
 const FFMPEG_LICENSE_FILES = [
   ['LICENSE', 'licenses/ffmpeg-static/LICENSE'],

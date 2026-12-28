@@ -24,7 +24,7 @@ const REQUIRED_RUNTIME_PACKAGES = [
 // macOS releases. Ad-hoc re-sign the runtime helpers and the outer bundle so
 // every Mach-O verifies strictly; spctl still rejects ad-hoc code, which is
 // acceptable for the SIP-disabled customer workflow.
-const MACOS_HELPER_NAMES = ['xkey_helper', 'xkey_helper_4_1_13']
+const MACOS_HELPER_NAMES = ['get_key_helper']
 const MACOS_EDITION_CODE_PATHS = [
   ['wcdb', 'macos', 'arm64', 'libwcdb_api.dylib'],
   ['wcdb', 'macos', 'arm64', 'libWCDB.dylib'],

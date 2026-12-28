@@ -2153,6 +2153,39 @@
   background: var(--login-surface);
 }
 
+.database-login-output-log {
+  margin-top: 12px;
+  border: 1px solid var(--login-border);
+  border-radius: 8px;
+  background: var(--login-surface);
+  overflow: hidden;
+}
+
+.database-login-output-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--login-border);
+}
+
+.database-login-output-log pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 180px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  user-select: text;
+}
+
 .database-login-state-card.error {
   border-color: #efc4be;
   border-left: 3px solid #ba1a1a;

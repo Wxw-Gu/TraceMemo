@@ -264,6 +264,11 @@ function App(): React.ReactElement {
   const [contentFilter, setContentFilter] = useState('')
   const [isFetchingDbKey, setIsFetchingDbKey] = useState(false)
   const [dbKeyStatus, setDbKeyStatus] = useState('')
+  const [keyFetchLogs, setKeyFetchLogs] = useState<string[]>([])
+  const appendKeyFetchLog = React.useCallback((line: string) => {
+    const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    setKeyFetchLogs((prev) => [...prev.slice(-99), `[${time}] ${line}`])
+  }, [])
   const [dbKeyStatusKind, setDbKeyStatusKind] = useState<'normal' | 'success' | 'error'>('normal')
   const [showDbKey, setShowDbKey] = useState(false)
   const [dbRootInput, setDbRootInput] = useState('')
@@ -849,6 +854,7 @@ function App(): React.ReactElement {
       if (!active) return
       setDbKeyStatus(message)
       setDbKeyStatusKind('normal')
+      appendKeyFetchLog(message)
     })
     return () => {
       active = false
@@ -1124,21 +1130,32 @@ function App(): React.ReactElement {
     setDbKeyStatus('正在准备获取密钥...')
     setDbKeyStatusKind('normal')
     setShowMacKeyFaq(false)
+    setKeyFetchLogs([])
+    appendKeyFetchLog('开始自动获取密钥，等待系统授权...')
     try {
       if (!selectedAccount) throw new Error('请先选择微信账号')
       const result = await window.api.autoGetDbKey(selectedAccount.accountRoot)
       if (operationId !== connectionOperationRef.current) return
+      for (const line of result.details ?? []) appendKeyFetchLog(line)
+      if (result.key && !(result.details ?? []).some((d) => d.includes(result.key!))) {
+        appendKeyFetchLog(`本次获取到的密钥：${result.key}`)
+      }
       if (!result.success || !result.key) {
+        appendKeyFetchLog(`失败原因：${result.error || '获取密钥失败'}`)
         setShowMacKeyFaq(result.code === 'SCAN_FAILED')
         throw new Error(result.error || '获取密钥失败')
       }
+      appendKeyFetchLog('密钥验证通过，正在进入下一步。')
+      appendKeyFetchLog('如果微信闪退，请重新打开微信。')
       setDbKey(result.key)
       setConnectionGuideStep(5)
       setDbKeyStatus(result.saved ? '密钥已获取并安全保存' : result.warning || '密钥已获取')
       setDbKeyStatusKind(result.saved ? 'success' : 'normal')
     } catch (error) {
       if (operationId !== connectionOperationRef.current) return
-      setDbKeyStatus(error instanceof Error ? error.message : String(error))
+      const message = error instanceof Error ? error.message : String(error)
+      appendKeyFetchLog(`当前步骤未完成：${message}`)
+      setDbKeyStatus(message)
       setDbKeyStatusKind('error')
       setConnectionGuideStep(3)
     } finally {
@@ -2458,6 +2475,7 @@ function App(): React.ReactElement {
         selectedAccountId={selectedAccountId}
         status={dbKeyStatus}
         statusKind={dbKeyStatusKind}
+        keyLogs={keyFetchLogs}
         showMacKeyFaq={showMacKeyFaq}
         macKeyFaqUrl={MAC_KEY_FAQ_URL}
         onModeChange={setDatabaseConnectionMode}

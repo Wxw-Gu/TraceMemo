@@ -2490,14 +2490,17 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
       const selectedRoot = String(accountRoot || '').trim()
       if (!selectedRoot) return { success: false, error: '请先选择微信账号' }
+      onStatus?.('正在验证数据库连接...')
       const validation = await chat.testConnection(result.key, selectedRoot)
       if (!validation.success) {
         return {
           ...result,
           success: false,
-          key: undefined,
-          error:
-            '获取到的密钥不属于所选账号, 也可能是选择错误的目录了, 请打开微信设置 左下角确认目录是否和软件内填写一致'
+          details: [
+            ...(result.details ?? []),
+            '请确认所选账号目录与当前登录的微信账号一致。'
+          ],
+          error: '获取到的密钥未通过数据库验证，下方已列出本次密钥。'
         }
       }
       if (options?.save === false) return result

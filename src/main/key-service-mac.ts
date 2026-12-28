@@ -6,7 +6,6 @@ import { promisify } from 'util'
 import { isValidDatabaseKey } from './database-key-store'
 import crypto from 'crypto'
 import { findResource, getResourceCandidates } from './resource-paths'
-import { detectWechatVersion } from './services/connection-diagnostics'
 import { getMacArchSnapshot } from './macos-arch'
 import { ARCH_MISMATCH_X64_ON_ARM_ERROR, shouldProbeIntelEnvironment } from '../shared/macos-arch'
 
@@ -17,6 +16,8 @@ export interface DatabaseKeyResult {
   key?: string
   error?: string
   code?: string
+  /** Extra UI log lines for a successful key capture. */
+  details?: string[]
 }
 
 export interface ImageKeyResult {
@@ -27,82 +28,149 @@ export interface ImageKeyResult {
   error?: string
 }
 
-export type XkeyHelperMode = 'legacy' | 'wechat-4.1.13'
-
-export function resolveXkeyHelperMode(wechatVersion: string): XkeyHelperMode {
-  return /^4\.1\.13(?:\.|$)/.test(wechatVersion.trim()) ? 'wechat-4.1.13' : 'legacy'
-}
-
-export function buildXkeyHelperArguments(pid: number, timeoutMs: number): string[] {
-  return [String(pid), String(timeoutMs), '--profile', 'wechat-4.1.13', '--account']
-}
-
-export function buildAppleSiliconXkeyInvocation(
-  wechatVersion: string,
+export function buildGetKeyHelperArguments(
   pid: number,
-  timeoutMs: number
+  timeoutSeconds: number,
+  dbPath: string
+): string[] {
+  return ['--pid', String(pid), '--db', dbPath, '--timeout', String(timeoutSeconds)]
+}
+
+export function buildPosixShellCommand(helperPath: string, args: string[]): string {
+  return [helperPath, ...args].map((part) => `'${String(part).replace(/'/g, `'\\''`)}'`).join(' ')
+}
+
+/** Picks a DB sharing the account key; returns null when none found (never pass "" to the helper). */
+export function resolveVerificationDbPath(accountRoot?: string): string | null {
+  const root = String(accountRoot || '')
+    .trim()
+    .replace(/\/+$/, '')
+  if (!root || !fs.existsSync(root)) return null
+  const storageRoot = path.join(root, 'db_storage')
+  if (!fs.existsSync(storageRoot)) return null
+
+  const messageDb: string[] = []
+  const otherDb: string[] = []
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 4) return
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full, depth + 1)
+      } else if (entry.name.endsWith('.db')) {
+        try {
+          if (fs.statSync(full).size > 100_000) {
+            if (full.includes(`${path.sep}message${path.sep}message_`)) messageDb.push(full)
+            else otherDb.push(full)
+          }
+        } catch {
+          // Unreadable file; skip it.
+        }
+      }
+    }
+  }
+  walk(storageRoot, 0)
+
+  const newest = (files: string[]): string | null => {
+    let best: { file: string; mtime: number } | null = null
+    for (const file of files) {
+      try {
+        const mtime = fs.statSync(file).mtimeMs
+        if (!best || mtime > best.mtime) best = { file, mtime }
+      } catch {
+        // Skip files that vanished between listing and stat.
+      }
+    }
+    return best?.file ?? null
+  }
+  return newest(messageDb) ?? newest(otherDb)
+}
+
+export function buildAppleSiliconKeyHelperInvocation(
+  pid: number,
+  timeoutMs: number,
+  dbPath: string
 ): {
-  mode: XkeyHelperMode
   resourceName: string
   args: string[]
   waitMs: number
   timeoutSeconds: number
   execTimeoutMs: number
 } {
-  const mode = resolveXkeyHelperMode(wechatVersion)
-  const isWechat413 = mode === 'wechat-4.1.13'
-  const waitMs = Math.max(isWechat413 ? 120_000 : 30_000, timeoutMs)
-  const timeoutSeconds = Math.ceil(waitMs / 1000) + (isWechat413 ? 10 : 30)
+  const waitMs = Math.max(180_000, timeoutMs)
+  const timeoutSeconds = Math.ceil(waitMs / 1000) + 10
   return {
-    mode,
-    resourceName: isWechat413 ? 'xkey_helper_4_1_13' : 'xkey_helper',
-    args: isWechat413 ? buildXkeyHelperArguments(pid, waitMs) : [String(pid), String(waitMs)],
+    resourceName: 'get_key_helper',
+    args: buildGetKeyHelperArguments(pid, timeoutSeconds, dbPath),
     waitMs,
     timeoutSeconds,
-    execTimeoutMs: isWechat413 ? timeoutSeconds * 1000 + 5_000 : waitMs + 20_000
+    execTimeoutMs: timeoutSeconds * 1000 + 5_000
   }
 }
 
-export function mapXkeyHelperFailure(
+export function mapGetKeyHelperFailure(
   rawError: string,
   fallbackCode = 'HELPER_RESULT_INVALID'
 ): DatabaseKeyResult {
   const normalizedError = rawError.trim().toLowerCase()
   const parsedError = rawError.match(/(?:^|[\s"])(?:\\?"?)ERROR:([^:\s"}]+):?([^"}\r\n]*)/i)
   const code = parsedError?.[1]?.toUpperCase()
-  const detail = parsedError?.[2]?.trim() || ''
 
   if (
     code === 'CAPTURE_TIMEOUT' ||
     normalizedError.includes('timeout waiting for breakpoint hit') ||
-    normalizedError.includes('timeout waiting for sink hit') ||
     normalizedError.includes('no_breakpoint_hit')
   ) {
     return {
       success: false,
       code: 'CAPTURE_TIMEOUT',
       error:
-        '已完成管理员授权，但监听期间微信没有触发账号密钥派生。请先停留在微信登录界面，在 TraceMemo 点击“自动获取密钥”，授权后点击微信“登录”；已有登录凭据时通常不需要扫码。'
+        '等待期间微信没有触发密钥生成。请让微信停留在登录界面，点击“自动获取密钥”授权后，再手动点击微信“登录”。'
     }
   }
-  if (code === 'SCAN_FAILED' && detail.toLowerCase().includes('sink pattern not found')) {
+  if (code === 'HELPER_BUSY') {
     return {
       success: false,
-      code,
-      error:
-        '内存扫描失败：未匹配到目标函数特征（Sink pattern not found），当前微信版本可能暂未适配。\n' +
-        '建议步骤：降级微信到 4.1.8 (点击顶部"上手教程"获取下载链接) -> 重启电脑（冷启动） -> 自动获取密钥 -> 成功后再升级微信。\n' +
-        '请不要连续重试，以免触发微信安全模式或系统内存保护。'
+      code: 'HELPER_BUSY',
+      error: '已有一个密钥监听进程正在运行，请稍候后重试，不要重复点击。'
     }
   }
-  if (code === 'SCAN_FAILED') {
+  if (
+    code === 'WECHAT_NOT_RUNNING' ||
+    code === 'PROCESS_NOT_FOUND' ||
+    normalizedError.includes('wechat process exited')
+  ) {
     return {
       success: false,
-      code,
-      error: '内存扫描失败：当前微信版本或运行状态暂未适配。'
+      code: 'WECHAT_NOT_RUNNING',
+      error: '未找到正在运行的微信，或监听期间微信退出了。请打开微信并停留在登录界面后重试。'
     }
   }
-  if (normalizedError.includes('permission denied') || code === 'PERMISSION_DENIED') {
+  if (code === 'DB_READ_FAILED') {
+    return {
+      success: false,
+      code: 'DB_READ_FAILED',
+      error: '无法读取用于验证的微信数据库，请先登录一次微信后再试。'
+    }
+  }
+  if (code === 'RESOLVE_FAILED') {
+    return {
+      success: false,
+      code: 'RESOLVE_FAILED',
+      error: '未能在微信进程中定位到密钥派生函数，当前环境可能暂未适配。'
+    }
+  }
+  if (
+    normalizedError.includes('permission denied') ||
+    code === 'PERMISSION_DENIED' ||
+    normalizedError.includes('task_for_pid failed')
+  ) {
     return {
       success: false,
       code: code || 'PERMISSION_DENIED',
@@ -113,12 +181,12 @@ export function mapXkeyHelperFailure(
     success: false,
     code: code || fallbackCode,
     error: code
-      ? `密钥工具执行未完成（${code}），请确认微信仍在运行后重试。`
+      ? '密钥工具执行未完成，请确认微信仍在运行后重试。'
       : '密钥工具未返回有效密钥，请确认微信仍在运行后重试。'
   }
 }
 
-export function parseXkeyHelperOutput(output: string): DatabaseKeyResult {
+export function parseGetKeyHelperOutput(output: string): DatabaseKeyResult {
   const payloads: Record<string, unknown>[] = []
   for (const match of output.matchAll(/\{[^{}]*\}/g)) {
     try {
@@ -129,11 +197,13 @@ export function parseXkeyHelperOutput(output: string): DatabaseKeyResult {
   }
   const payload = payloads.find((item) => item.success === true && typeof item.key === 'string')
   const rawKey = typeof payload?.key === 'string' ? payload.key.trim().replace(/^0x/i, '') : ''
-  if (isValidDatabaseKey(rawKey)) return { success: true, key: rawKey }
+  if (isValidDatabaseKey(rawKey)) {
+    return { success: true, key: rawKey, details: [`密钥：${rawKey}`] }
+  }
 
   const errorPayload = payloads.find((item) => typeof item.result === 'string')
   const rawError = typeof errorPayload?.result === 'string' ? errorPayload.result.trim() : ''
-  return mapXkeyHelperFailure(rawError)
+  return mapGetKeyHelperFailure(rawError)
 }
 
 export const SIP_ENABLED_ERROR =
@@ -274,7 +344,11 @@ export class KeyServiceMac {
       }
     }
     if (arch.macKeyFlow !== 'intel') {
-      return { success: false, code: 'UNSUPPORTED_PLATFORM', error: '仅 Intel Mac 需要安装此运行环境' }
+      return {
+        success: false,
+        code: 'UNSUPPORTED_PLATFORM',
+        error: '仅 Intel Mac 需要安装此运行环境'
+      }
     }
     onStatus?.('正在准备连接环境，请保持网络连接…')
     const payload = await this.runMacKeyTool(
@@ -295,7 +369,8 @@ export class KeyServiceMac {
     onStatus?: (message: string) => void
   ): Promise<DatabaseKeyResult> {
     const selectedRoot = String(accountRoot || '').trim()
-    if (!selectedRoot) return { success: false, code: 'ACCOUNT_REQUIRED', error: '请先选择微信账号' }
+    if (!selectedRoot)
+      return { success: false, code: 'ACCOUNT_REQUIRED', error: '请先选择微信账号' }
     const waitMs = Math.max(30_000, timeoutMs)
     const payload = await this.runMacKeyTool(
       [
@@ -321,7 +396,7 @@ export class KeyServiceMac {
     }
   }
 
-  private getHelperPath(resourceName = 'xkey_helper'): string {
+  private getHelperPath(resourceName = 'get_key_helper'): string {
     const helperPath = findResource(resourceName)
     if (!helperPath) {
       throw new Error(
@@ -367,8 +442,7 @@ export class KeyServiceMac {
   ): Promise<DatabaseKeyResult> {
     if (onStatus) {
       const emitStatus = onStatus
-      onStatus = (message: string): void =>
-        emitStatus(message.replace(/Frida/gi, '连接组件'))
+      onStatus = (message: string): void => emitStatus(message.replace(/Frida/gi, '连接组件'))
     }
     if (process.platform !== 'darwin') {
       return { success: false, error: '自动获取密钥目前仅支持 macOS' }
@@ -397,16 +471,23 @@ export class KeyServiceMac {
         onStatus?.(result.success ? '密钥获取成功' : '密钥获取失败')
         return result
       }
-      const wechatVersion = await detectWechatVersion()
       onStatus?.('正在查找微信进程...')
       const pid = await this.getWeChatPid()
-      const invocation = buildAppleSiliconXkeyInvocation(wechatVersion, pid, timeoutMs)
-      const isWechat413 = invocation.mode === 'wechat-4.1.13'
+      const dbPath = resolveVerificationDbPath(accountRoot)
+      if (!dbPath) {
+        return {
+          success: false,
+          code: 'DB_NOT_FOUND',
+          error: '未找到可用于验证的微信数据库，请先登录一次微信后再试。'
+        }
+      }
+      const invocation = buildAppleSiliconKeyHelperInvocation(pid, timeoutMs, dbPath)
       const helperPath = this.getHelperPath(invocation.resourceName)
       onStatus?.('正在请求管理员授权...')
+      const shellCommand = buildPosixShellCommand(helperPath, invocation.args)
       const scriptLines = [
-        `set helperPath to ${JSON.stringify(helperPath)}`,
-        `set cmd to quoted form of helperPath & " ${invocation.args.join(' ')}"`,
+        'on run argv',
+        'set cmd to item 1 of argv',
         `set timeoutSec to ${invocation.timeoutSeconds}`,
         'try',
         'with timeout of timeoutSec seconds',
@@ -415,16 +496,13 @@ export class KeyServiceMac {
         'return "OK::" & outText',
         'on error errMsg number errNum',
         'return "ERR::" & errNum & "::" & errMsg',
-        'end try'
+        'end try',
+        'end run'
       ]
-      onStatus?.(
-        isWechat413
-          ? '授权后请在微信登录界面点击“登录”，已有登录凭据时通常不需要扫码'
-          : '授权后 需要在微信登录界面 点击登录微信'
-      )
+      onStatus?.('授权后请你在微信登录界面手动点击“登录”，已有登录凭据时通常不需要扫码')
       const { stdout } = await execFileAsync(
         '/usr/bin/osascript',
-        scriptLines.flatMap((line) => ['-e', line]),
+        [...scriptLines.flatMap((line) => ['-e', line]), '--', shellCommand],
         { timeout: invocation.execTimeoutMs }
       )
       const output = String(stdout).trim()
@@ -433,11 +511,11 @@ export class KeyServiceMac {
       }
       if (output.startsWith('ERR::')) {
         const [, errorNumber = 'UNKNOWN', ...errorParts] = output.split('::')
-        const result = mapXkeyHelperFailure(errorParts.join('::'), `OSASCRIPT_${errorNumber}`)
+        const result = mapGetKeyHelperFailure(errorParts.join('::'), `OSASCRIPT_${errorNumber}`)
         onStatus?.('密钥获取失败')
         return result
       }
-      const result = parseXkeyHelperOutput(output.startsWith('OK::') ? output.slice(4) : output)
+      const result = parseGetKeyHelperOutput(output.startsWith('OK::') ? output.slice(4) : output)
       onStatus?.(result.success ? '密钥获取成功' : '密钥获取失败')
       return result
     } catch (error) {

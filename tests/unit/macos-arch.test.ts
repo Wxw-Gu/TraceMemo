@@ -241,7 +241,7 @@ describe('KeyServiceMac arch guard', () => {
     const result = await service.autoGetDbKey(undefined, 60_000, '/tmp/fixture-account')
 
     expect(result.code).not.toBe('ARCH_MISMATCH_X64_ON_ARM')
-    // Intel helper 是唯一的 spawn 调用点；arm64 流程走 osascript + xkey_helper，不会经过它。
+    // Intel helper 是唯一的 spawn 调用点；arm64 流程走 osascript + get_key_helper，不会经过它。
     expect(spawnMock).not.toHaveBeenCalled()
   })
 })

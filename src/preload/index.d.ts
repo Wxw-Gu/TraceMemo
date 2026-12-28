@@ -698,6 +698,7 @@ declare global {
         code?: string
         saved?: boolean
         warning?: string
+        details?: string[]
       }>
       autoGetImageKey: (options?: { save?: boolean }) => Promise<{
         success: boolean

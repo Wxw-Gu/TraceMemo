@@ -13,7 +13,13 @@ import {
 
 const execFileAsync = promisify(execFile)
 
-type DbKeyResult = { success: boolean; key?: string; error?: string; logs?: string[] }
+type DbKeyResult = {
+  success: boolean
+  key?: string
+  error?: string
+  logs?: string[]
+  details?: string[]
+}
 type ImageKeyResult = {
   success: boolean
   xorKey?: number
