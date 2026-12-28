@@ -19,6 +19,7 @@ export interface AppUpdateState {
   currentVersion: string
   delivery: AppUpdateDelivery
   version?: string
+  releaseNotes?: string
   percent?: number
   transferred?: number
   total?: number

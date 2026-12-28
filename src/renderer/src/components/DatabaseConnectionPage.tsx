@@ -22,6 +22,7 @@ interface DatabaseConnectionPageProps {
   selectedAccountId: string
   status: string
   statusKind: DatabaseConnectionStatusKind
+  keyLogs?: string[]
   showMacKeyFaq: boolean
   macKeyFaqUrl: string
   onModeChange: (mode: DatabaseConnectionMode) => void
@@ -74,6 +75,22 @@ function LineIcon({
   )
 }
 
+function KeyFetchLogPanel({ logs }: { logs: string[] }): React.ReactElement {
+  const preRef = React.useRef<HTMLPreElement | null>(null)
+  React.useEffect(() => {
+    if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight
+  }, [logs])
+  return (
+    <section className="database-login-output-log" aria-label="密钥获取实时输出">
+      <div className="database-login-output-header">
+        <span>实时输出</span>
+        <span>{logs.length} 条记录</span>
+      </div>
+      <pre ref={preRef}>{logs.join('\n')}</pre>
+    </section>
+  )
+}
+
 function EyeIcon({ visible }: { visible: boolean }): React.ReactElement {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -115,6 +132,7 @@ export function DatabaseConnectionPage({
   selectedAccountId = '',
   status,
   statusKind,
+  keyLogs = [],
   showMacKeyFaq,
   macKeyFaqUrl,
   onModeChange,
@@ -281,6 +299,7 @@ export function DatabaseConnectionPage({
                               '正在验证密钥和本地数据库，请稍候。'
                             ][guideStep - 1]}
                       </p>
+                      {guideStep === 5 && isMac && <p>如果微信闪退，请重新打开微信。</p>}
                     </div>
                   </div>
                   {guideStep === 1 && (
@@ -433,6 +452,7 @@ export function DatabaseConnectionPage({
                     </>
                   )}
                 </div>
+                {keyLogs.length > 0 && <KeyFetchLogPanel logs={keyLogs} />}
                 {guideStep === 1 && (
                   <>
                     <Button

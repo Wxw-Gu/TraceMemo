@@ -4,6 +4,7 @@ import type {
   KnowledgeImageOcrState,
   KnowledgeAttachmentMetadata,
   KnowledgeEvidence,
+  KnowledgeMemberMessagesPageResult,
   KnowledgeMemberStatsResult,
   KnowledgeMessageKind,
   KnowledgePassProgress,
@@ -538,6 +539,32 @@ export class KnowledgeSearchService {
       return { result, sourceLatestAt }
     } catch (error) {
       console.warn('[Knowledge] member stats failed:', error)
+      return { result: null, sourceLatestAt }
+    }
+  }
+
+  /** 群记忆成员历史分页读取，走独立复合索引，无普通检索 100 条截断限制。 */
+  async queryMemberMessagesPage(request: {
+    conversationId: string
+    senderId?: string
+    startTime: number
+    endTime: number
+    afterCreateTime?: number
+    afterMessageId?: string
+    limit?: number
+  }): Promise<{ result: KnowledgeMemberMessagesPageResult | null; sourceLatestAt: number | null }> {
+    const sourceLatestAt = this.sourceLatestAt()
+    const accountId = this.currentAccountId()
+    if (!accountId) return { result: null, sourceLatestAt }
+    try {
+      const result = await this.service.memberMessagesPage({
+        accountId,
+        fts: DEFAULT_KNOWLEDGE_FTS_CONFIG,
+        ...request
+      })
+      return { result, sourceLatestAt }
+    } catch (error) {
+      console.warn('[Knowledge] member messages page failed:', error)
       return { result: null, sourceLatestAt }
     }
   }

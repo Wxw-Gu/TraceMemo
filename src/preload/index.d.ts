@@ -1,6 +1,30 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
 import { Contact, Message, MessagesAroundResult } from '../shared/types'
 import type {
+  GroupMemoryBackgroundTask,
+  GroupMemoryClearScope,
+  GroupMemoryConflictResolution,
+  GroupMemoryDataChangedEvent,
+  GroupMemoryEntry,
+  GroupMemoryExtractPreflight,
+  GroupMemoryExtractProgress,
+  GroupMemoryExtractRequest,
+  GroupMemoryExtractResult,
+  GroupMemoryKind,
+  GroupMemoryOverview,
+  GroupMemoryPreflightProgress,
+  GroupMemoryPreviewRequest,
+  GroupMemoryPreviewResult,
+  GroupMemoryReplyContextResult,
+  GroupMemoryResolvedEvidenceItem,
+  GroupMemorySettingsPatch,
+  GroupMemorySettingsSnapshot,
+  GroupMemorySubject,
+  GroupMemorySubjectDetail,
+  GroupMemoryTag,
+  GroupMemoryTaskNotification
+} from '../shared/group-memory'
+import type {
   ExtensionChangedEvent,
   ExtensionPageRequest
 } from '../shared/extensions/ipc'
@@ -698,6 +722,7 @@ declare global {
         code?: string
         saved?: boolean
         warning?: string
+        details?: string[]
       }>
       autoGetImageKey: (options?: { save?: boolean }) => Promise<{
         success: boolean
@@ -1065,6 +1090,145 @@ declare global {
         ignoreScope?: boolean
       }) => Promise<ExtensionRouteRecord>
       onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => () => void
+      groupMemoryProfile: (request: import('../shared/memory-profile').ProfileAction) => Promise<import('../shared/memory-profile').ProfileResult>
+      groupMemoryGetOverview: (conversationKey: string) => Promise<GroupMemoryOverview>
+      groupMemoryGetSubjectDetail: (payload: {
+        conversationKey: string
+        subject: GroupMemorySubject
+      }) => Promise<GroupMemorySubjectDetail>
+      groupMemoryResolveEvidence: (payload: {
+        conversationKey: string
+        entryId: string
+      }) => Promise<GroupMemoryResolvedEvidenceItem[]>
+      groupMemoryCreateManualEntry: (payload: {
+        conversationKey: string
+        subject: GroupMemorySubject
+        kind: GroupMemoryKind
+        summary: string
+        expiresAtMs?: number
+        pinned?: boolean
+      }) => Promise<GroupMemoryEntry>
+      groupMemoryConfirmEntry: (payload: {
+        conversationKey: string
+        entryId: string
+        expectedRevision: number
+      }) => Promise<GroupMemoryEntry>
+      groupMemoryConfirmEntriesBatch: (payload: {
+        conversationKey: string
+        entryIds: string[]
+      }) => Promise<GroupMemoryEntry[]>
+      groupMemoryRepairZeroOutputHistory: (payload: {
+        conversationKey: string
+        subject?: GroupMemorySubject
+      }) => Promise<{ resetMessageCount: number; clearedRunCount: number }>
+      groupMemoryUpdateEntry: (payload: {
+        conversationKey: string
+        entryId: string
+        expectedRevision: number
+        summary?: string
+        kind?: GroupMemoryKind
+        locked?: boolean
+        pinned?: boolean
+        expiresAtMs?: number | null
+        needsExpiryDate?: boolean
+      }) => Promise<GroupMemoryEntry>
+      groupMemorySetAllowReply: (payload: {
+        conversationKey: string
+        entryId: string
+        allowReply: boolean
+        expectedRevision: number
+      }) => Promise<GroupMemoryEntry>
+      groupMemoryResolveConflict: (payload: {
+        conversationKey: string
+        resolution: GroupMemoryConflictResolution
+      }) => Promise<{ primary: GroupMemoryEntry | null; peer: GroupMemoryEntry | null }>
+      groupMemoryForgetEntry: (payload: {
+        conversationKey: string
+        entryId: string
+        expectedRevision?: number
+        reason?: 'forgotten' | 'ignored'
+      }) => Promise<boolean>
+      groupMemoryUpsertTag: (payload: {
+        conversationKey: string
+        subject: GroupMemorySubject
+        tagId?: string
+        name: string
+      }) => Promise<GroupMemoryTag>
+      groupMemoryDeleteTag: (payload: {
+        conversationKey: string
+        tagId: string
+      }) => Promise<boolean>
+      groupMemoryGetSettings: (payload: {
+        conversationKey: string
+        senderId?: string
+      }) => Promise<GroupMemorySettingsSnapshot>
+      groupMemorySaveSettings: (payload: {
+        scopeType: 'account' | 'group' | 'member'
+        conversationKey: string
+        senderId?: string
+        patch: GroupMemorySettingsPatch
+      }) => Promise<GroupMemorySettingsSnapshot>
+      groupMemoryResetSettingsKey: (payload: {
+        scopeType: 'group' | 'member'
+        conversationKey: string
+        senderId?: string
+        keys: Array<keyof GroupMemorySettingsPatch>
+      }) => Promise<GroupMemorySettingsSnapshot>
+      groupMemoryClearScope: (scope: GroupMemoryClearScope) => Promise<{ success: true }>
+      groupMemoryPreflightExtract: (
+        request: GroupMemoryExtractRequest
+      ) => Promise<GroupMemoryExtractPreflight>
+      groupMemoryRunExtract: (payload: {
+        request: GroupMemoryExtractRequest
+        taskId?: string
+      }) => Promise<GroupMemoryExtractResult>
+      groupMemoryCancelExtract: (taskId: string) => Promise<boolean>
+      groupMemoryPauseExtract: (taskId: string) => Promise<boolean>
+      groupMemoryStartPreflightTask: (
+        request: GroupMemoryExtractRequest
+      ) => Promise<GroupMemoryBackgroundTask>
+      groupMemoryStartBackgroundExtractTask: (payload: {
+        request: GroupMemoryExtractRequest
+        preflightTaskId?: string
+      }) => Promise<GroupMemoryBackgroundTask>
+      groupMemoryResumeBackgroundTask: (payload: {
+        taskId: string
+        retryFailedOnly?: boolean
+        additionalAiCalls?: number
+        additionalTokens?: number
+      }) => Promise<GroupMemoryBackgroundTask>
+      groupMemoryPauseBackgroundTask: (taskId: string) => Promise<GroupMemoryBackgroundTask | null>
+      groupMemoryCancelBackgroundTask: (
+        taskId: string
+      ) => Promise<GroupMemoryBackgroundTask | null>
+      groupMemoryListBackgroundTasks: (
+        conversationKey?: string
+      ) => Promise<GroupMemoryBackgroundTask[]>
+      groupMemoryGetBackgroundTask: (taskId: string) => Promise<GroupMemoryBackgroundTask | null>
+      groupMemoryInspectReplyContext: (payload: {
+        conversationKey: string
+        senderId?: string
+        question: string
+        ignoredEntryIds?: string[]
+      }) => Promise<GroupMemoryReplyContextResult>
+      groupMemoryGenerateReplyPreview: (
+        request: GroupMemoryPreviewRequest
+      ) => Promise<GroupMemoryPreviewResult>
+      onGroupMemoryExtractProgress: (
+        callback: (progress: GroupMemoryExtractProgress) => void
+      ) => () => void
+      onGroupMemoryPreflightProgress: (
+        callback: (progress: GroupMemoryPreflightProgress) => void
+      ) => () => void
+      onGroupMemoryTaskUpdated: (
+        callback: (task: GroupMemoryBackgroundTask) => void
+      ) => () => void
+      onGroupMemoryDataChanged: (
+        callback: (event: GroupMemoryDataChangedEvent) => void
+      ) => () => void
+      onGroupMemoryTaskNotification: (
+        callback: (notification: GroupMemoryTaskNotification) => void
+      ) => () => void
     }
   }
 }

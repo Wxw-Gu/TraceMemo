@@ -29,6 +29,7 @@ export async function launchTestApp(
     appearanceTheme?: 'light' | 'dark'
     stableUserData?: string
     uiRedesignDemo?: boolean
+    groupMemoryDemo?: boolean
   } = {}
 ): Promise<TestApplication> {
   const ownsDirectory = !options.userData || Boolean(options.stableUserData)
@@ -67,7 +68,8 @@ export async function launchTestApp(
       WXE_E2E_NOW_MS: options.now ? String(options.now) : '',
       WXE_E2E_APPEARANCE_THEME: options.appearanceTheme || 'light',
       WXE_E2E_TEMPLATE_MARKET: options.templateMarket || 'off',
-      WXE_E2E_UI_REDESIGN_DEMO: options.uiRedesignDemo ? '1' : '0'
+      WXE_E2E_UI_REDESIGN_DEMO: options.uiRedesignDemo ? '1' : '0',
+      WXE_E2E_GROUP_MEMORY_DEMO: options.groupMemoryDemo ? '1' : '0'
     }
   })
   const page = await app.firstWindow()

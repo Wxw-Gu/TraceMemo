@@ -80,6 +80,7 @@ export class AppUpdateService {
         source: this.activeCheckSource,
         message: '正在检查更新',
         version: undefined,
+        releaseNotes: undefined,
         percent: undefined,
         transferred: undefined,
         total: undefined,
@@ -92,6 +93,11 @@ export class AppUpdateService {
         status: 'available',
         source: this.activeCheckSource,
         version: info.version,
+        releaseNotes:
+          typeof info.releaseNotes === 'string' &&
+          info.releaseNotes.startsWith(`## v${info.version}\n`)
+            ? info.releaseNotes.slice(info.releaseNotes.indexOf('\n') + 1).trim() || undefined
+            : undefined,
         message: '发现新版本',
         error: undefined
       })
@@ -161,6 +167,7 @@ export class AppUpdateService {
         isSimulation: true,
         message: '正在检查模拟更新',
         version: undefined,
+        releaseNotes: undefined,
         percent: undefined,
         transferred: undefined,
         total: undefined,

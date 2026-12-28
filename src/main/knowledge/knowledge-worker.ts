@@ -1,6 +1,8 @@
 import type {
   KnowledgeCapacityPreflightRequest,
   KnowledgeIndexRequest,
+  KnowledgeMemberMessagesPageRequest,
+  KnowledgeMemberMessagesPageResult,
   KnowledgeMemberStatsRequest,
   KnowledgeMemberStatsResult,
   KnowledgeRuntimeStatus,
@@ -430,6 +432,31 @@ async function handleMemberStats(
   })
 }
 
+async function handleMemberMessagesPage(
+  request: KnowledgeWorkerRequest,
+  payload: KnowledgeMemberMessagesPageRequest
+): Promise<void> {
+  if (!existsSync(getKnowledgeDatabasePath(payload.databaseRoot, payload.accountId))) {
+    const unavailable: KnowledgeMemberMessagesPageResult = {
+      conversationId: payload.conversationId,
+      totalConversationMessages: 0,
+      totalMatchedMessages: 0,
+      messages: [],
+      hasMore: false,
+      nextCursor: null,
+      indexLatestAt: null
+    }
+    send({ version: 1, type: 'result', requestId: request.requestId, payload: unavailable })
+    return
+  }
+  send({
+    version: 1,
+    type: 'result',
+    requestId: request.requestId,
+    payload: getStore(payload).queryMemberMessagesPage(payload)
+  })
+}
+
 async function handle(request: KnowledgeWorkerRequest, messageReceivedAt: number): Promise<void> {
   try {
     if (request.type === 'cancel') {
@@ -481,6 +508,13 @@ async function handle(request: KnowledgeWorkerRequest, messageReceivedAt: number
     }
     if (request.type === 'memberStats') {
       await handleMemberStats(request, request.payload as KnowledgeMemberStatsRequest)
+      return
+    }
+    if (request.type === 'memberMessagesPage') {
+      await handleMemberMessagesPage(
+        request,
+        request.payload as KnowledgeMemberMessagesPageRequest
+      )
       return
     }
     if (request.type === 'index') {

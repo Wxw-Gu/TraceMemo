@@ -3,6 +3,9 @@
 export const EXTENSION_PERMISSIONS = [
   'messages.subscribe',
   'messages.query',
+  'memory.group.read',
+  'memory.member.read',
+  'memory.context.read',
   'media.read',
   'media.ocr',
   'media.transcribe',
@@ -43,6 +46,9 @@ export const EXTENSION_PERMISSION_INFO: Record<ExtensionPermission, ExtensionPer
       '在 TraceMemo 监听运行期间接收新消息的规范化字段（会话、发送者、消息类型、正文）。',
     risk: 'high'
   },
+  'memory.group.read': {label:'读取本群记忆',description:'仅限单独授权群的已确认公共记忆。',risk:'high'},
+  'memory.member.read': {label:'读取成员档案',description:'仅限单独授权群的已确认成员信息。',risk:'high'},
+  'memory.context.read': {label:'检索相关记忆',description:'从已授权的本群记忆或成员档案中筛选相关内容。',risk:'high'},
   'messages.query': {
     label: '读取指定会话消息',
     description: '按会话与时间窗口读取有上限的历史消息，不能遍历全部会话。',

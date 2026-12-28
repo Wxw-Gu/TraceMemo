@@ -626,6 +626,41 @@ export interface KnowledgeConversationIndexState {
   indexedMessageCount: number
 }
 
+export interface KnowledgeMemberMessagesPageRequest {
+  accountId: string
+  databaseRoot: string
+  fts: KnowledgeFtsConfig
+  conversationId: string
+  senderId?: string
+  /** epoch 毫秒闭区间 */
+  startTime: number
+  endTime: number
+  /** keyset 分页游标，避免 OFFSET 全扫描与同秒漏重。 */
+  afterCreateTime?: number
+  afterMessageId?: string
+  limit?: number
+}
+
+export interface KnowledgeMemberMessageRow {
+  messageId: string
+  createTime: number
+  senderId: string
+  senderName: string
+  searchableText: string
+  contentHash: string
+  kind: string
+}
+
+export interface KnowledgeMemberMessagesPageResult {
+  conversationId: string
+  totalConversationMessages: number
+  totalMatchedMessages: number
+  messages: KnowledgeMemberMessageRow[]
+  hasMore: boolean
+  nextCursor: { createTime: number; messageId: string } | null
+  indexLatestAt: number | null
+}
+
 export interface KnowledgeConversationStatesRequest {
   accountId: string
   databaseRoot: string
@@ -643,6 +678,7 @@ export interface KnowledgeWorkerRequest {
     | 'close'
     | 'highWater'
     | 'memberStats'
+    | 'memberMessagesPage'
     | 'streamStart'
     | 'streamBatch'
     | 'streamFinish'
@@ -658,6 +694,7 @@ export interface KnowledgeWorkerRequest {
     | KnowledgeSearchRequest
     | KnowledgeStatusRequest
     | KnowledgeMemberStatsRequest
+    | KnowledgeMemberMessagesPageRequest
     | KnowledgeStreamStartRequest
     | KnowledgeStreamBatchRequest
     | KnowledgeStreamConversationRequest
@@ -735,6 +772,7 @@ export interface KnowledgeWorkerResponse {
     | KnowledgeSearchResult
     | KnowledgeRuntimeStatus
     | KnowledgeMemberStatsResult
+    | KnowledgeMemberMessagesPageResult
     | KnowledgeStreamStartResult
     | KnowledgeStreamResult
     | { removed: true }

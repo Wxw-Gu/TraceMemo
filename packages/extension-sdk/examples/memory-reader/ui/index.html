@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>群记忆只读示例</title>
+<style>
+body { max-width: 40rem; margin: 2rem auto; padding: 1rem; font: 15px/1.6 system-ui; color-scheme: light dark }
+input,select,button { display:block; box-sizing:border-box; margin:.4rem 0 1rem; width:100%; padding:.6rem; font:inherit }
+button { background:#16745e; color:white; border:none; border-radius:.4rem }
+pre { white-space:pre-wrap; overflow-wrap:anywhere }
+</style>
+<h2>读取已授权的群记忆</h2>
+<form>
+<label>群 ID<input name="conversationId" required placeholder="…@chatroom"></label>
+<label>读取内容<select name="method">
+<option value="getGroupProfile">群印象</option><option value="getGroupMemories">群记忆</option>
+<option value="getMemberProfile">成员印象</option><option value="getMemberMemories">成员记忆</option>
+<option value="getRelevantContext">相关上下文</option></select></label>
+<label>成员 ID<input name="senderId" placeholder="读取成员时填写"></label>
+<label>话题<input name="text" placeholder="检索上下文时填写"></label>
+<button>读取</button>
+</form>
+<pre aria-live="polite"></pre>
+<script src="index.js"></script>
+</html>

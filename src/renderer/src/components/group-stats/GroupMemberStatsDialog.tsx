@@ -18,6 +18,7 @@ interface GroupMemberStatsDialogProps {
   contact: Contact
   /** 跳到「设置 · 本地索引」，让用户能把没追平的索引处理掉。 */
   onOpenLocalIndexSettings?: () => void
+  onOpenMemberProfile?: (senderId: string) => void
 }
 
 type CopyTarget = 'none' | 'active' | 'silent'
@@ -35,7 +36,8 @@ export function GroupMemberStatsDialog({
   open,
   onOpenChange,
   contact,
-  onOpenLocalIndexSettings
+  onOpenLocalIndexSettings,
+  onOpenMemberProfile
 }: GroupMemberStatsDialogProps): React.ReactElement {
   const [rangeKey, setRangeKey] = useState<GroupStatsRangeKey>('30d')
   const [customStart, setCustomStart] = useState('')
@@ -289,9 +291,35 @@ export function GroupMemberStatsDialog({
                               <span className="group-stats-row-index">{index + 1}.</span>
                               {formatMemberLineName(member)}
                             </span>
+                            {onOpenMemberProfile ? (
+                              <Button
+                                variant="link"
+                                size="sm"
+                                className="h-auto p-0 text-xs"
+                                onClick={() => {
+                                  onOpenChange(false)
+                                  onOpenMemberProfile(member.senderId)
+                                }}
+                              >
+                                查看档案
+                              </Button>
+                            ) : null}
                             <span className="group-stats-row-meta">
                               {member.messageCount} 条 ·{' '}
                               {formatStatsDateTime(member.lastMessageTime)}
+                              {onOpenMemberProfile ? (
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  className="ml-2 h-auto p-0 text-xs"
+                                  onClick={() => {
+                                    onOpenChange(false)
+                                    onOpenMemberProfile(member.senderId)
+                                  }}
+                                >
+                                  查看档案
+                                </Button>
+                              ) : null}
                             </span>
                           </li>
                         ))}
@@ -339,6 +367,19 @@ export function GroupMemberStatsDialog({
                               <span className="group-stats-row-index">{index + 1}.</span>
                               {formatMemberLineName(member)}
                             </span>
+                            {onOpenMemberProfile ? (
+                              <Button
+                                variant="link"
+                                size="sm"
+                                className="h-auto p-0 text-xs"
+                                onClick={() => {
+                                  onOpenChange(false)
+                                  onOpenMemberProfile(member.senderId)
+                                }}
+                              >
+                                查看档案
+                              </Button>
+                            ) : null}
                           </li>
                         ))}
                       </ol>

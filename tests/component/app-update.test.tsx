@@ -38,6 +38,7 @@ describe('app update UI', () => {
       currentVersion: '1.9.0',
       delivery: 'automatic',
       version: '2.0.0',
+      releaseNotes: '### 新增\n- 群记忆',
       source: 'startup',
       isSimulation: true
     }
@@ -48,6 +49,7 @@ describe('app update UI', () => {
     render(<AppUpdatePrompt onDownloadStart={onDownloadStart} onNotice={vi.fn()} />)
 
     await screen.findByRole('alertdialog', { name: '发现新版本 v2.0.0' })
+    expect(screen.getByLabelText('更新内容')).toHaveTextContent('群记忆')
     await user.click(screen.getByRole('button', { name: '立即下载' }))
 
     expect(onDownloadStart).toHaveBeenCalledOnce()
@@ -197,6 +199,7 @@ describe('app update UI', () => {
       currentVersion: '2.2.2',
       delivery: 'release-page',
       version: '2.2.3',
+      releaseNotes: '### 新增\n- 群记忆',
       source: 'startup'
     }
     api.getAppUpdateState.mockResolvedValue(state)
@@ -205,6 +208,7 @@ describe('app update UI', () => {
 
     render(<AppUpdatePrompt onDownloadStart={onDownloadStart} onNotice={vi.fn()} />)
     await screen.findByRole('alertdialog', { name: '发现新版本 v2.2.3' })
+    expect(screen.getByLabelText('更新内容')).toHaveTextContent('群记忆')
     await user.click(screen.getByRole('button', { name: '前往下载' }))
 
     expect(api.openAppUpdateDownloadPage).toHaveBeenCalledOnce()

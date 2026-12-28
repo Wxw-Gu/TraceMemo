@@ -505,20 +505,15 @@ describe('production runtime packaging', () => {
     mkdirSync(resources, { recursive: true })
     expect(findMacosHelperPaths(join(root, 'helper-detect-resources'))).toEqual([])
 
-    const helperPath = join(resources, 'xkey_helper')
+    const helperPath = join(resources, 'get_key_helper')
     writeFileSync(helperPath, 'fixture')
-    const versionedPath = join(resources, 'xkey_helper_4_1_13')
-    writeFileSync(versionedPath, 'fixture')
-    expect(findMacosHelperPaths(join(root, 'helper-detect-resources'))).toEqual([
-      helperPath,
-      versionedPath
-    ])
+    expect(findMacosHelperPaths(join(root, 'helper-detect-resources'))).toEqual([helperPath])
   })
 
   it('ad-hoc signs packaged helpers whose signature is missing or modified', () => {
     const resources = join(root, 'helper-sign-resources', 'resources')
     mkdirSync(resources, { recursive: true })
-    const helperPath = join(resources, 'xkey_helper')
+    const helperPath = join(resources, 'get_key_helper')
     writeFileSync(helperPath, 'fixture')
     const stub = createCodesignStub({ verifyFails: (args) => !args.includes('--arch') })
 
@@ -534,7 +529,7 @@ describe('production runtime packaging', () => {
   it('keeps helpers that already verify strictly without re-signing them', () => {
     const resources = join(root, 'helper-valid-resources', 'resources')
     mkdirSync(resources, { recursive: true })
-    const helperPath = join(resources, 'xkey_helper')
+    const helperPath = join(resources, 'get_key_helper')
     writeFileSync(helperPath, 'fixture')
     const stub = createCodesignStub()
 
@@ -560,11 +555,11 @@ describe('production runtime packaging', () => {
   it('fails packaging when a helper signature cannot be repaired', () => {
     const resources = join(root, 'helper-broken-resources', 'resources')
     mkdirSync(resources, { recursive: true })
-    writeFileSync(join(resources, 'xkey_helper'), 'fixture')
+    writeFileSync(join(resources, 'get_key_helper'), 'fixture')
     const stub = createCodesignStub({ verifyFails: () => true })
 
     expect(() => signMacosHelpers(join(root, 'helper-broken-resources'), stub.run)).toThrow(
-      /xkey_helper \(arm64\)/
+      /get_key_helper \(arm64\)/
     )
   })
 

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_UPDATE_RELEASES_URL } from '../../src/shared/app-update'
 
@@ -48,6 +49,30 @@ describe('AppUpdateService', () => {
     vi.clearAllMocks()
     mocks.listeners.clear()
   })
+
+  it.each(['darwin', 'win32'] as const)(
+    'selects only the target release announcement on %s',
+    (platform) => {
+      const { applyVersionNotes } = createRequire(import.meta.url)(
+        '../../scripts/version-notes.cjs'
+      )
+      const packager = {
+        appInfo: { version: '2.8.0' },
+        config: {},
+        platformSpecificBuildOptions: { releaseInfo: {} as { releaseNotes?: string } }
+      }
+      const notes = '### 新增\n- 群记忆\n### 修复\n- 结果展示'
+      const md = '# 公告\n## v2.8.0-beta.1\n- 预览\n## 2.8.0\n' + notes + '\n## v2.7.5\n- 旧版'
+      applyVersionNotes(packager, md.replaceAll('\n', '\r\n'))
+      const info = { ...packager.appInfo, ...packager.platformSpecificBuildOptions.releaseInfo }
+      expect(info.releaseNotes).toBe('## v2.8.0\n' + notes)
+      const service = new AppUpdateService({ platform })
+      mocks.emit('update-available', info)
+      expect(service.getState().releaseNotes).toBe(notes)
+      mocks.emit('update-available', { ...info, version: '2.8.1' })
+      expect(service.getState().releaseNotes).toBeUndefined()
+    }
+  )
 
   it('keeps update-not-available as the final state when checkForUpdates returns metadata', async () => {
     const service = new AppUpdateService({ packagedRuntime: () => true, platform: 'win32' })

@@ -1,8 +1,10 @@
 import React, { useState } from 'react'
 import { Contact } from '../../../../shared/types'
+import { isStandardWechatGroupSession } from '../../../../shared/group-memory'
 import { Button, IconButton, Tooltip, TooltipContent, TooltipTrigger } from '../ui'
 import { ConversationContentSearch } from './ConversationContentSearch'
 import { AiIcon, RefreshIcon, SearchIcon, SendIcon, StatsIcon } from './icons'
+import { BookMemoryIcon } from '../../features/group-memory/icons'
 import { supportsPersonalWechatSend } from '../../utils/runtime-environment'
 import { GroupMemberStatsDialog } from '../group-stats/GroupMemberStatsDialog'
 
@@ -19,6 +21,10 @@ interface ChatHeaderProps {
   onOpenAiSettings: () => void
   /** 跳到「设置 · 本地索引」（群统计发现索引没追平时用）。 */
   onOpenLocalIndexSettings?: () => void
+  groupMemoryOpen?: boolean
+  onToggleGroupMemory?: () => void
+  onOpenMemberMemoryProfile?: (senderId: string) => void
+  groupMemoryButtonRef?: React.RefObject<HTMLButtonElement | null>
 }
 
 export function ChatHeader({
@@ -32,10 +38,15 @@ export function ChatHeader({
   onRefresh,
   onTestSend,
   onOpenAiSettings,
-  onOpenLocalIndexSettings
+  onOpenLocalIndexSettings,
+  groupMemoryOpen = false,
+  onToggleGroupMemory,
+  onOpenMemberMemoryProfile,
+  groupMemoryButtonRef
 }: ChatHeaderProps): React.ReactElement {
   const [searchOpen, setSearchOpen] = useState(Boolean(contentFilter))
   const [statsOpen, setStatsOpen] = useState(false)
+  const supportsGroupMemory = isStandardWechatGroupSession(contact)
   const displayName = contact.m_nsNickName || contact.m_nsUsrName || '未命名会话'
   const typeLabel = isGroupChat ? '群聊' : '联系人'
   const visibleCount = contentFilter ? filteredCount : loadedCount
@@ -98,6 +109,23 @@ export function ChatHeader({
             <span>群发言统计</span>
           </Button>
         ) : null}
+        {supportsGroupMemory && onToggleGroupMemory ? (
+          <Button
+            ref={groupMemoryButtonRef}
+            variant={groupMemoryOpen ? 'secondary' : 'outline'}
+            size="sm"
+            className="chat-header-text-action chat-memory-action"
+            data-testid="chat-header-group-memory-btn"
+            aria-label="群记忆"
+            aria-expanded={groupMemoryOpen}
+            title="群记忆"
+            onClick={onToggleGroupMemory}
+          >
+            <BookMemoryIcon size={15} />
+            <span>群记忆</span>
+            <b aria-hidden="true">新</b>
+          </Button>
+        ) : null}
         {supportsPersonalWechatSend ? (
           <Button
             variant="outline"
@@ -151,6 +179,7 @@ export function ChatHeader({
           onOpenChange={setStatsOpen}
           contact={contact}
           onOpenLocalIndexSettings={onOpenLocalIndexSettings}
+          onOpenMemberProfile={supportsGroupMemory ? onOpenMemberMemoryProfile : undefined}
         />
       ) : null}
     </div>

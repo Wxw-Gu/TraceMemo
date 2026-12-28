@@ -406,6 +406,13 @@ export interface TraceMemoApi {
       handler: (event: TraceMemoMessageEvent) => void | Promise<void>
     ): void
   }
+  memory: {
+    getGroupProfile(request:{conversationId:string}):Promise<TraceMemoMemoryProfile>
+    getMemberProfile(request:{conversationId:string;senderId:string}):Promise<TraceMemoMemoryProfile>
+    getGroupMemories(request:{conversationId:string}):Promise<TraceMemoMemoryFact[]>
+    getMemberMemories(request:{conversationId:string;senderId:string}):Promise<TraceMemoMemoryFact[]>
+    getRelevantContext(request:{conversationId:string;senderId?:string;text:string}):Promise<{facts:string[];preferences:string[]}>
+  }
   messages: {
     query(request: TraceMemoMessagesQueryRequest): Promise<TraceMemoMessagesQueryResult>
   }
@@ -480,3 +487,12 @@ export type TraceMemoActivate = (tm: TraceMemoApi) => void | Promise<void>
 declare global {
   var tm: TraceMemoApi
 }
+
+export interface TraceMemoMemoryProfile {
+  impression: string
+  tags: string[]
+  interests: string[]
+  recentEvents: string[]
+  updatedAt: number
+}
+export interface TraceMemoMemoryFact { kind:string; summary:string; updatedAt:number }

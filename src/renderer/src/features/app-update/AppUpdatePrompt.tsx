@@ -93,6 +93,35 @@ export function AppUpdatePrompt({
                 : '是否立即下载？'}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {update.releaseNotes && (
+          <section
+            aria-label="更新内容"
+            className="max-h-[40vh] overflow-y-auto rounded-lg bg-muted/50 px-4 py-3 text-sm leading-relaxed [overflow-wrap:anywhere]"
+          >
+            {update.releaseNotes.split(/\r?\n/).map((line, i) => {
+              const text = line.trim()
+              if (!text) return null
+              if (/^###\s+/.test(text)) {
+                return (
+                  <h3 key={i} className="mb-1 mt-3 font-semibold first:mt-0">
+                    {text.slice(4)}
+                  </h3>
+                )
+              }
+              if (/^[-*]\s+/.test(text)) {
+                return (
+                  <p key={i} className="relative pl-4">
+                    <span aria-hidden="true" className="absolute left-0 text-primary">
+                      •
+                    </span>
+                    {text.slice(2)}
+                  </p>
+                )
+              }
+              return <p key={i}>{text}</p>
+            })}
+          </section>
+        )}
         <AlertDialogFooter>
           <Button variant="ghost" className="sm:mr-auto" onClick={() => void ignoreVersion()}>
             忽略此版本

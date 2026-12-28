@@ -55,6 +55,7 @@ function resolveTemplateRoot(): string {
 }
 
 export interface ExtensionSystemOptions {
+  readMemory?: (id:string,account:string,req:import('../../shared/memory-profile').MemoryRead)=>unknown
   appVersion: string
   onChange: (extensionId: string, reason: string) => void
   getImageDecryptService?: () => ImageDecryptService | null
@@ -136,6 +137,7 @@ export async function initExtensionSystem(options: ExtensionSystemOptions): Prom
     executeAction: (request) => wechatActionGateway.execute(request),
     encodeMessageRef: (ref) => messageRefSigner.sign(ref),
     onAccountChanged: (accountId) => messageRefSigner.syncAccount(accountId),
+    readMemory: options.readMemory,
     queryMessages: (request) =>
       queryConversationMessages(request, getAccountId(), (ref) => messageRefSigner.sign(ref)),
     createMediaGateway: ({ hasPermission, isConversationAllowed, getExtensionDataRoot }) =>

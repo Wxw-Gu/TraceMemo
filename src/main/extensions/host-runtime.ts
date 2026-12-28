@@ -198,6 +198,13 @@ const tm = {
       eventHandlers.delete(handler)
     }
   },
+  memory: {
+    getGroupProfile: (req:Record<string,unknown>)=>callHost('memory.read',{...req,method:'getGroupProfile'}),
+    getGroupMemories: (req:Record<string,unknown>)=>callHost('memory.read',{...req,method:'getGroupMemories'}),
+    getMemberProfile: (req:Record<string,unknown>)=>callHost('memory.read',{...req,method:'getMemberProfile'}),
+    getMemberMemories: (req:Record<string,unknown>)=>callHost('memory.read',{...req,method:'getMemberMemories'}),
+    getRelevantContext: (req:Record<string,unknown>)=>callHost('memory.read',{...req,method:'getRelevantContext'}),
+  },
   messages: {
     async query(request: {
       conversationId: string

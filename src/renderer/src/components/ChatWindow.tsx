@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Message, Contact } from '../../../shared/types'
+import { isStandardWechatGroupSession } from '../../../shared/group-memory'
 import { ChatHeader } from './chat/ChatHeader'
 import { ChatImageViewer } from './chat/ChatImageViewer'
 import type { ImagePreviewOptions } from './ImageBubble'
@@ -8,6 +9,8 @@ import { DataTrustBar } from './chat/DataTrustBar'
 import { EmptyConversationState } from './chat/EmptyConversationState'
 import { MessageList } from './chat/MessageList'
 import { PersonalWechatSendDialog } from './chat/PersonalWechatSendDialog'
+import { GroupMemoryDrawer } from '../features/group-memory/GroupMemoryDrawer'
+import type { LocateEvidencePayload } from '../features/group-memory/MemoryEntryCard'
 import { mergeGroupExitEvents } from '../../../shared/group-exit-event-message'
 import { useGroupExitEvents } from '../hooks/useGroupExitEvents'
 
@@ -30,6 +33,13 @@ interface ChatWindowProps {
   jumpToTime?: number | null
   /** 精确跳转目标（消息 id）。与 jumpToTime 取或：任一存在就说明"这是一次跳转"。 */
   jumpToMessageId?: string | null
+  onLocateGroupMemoryEvidence?: (payload: LocateEvidencePayload) => Promise<void>
+  externalGroupMemoryTarget?: {
+    seq: number
+    conversationKey: string
+    tab: 'member' | 'group'
+    senderId?: string | null
+  } | null
 }
 
 const ChatWindow: React.FC<ChatWindowProps> = ({
@@ -48,13 +58,26 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   onOpenLocalIndexSettings,
   isAiLoading = false,
   jumpToTime,
-  jumpToMessageId
+  jumpToMessageId,
+  onLocateGroupMemoryEvidence,
+  externalGroupMemoryTarget
 }) => {
   const isGroupChat = Boolean(
     contact?.type === 'group' || contact?.m_nsUsrName?.endsWith('@chatroom')
   )
+  const supportsGroupMemory = isStandardWechatGroupSession(contact)
   const messageListRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const groupMemoryBtnRef = useRef<HTMLButtonElement | null>(null)
+  const [groupMemoryOpen, setGroupMemoryOpen] = useState(false)
+  const [groupMemorySenderId, setGroupMemorySenderId] = useState<string | null>(null)
+  const [groupMemoryTab, setGroupMemoryTab] = useState<'member' | 'group'>('member')
+  const [groupMemoryNavRequest, setGroupMemoryNavRequest] = useState<{
+    seq: number
+    fromTask?: boolean
+    tab: 'member' | 'group'
+    senderId?: string | null
+  } | null>(null)
   const [previewImage, setPreviewImage] = useState<{
     url: string
     isOriginal?: boolean
@@ -87,7 +110,81 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   useEffect(() => {
     previousScrollTopRef.current = 0
     setIsAtLatest(true)
+    if (
+      externalGroupMemoryTarget &&
+      contact?.md5 &&
+      externalGroupMemoryTarget.conversationKey === contact.md5
+    ) {
+      setGroupMemoryTab(externalGroupMemoryTarget.tab)
+      setGroupMemorySenderId(externalGroupMemoryTarget.senderId ?? null)
+      setGroupMemoryNavRequest((prev) => ({
+        seq: Math.max((prev?.seq ?? 0) + 1, externalGroupMemoryTarget.seq),
+        fromTask: true,
+        tab: externalGroupMemoryTarget.tab,
+        senderId: externalGroupMemoryTarget.senderId ?? null
+      }))
+      setGroupMemoryOpen(true)
+    } else {
+      setGroupMemoryOpen(false)
+      setGroupMemorySenderId(null)
+      setGroupMemoryTab('member')
+      setGroupMemoryNavRequest(null)
+    }
   }, [contact?.md5])
+
+  useEffect(() => {
+    if (
+      !supportsGroupMemory ||
+      !externalGroupMemoryTarget ||
+      !contact?.md5 ||
+      externalGroupMemoryTarget.conversationKey !== contact.md5
+    ) {
+      return
+    }
+    setGroupMemoryTab(externalGroupMemoryTarget.tab)
+    setGroupMemorySenderId(externalGroupMemoryTarget.senderId ?? null)
+    setGroupMemoryNavRequest((prev) => ({
+      seq: Math.max((prev?.seq ?? 0) + 1, externalGroupMemoryTarget.seq),
+      fromTask: true,
+      tab: externalGroupMemoryTarget.tab,
+      senderId: externalGroupMemoryTarget.senderId ?? null
+    }))
+    setGroupMemoryOpen(true)
+  }, [supportsGroupMemory, externalGroupMemoryTarget?.seq, contact?.md5])
+
+  const handleOpenMemberProfile = useCallback(
+    (senderId: string): void => {
+      if (!supportsGroupMemory || !senderId) return
+      setGroupMemoryTab('member')
+      setGroupMemorySenderId(senderId)
+      setGroupMemoryNavRequest((prev) => ({
+        seq: (prev?.seq ?? 0) + 1,
+        tab: 'member',
+        senderId
+      }))
+      setGroupMemoryOpen(true)
+    },
+    [supportsGroupMemory]
+  )
+
+  const handleCloseGroupMemory = useCallback((): void => {
+    setGroupMemoryOpen(false)
+    window.requestAnimationFrame(() => {
+      groupMemoryBtnRef.current?.focus()
+    })
+  }, [])
+
+  const handleLocateEvidence = useCallback(
+    async (payload: LocateEvidencePayload): Promise<void> => {
+      if (window.innerWidth <= 820) {
+        setGroupMemoryOpen(false)
+      }
+      if (onLocateGroupMemoryEvidence) {
+        await onLocateGroupMemoryEvidence(payload)
+      }
+    },
+    [onLocateGroupMemoryEvidence]
+  )
 
   const isPreviewOpen = previewImage !== null
 
@@ -220,33 +317,56 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
         onTestSend={() => void handleOpenPersonalWechatSend()}
         onOpenAiSettings={onCreateGroupReport || (() => undefined)}
         onOpenLocalIndexSettings={onOpenLocalIndexSettings}
+        groupMemoryOpen={groupMemoryOpen}
+        groupMemoryButtonRef={groupMemoryBtnRef}
+        onToggleGroupMemory={
+          supportsGroupMemory ? () => setGroupMemoryOpen((prev) => !prev) : undefined
+        }
+        onOpenMemberMemoryProfile={supportsGroupMemory ? handleOpenMemberProfile : undefined}
       />
-      <DataTrustBar messageCount={messages.length} />
-      <MessageList
-        contact={contact}
-        messages={filteredMessages}
-        hiddenMessageCount={0}
-        isLoadingMessages={isLoadingMessages}
-        messageHistoryStatus={messageHistoryStatus}
-        isGroupChat={isGroupChat}
-        showAvatar={showAvatar}
-        listRef={messageListRef}
-        bottomRef={messagesEndRef}
-        onScroll={handleMessageListScroll}
-        onReachTop={onLoadOlderMessages}
-        onImageClick={openImagePreview}
-        jumpToTime={jumpToTime}
-        jumpToMessageId={jumpToMessageId}
-      />
-      <ChatStatusBar
-        count={filteredMessages.length}
-        showAvatar={showAvatar}
-        isAtLatest={isAtLatest}
-        isReloadingAvatars={isReloadingAvatars}
-        onShowAvatarChange={setShowAvatar}
-        onReloadAvatars={() => void handleReloadAvatars()}
-        onJumpToLatest={scrollToBottom}
-      />
+      <div className="chat-window-split">
+        <div className="chat-window-main">
+          <DataTrustBar messageCount={messages.length} />
+          <MessageList
+            contact={contact}
+            messages={filteredMessages}
+            hiddenMessageCount={0}
+            isLoadingMessages={isLoadingMessages}
+            messageHistoryStatus={messageHistoryStatus}
+            isGroupChat={isGroupChat}
+            showAvatar={showAvatar}
+            listRef={messageListRef}
+            bottomRef={messagesEndRef}
+            onScroll={handleMessageListScroll}
+            onReachTop={onLoadOlderMessages}
+            onImageClick={openImagePreview}
+            jumpToTime={jumpToTime}
+            jumpToMessageId={jumpToMessageId}
+            onSelectGroupMember={supportsGroupMemory ? handleOpenMemberProfile : undefined}
+          />
+          <ChatStatusBar
+            count={filteredMessages.length}
+            showAvatar={showAvatar}
+            isAtLatest={isAtLatest}
+            isReloadingAvatars={isReloadingAvatars}
+            onShowAvatarChange={setShowAvatar}
+            onReloadAvatars={() => void handleReloadAvatars()}
+            onJumpToLatest={scrollToBottom}
+          />
+        </div>
+        {supportsGroupMemory ? (
+          <GroupMemoryDrawer
+            open={groupMemoryOpen}
+            contact={contact}
+            messages={allMessages}
+            initialSenderId={groupMemorySenderId}
+            initialTab={groupMemoryTab}
+            navigationRequest={groupMemoryNavRequest}
+            onClose={handleCloseGroupMemory}
+            onLocateEvidence={handleLocateEvidence}
+          />
+        ) : null}
+      </div>
 
       {sendDialogOpen && (
         <PersonalWechatSendDialog
