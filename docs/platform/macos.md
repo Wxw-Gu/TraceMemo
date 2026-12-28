@@ -91,4 +91,4 @@ done
 
 这与[提示「无法读取微信数据库」](#提示无法读取微信数据库时)不是同一个问题：那边是系统授权失效，这里是装错了版本。两种情况的处理方式不同，都不需要关闭 SIP。
 
-Apple Silicon 和 Intel 已适配微信 macOS `4.1.13`。不同架构、微信版本和系统授权状态可能导致连接结果不同；文档不对所有组合做兼容性保证。
+Apple Silicon（M 系列）已适配微信 macOS `4.2.x` 系列（推荐 [4.2.1.99](https://github.com/zsbai/wechat-versions/releases/tag/4.2.1.99)），Intel Mac 已适配微信 macOS `4.1.13` 系列（推荐 [4.1.13.63](https://github.com/zsbai/wechat-versions/releases/tag/4.1.13.63)）。不同架构、微信版本和系统授权状态可能导致连接结果不同；文档不对所有组合做兼容性保证。
