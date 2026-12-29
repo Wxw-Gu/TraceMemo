@@ -1,3 +1,4 @@
+import { slangPattern, inappropriate } from '../../shared/memory-atlas'
 import { cleanAliases } from '../../shared/memory-profile'
 import { jsonrepair } from 'jsonrepair'
 import {
@@ -14,7 +15,7 @@ import {
 import type { GroupMemorySourceMessage } from './message-source'
 import type { CoalescedMessageUnit } from './refiner-pipeline'
 
-export const GROUP_MEMORY_EXTRACT_SYSTEM_PROMPT = `你是群聊长期记忆提炼专家。请仅根据输入 messages 中可核实的原文提炼长期记忆，并严格输出指定 JSON 结构。
+const extractStart = `你是群聊长期记忆提炼专家。请仅根据输入 messages 中可核实的原文提炼长期记忆，并严格输出指定 JSON 结构。
 
 【输入说明】
 输入 JSON 含 mode（member 或 group）、target（成员模式下目标成员别名，如 p1）、allowedKinds（允许输出的 kind 枚举列表）、focusTopics、limit、messages。
@@ -37,19 +38,21 @@ messages 每项含：id（短编号，如 "m1"）、author（发言人别名，�
 }
 若本批确实没有任何有价值的长期记忆，返回 {"items":[]}。总条数不超过 limit。
 
-【分类枚举说明】
-成员模式（mode="member"）：
+【分类枚举说明】`
+const memberKinds = `成员模式（mode="member"）：
 - "communication"：沟通偏好、协作方式、常用表达/口头禅、明确表达的喜好与禁忌（如不吃辣、别打电话、排查先给复现步骤）
 - "skill"：工作与学习方向、技能专长、正在使用的电脑/手机/开发环境等设备
 - "interest"：兴趣爱好、游戏娱乐、运动户外、饮食与生活习惯、群内互动角色或趣味人设
 - "commitment"：近期动态、重要事件与时间节点、明确答应的约定与待办
 
-本群模式（mode="group"）：
+`
+const groupKinds = `本群模式（mode="group"）：
 - "group_rule"：群内共同约定、群规、集体讨论达成的结论、重要时间安排与事件（未拍板的提议设 "claim":"proposal"）
 - "glossary"：群内常用梗、暗号、黑话、项目专有术语简称
 - "collaboration"：群内协作习惯、固定流程、发版/测试/活动惯例、项目进展共识
 
-优先本人明确说出的城市、职业、行业、长期项目、人生转折，归入 skill 或 commitment。区别常住、出差和旅行。日常软件评价、附和、一次吃喝跳过。本人省略主语，摘要与标签不得含作者编号。群梗保留真实原话，未达成共识的意见不可当作群规，不猜测发言人的敏感属性。
+`
+const extractEnd = `优先本人明确说出的城市、职业、行业、长期项目、人生转折，归入 skill 或 commitment。区别常住、出差和旅行。日常软件评价、附和、一次吃喝跳过。本人省略主语，摘要与标签不得含作者编号。群梗保留真实原话，未达成共识的意见不可当作群规，不猜测发言人的敏感属性。
 【提炼与安全边界】
 1. 成员模式只提炼 author === target 本人明确表达的信息；一次清晰的一手自述即可提炼。他人对目标成员的评价、玩笑、反问或转述不得算作本人记忆。
 2. 本群模式只提炼群级公共事项、术语与协作共识，不要把单个成员的私人生活喜好当成全群公共记忆。
@@ -57,12 +60,14 @@ messages 每项含：id（短编号，如 "m1"）、author（发言人别名，�
 4. 每条记忆的 evidence 必须引用 1~6 个真实存在的输入 messages[].id（如 ["m1"] 或 ["m2","m3"]）。`
 
 export function buildExtractSystemPrompt(mode: 'member' | 'group'): string {
-  const modeFocus =
-    mode === 'member'
-      ? '\n当前为【成员个人档案提炼】：重点捕捉 target 本人明确说出的工作/技能/设备、兴趣/游戏/饮食偏好、沟通习惯/口头禅、禁忌与近期约定，确保 summary 简洁准确且 evidence 全部指向 target 本人的消息编号。'
-      : '\n当前为【本群公共记忆提炼】：重点捕捉群规、群内约定、讨论结论、重要时间节点、群内常用梗/术语、协作习惯与项目进展，区分已定论（claim="fact"）与提议（claim="proposal"）。'
-  return `${GROUP_MEMORY_EXTRACT_SYSTEM_PROMPT}${modeFocus}`
+  return [extractStart, mode === 'member' ? memberKinds : groupKinds, extractEnd].join('\n')
 }
+export const GROUP_MEMORY_EXTRACT_SYSTEM_PROMPT = [
+  extractStart,
+  memberKinds,
+  groupKinds,
+  extractEnd
+].join('\n')
 
 const SENSITIVE_PATTERNS: readonly RegExp[] = [
   /\b1[3-9]\d{9}\b/,
@@ -184,6 +189,7 @@ export interface PreparedExtractBatch {
 }
 
 export interface ValidatedExtractItem {
+  localOnly?: boolean
   references?: string[]
   kind: GroupMemoryKind
   summary: string
@@ -211,7 +217,7 @@ export function containsSensitiveContent(text: string): boolean {
 
 export function isNoiseMessageText(text: string): boolean {
   const trimmed = text.trim()
-  if (trimmed.length < 3) return true
+  if (trimmed.length < 3 && !/^(细嗦|调狗)$/.test(trimmed)) return true
   return NOISE_ONLY_PATTERN.test(trimmed)
 }
 
@@ -384,17 +390,6 @@ export function buildExtractUserPayload(batch: PreparedExtractBatch): string {
     allowedKinds: batch.allowedKinds,
     ...(topicLabels.length > 0 ? { focusTopics: topicLabels } : {}),
     ...(batch.customPrompt ? { customInstruction: batch.customPrompt.slice(0, 300) } : {}),
-    outputSchema: {
-      items: [
-        {
-          kind: batch.allowedKinds[0] || 'interest',
-          summary: '一句话客观陈述',
-          evidence: ['m1'],
-          tag: '可选短标签',
-          claim: 'fact'
-        }
-      ]
-    },
     limit: batch.limit,
     timezone: batch.timezone,
     window: batch.windowLabel,
@@ -644,6 +639,7 @@ export function validateExtractModelOutput(input: {
       continue
     }
     if (
+      inappropriate.test(summary) ||
       containsSensitiveContent(summary) ||
       PRIVACY_OR_JUDGMENT_OUTPUT_PATTERNS.some((p) => p.test(summary)) ||
       PROMPT_INJECTION_SIGNAL_PATTERN.test(summary)
@@ -691,7 +687,6 @@ export function validateExtractModelOutput(input: {
     }
 
     if (
-      kind === 'glossary' &&
       [...summary.matchAll(/[「“"]([^」”"]+)[」”"]/g)].some(
         ([, quote]) => !resolvedMsgs.some((item) => item.text.includes(quote))
       )
@@ -772,6 +767,8 @@ export function validateExtractModelOutput(input: {
     }
 
     validItems.push({
+      localOnly:
+        resolvedMsgs.some((m) => slangPattern.test(m.text)) || slangPattern.test(summary + rawTag),
       references: [...references],
       kind,
       summary,
@@ -805,7 +802,12 @@ export function reduceExtractedCandidatesLocally(candidates: ValidatedExtractIte
   for (const candidate of candidates) {
     const norm = normalizeMemoryText(candidate.summary)
     const hit = merged.find(
-      (item) => item.kind === candidate.kind && normalizeMemoryText(item.summary) === norm
+      (item) =>
+        item.kind === candidate.kind &&
+        item.localOnly === candidate.localOnly &&
+        item.expiresAtMs === candidate.expiresAtMs &&
+        item.isProposal === candidate.isProposal &&
+        normalizeMemoryText(item.summary) === norm
     )
     if (!hit) {
       merged.push({ ...candidate, evidence: [...candidate.evidence] })

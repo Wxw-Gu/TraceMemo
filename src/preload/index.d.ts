@@ -1090,6 +1090,7 @@ declare global {
         ignoreScope?: boolean
       }) => Promise<ExtensionRouteRecord>
       onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => () => void
+      groupMemoryCard: (request: import('../shared/memory-atlas').FriendCardData) => Promise<string>
       groupMemoryProfile: (request: import('../shared/memory-profile').ProfileAction) => Promise<import('../shared/memory-profile').ProfileResult>
       groupMemoryGetOverview: (conversationKey: string) => Promise<GroupMemoryOverview>
       groupMemoryGetSubjectDetail: (payload: {

@@ -286,6 +286,8 @@ const api = {
   getGroupSnapshot: (userMd5: string) => ipcRenderer.invoke('db:getGroupSnapshot', userMd5),
   getGroupMemberStats: (request: GroupMemberStatsQuery): Promise<GroupMemberStatsResult> =>
     ipcRenderer.invoke('group-stats:getMemberStats', request),
+  groupMemoryCard: (request: import('../shared/memory-atlas').FriendCardData) =>
+    ipcRenderer.invoke('group-memory:card', request),
   groupMemoryProfile: (request: import('../shared/memory-profile').ProfileAction) => ipcRenderer.invoke('group-memory:profile',request),
   groupMemoryGetOverview: (conversationKey: string): Promise<GroupMemoryOverview> =>
     ipcRenderer.invoke('group-memory:getOverview', conversationKey),

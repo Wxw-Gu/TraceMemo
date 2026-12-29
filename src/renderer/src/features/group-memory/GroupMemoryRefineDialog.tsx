@@ -1,3 +1,4 @@
+import { TaskUsage, Resume } from './TaskUsage'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_COMPREHENSIVE_CONFIG,
@@ -121,6 +122,7 @@ export function GroupMemoryRefineDialog({
   )
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
+  const [force, setForce] = useState(false)
   const [strategy, setStrategy] = useState<GroupMemoryExtractStrategy>(
     effective?.strategy ?? 'smart'
   )
@@ -230,6 +232,7 @@ export function GroupMemoryRefineDialog({
       initialTask?.scopeMode ?? (subject.type === 'group' ? 'group' : 'member')
     setScopeMode(nextScope)
     setRangePreset(effective?.rangePreset ?? '30d')
+    setForce(false)
     setStrategy(effective?.strategy ?? 'smart')
     setDepth(effective?.depth ?? 'standard')
     setRefineTopics(
@@ -352,7 +355,7 @@ export function GroupMemoryRefineDialog({
           rangePreset,
           customStartMs: customRangeMs.startMs,
           customEndMs: customRangeMs.endMs,
-          strategy,
+          strategy: force ? 'full' : strategy,
           depth,
           refineTopics,
           groupRefineTopics,
@@ -381,7 +384,7 @@ export function GroupMemoryRefineDialog({
         },
         excludedCandidateIds: overrides?.excludedIds ?? excludedCandidateIds,
         ...(overrides?.forceRefreshPreflight ? { forceRefreshPreflight: true } : {}),
-        ...(overrides?.forceReanalyze ? { forceReanalyze: true } : {})
+        ...(force || overrides?.forceReanalyze ? { forceReanalyze: true } : {})
       }
     },
     [
@@ -392,6 +395,7 @@ export function GroupMemoryRefineDialog({
       customRangeMs.startMs,
       customRangeMs.endMs,
       strategy,
+      force,
       depth,
       refineTopics,
       groupRefineTopics,
@@ -652,13 +656,22 @@ export function GroupMemoryRefineDialog({
                 <select
                   className="gm-select"
                   aria-label="提炼策略"
-                  value={strategy}
+                  disabled={force}
+                  value={force ? 'full' : strategy}
                   onChange={(e) => setStrategy(e.target.value as GroupMemoryExtractStrategy)}
                 >
                   <option value="smart">智能精选（高价值代表，省 Token）</option>
                   <option value="full">自动完整提炼（连续跑完全部合格消息）</option>
-                  <option value="incremental">增量提炼（仅分析上次之后的新增消息）</option>
+                  <option value="incremental">增量提炼（新增或变更的消息）</option>
                 </select>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={force}
+                  onChange={(e) => setForce(e.target.checked)}
+                />{' '}
+                重新分析所选范围，包含已处理消息（预检后确认消耗）
               </label>
             </div>
 
@@ -1102,8 +1115,8 @@ export function GroupMemoryRefineDialog({
                 <div className="gm-preflight-row">
                   <span>预计 AI 批次 / 耗时</span>
                   <strong>
-                    共 {preflight.estimatedBatches} 批 · 约{' '}
-                    {formatTaskDuration((preflight.estimatedDurationSec ?? 5) * 1000)}
+                    提炼 {preflight.estimatedBatches} 批 · 含归纳预计 {preflight.estimatedCalls}{' '}
+                    次调用 · 约 {formatTaskDuration((preflight.estimatedDurationSec ?? 5) * 1000)}
                   </strong>
                 </div>
                 <div className="gm-preflight-row">
@@ -1116,12 +1129,12 @@ export function GroupMemoryRefineDialog({
                 <div className="gm-preflight-row">
                   <span>最后整理印象</span>
                   <strong>
-                    预算内另计，最多{' '}
+                    按预算估算，最多{' '}
                     {scopeMode === 'comprehensive'
                       ? (preflight.comprehensiveSummary?.eligibleMembers.length ?? maxMembers) +
                         (includeGroupMemory ? 1 : 0)
                       : 1}{' '}
-                    次，每次约 1,500～5,100 Token
+                    次，具体用量随内容密度和有效事实数量变化
                   </strong>
                 </div>
                 <div className="gm-preflight-row">
@@ -1196,63 +1209,8 @@ export function GroupMemoryRefineDialog({
               <Progress value={Math.max(3, currentTask.percent ?? 5)} />
 
               <p className="gm-task-phase">{currentTask.currentPhaseLabel}</p>
-
-              <div className="gm-funnel-grid">
-                <div className="gm-funnel-item">
-                  <span>已完成批次</span>
-                  <strong>
-                    {currentTask.processedBatches} / {currentTask.totalBatches}
-                  </strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>已分析消息</span>
-                  <strong>
-                    {currentTask.analyzedMessages.toLocaleString()} /{' '}
-                    {currentTask.plannedMessages.toLocaleString()}
-                  </strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>剩余计划消息</span>
-                  <strong>{currentTask.remainingMessages.toLocaleString()} 条</strong>
-                </div>
-                <div className="gm-funnel-item is-highlight">
-                  <span>新增记忆</span>
-                  <strong>{currentTask.createdCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>补充记忆</span>
-                  <strong>{currentTask.updatedCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>更新 / 冲突</span>
-                  <strong>{currentTask.evolvedCount + currentTask.conflictCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>重复记忆</span>
-                  <strong>{currentTask.duplicateCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item is-highlight">
-                  <span>新记忆</span>
-                  <strong>{currentTask.pendingReviewCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>AI 调用</span>
-                  <strong>{currentTask.callsUsed} 次</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>Token 消耗</span>
-                  <strong>{currentTask.tokensUsed.toLocaleString()}</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>已用时间</span>
-                  <strong>{formatTaskDuration(currentTask.elapsedMs)}</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>预计剩余</span>
-                  <strong>{formatTaskDuration(currentTask.estimatedRemainingMs)}</strong>
-                </div>
-              </div>
-
+              <p>预计剩余 {formatTaskDuration(currentTask.estimatedRemainingMs)}</p>
+              <TaskUsage task={currentTask} />
               <p className="gm-tip-box">
                 任务将在后台继续运行，每个批次生成的记忆已实时写入档案，可点击「后台运行」一边浏览档案一边等待完成。
               </p>
@@ -1276,46 +1234,7 @@ export function GroupMemoryRefineDialog({
                 </Button>
               </div>
               <p className="gm-muted-text">{currentTask.currentPhaseLabel}</p>
-
-              <div className="gm-funnel-grid">
-                <div className="gm-funnel-item is-highlight">
-                  <span>新增记忆</span>
-                  <strong>{currentTask.createdCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>补充记忆</span>
-                  <strong>{currentTask.updatedCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>演化更新</span>
-                  <strong>{currentTask.evolvedCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>重复记忆</span>
-                  <strong>{currentTask.duplicateCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>冲突记忆</span>
-                  <strong>{currentTask.conflictCount} 条</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>建议标签</span>
-                  <strong>{currentTask.newTagCount} 个</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>AI 调用</span>
-                  <strong>{currentTask.callsUsed} 次</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>Token 消耗</span>
-                  <strong>{currentTask.tokensUsed.toLocaleString()}</strong>
-                </div>
-                <div className="gm-funnel-item">
-                  <span>提炼耗时</span>
-                  <strong>{formatTaskDuration(currentTask.elapsedMs)}</strong>
-                </div>
-              </div>
-
+              <TaskUsage task={currentTask} />
               {currentTask.unselectedHistoryMessages > 0 ? (
                 <p className="gm-muted-text">
                   本次智能精选之外还有 {currentTask.unselectedHistoryMessages.toLocaleString()}{' '}
@@ -1331,12 +1250,10 @@ export function GroupMemoryRefineDialog({
             {currentTask.status === 'completed_empty' ? (
               <div className="gm-tip-box">
                 本次已正常分析 {currentTask.analyzedMessages}{' '}
-                条有效消息，模型未发现符合当前分类要求的长期记忆。可尝试调整提炼分类或扩大时间范围。
+                个消息单元，模型未发现符合当前分类要求的长期记忆。可尝试调整提炼分类或扩大时间范围。
               </div>
             ) : (
-              <p className="gm-tip-box">
-                重点内容已收进档案。展开更多记忆，可以查看原文、纠正或删除。
-              </p>
+              <p className="gm-tip-box">已写入的候选可以在详细记忆中核对原文、纠正或删除。</p>
             )}
           </div>
         ) : null}
@@ -1466,23 +1383,9 @@ export function GroupMemoryRefineDialog({
                   重试失败批次 ({currentTask.failedBatchCount})
                 </Button>
               ) : null}
-              {currentTask.canResume && !isRunningTask ? (
-                <Button
-                  variant="outline"
-                  data-testid="gm-resume-task-btn"
-                  onClick={async () => {
-                    const resumed = await window.api.groupMemoryResumeBackgroundTask({
-                      taskId: currentTask.taskId,
-                      ...(currentTask.status === 'budget_exhausted'
-                        ? { additionalAiCalls: 50 }
-                        : {})
-                    })
-                    syncFromTask(resumed)
-                  }}
-                >
-                  {currentTask.status === 'budget_exhausted' ? '追加预算并继续' : '继续剩余任务'}
-                </Button>
-              ) : null}
+              {currentTask.canResume && !isRunningTask && (
+                <Resume task={currentTask} id="gm-resume-task-btn" done={syncFromTask} />
+              )}
               <span className="gm-spacer" />
               <Button
                 variant="default"

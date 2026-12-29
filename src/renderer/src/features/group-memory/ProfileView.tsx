@@ -1,3 +1,4 @@
+import { FriendCard } from './FriendCard'
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type {
@@ -144,6 +145,7 @@ export function Directory({
                 m.groupNickname,
                 m.profile?.manual,
                 m.profile?.impression,
+                m.profile?.atlas?.title,
                 ...labels(m)
               ]
                 .join(' ')
@@ -201,7 +203,9 @@ export function Directory({
                 <button className="gp-person" onClick={() => select(m.senderId)}>
                   <Face id={m.senderId} size={42} />
                   <span>
-                    <strong>{m.groupNickname || m.displayName}</strong>
+                    <strong>
+                      {m.groupNickname || m.displayName} {m.profile?.atlas?.title}
+                    </strong>
                     <span className="gp-line">
                       {m.profile?.manual || m.profile?.impression || empty}
                     </span>
@@ -233,6 +237,7 @@ export function Directory({
 export function ProfileView({
   detail,
   member,
+  members = [],
   groupName,
   select,
   back,
@@ -241,6 +246,7 @@ export function ProfileView({
   refresh
 }: {
   detail: Detail
+  members?: Member[]
   member?: Member | null
   groupName: string
   select: (id: string) => void
@@ -260,9 +266,22 @@ export function ProfileView({
   const impression = p?.manual || detail.impression?.summary || p?.impression
   const cards = p?.cards ?? []
   const tags = rankedTags(detail.tags, p?.tags)
-  const sections = group
-    ? ['群内大事件', '经典梗', '约定与规则', '特色与话题']
-    : ['基本信息', '兴趣爱好', '最近动态', '群内角色', '生活与偏好']
+  const atlas = p?.atlas
+  const featured = group
+    ? members
+        .filter(
+          (m) => !m.excludeFromAnalysis && m.profile?.atlas?.title && !m.profile.atlas.private
+        )
+        .slice(0, 3)
+    : []
+  const columns = new Map<string, NonNullable<typeof atlas>['blocks']>()
+  for (const block of atlas?.blocks ?? []) {
+    const list = columns.get(block.title) ?? []
+    list.push(block)
+    columns.set(block.title, list)
+  }
+  const sections = Array.from(new Set(cards.map((c) => c.section)))
+  const [allTags, moreTags] = useState(false)
   async function act(action: 'manual' | 'estimate' | 'organize') {
     setError('')
     setBusy(true)
@@ -309,7 +328,13 @@ export function ProfileView({
         <div className="gp-tools">
           <strong>{group ? groupName : '一句话印象'}</strong>
           <small>
-            {p?.manual ? '我写的' : p?.digest ? 'AI 整理' : impression ? '记忆摘选' : ''}
+            {p?.manual
+              ? '我写的'
+              : p?.digest
+                ? 'AI 整理 · ' + (atlas?.style ?? '精选')
+                : impression
+                  ? '记忆摘选'
+                  : ''}
           </small>
           <button
             onClick={() => {
@@ -321,23 +346,51 @@ export function ProfileView({
             编辑
           </button>
         </div>
-        <p>{impression || (group ? '还没有足够的群聊线索。' : empty)}</p>
+        {atlas?.title && (
+          <div>
+            <button
+              className="gp-link"
+              onClick={() => atlas.titleIds.length && show(atlas.titleIds)}
+            >
+              <strong className="text-lg">{atlas.title}</strong> · {group ? '群聊印象' : '趣味称号'}
+              {atlas.titleIds.length ? ' ›' : ''}
+            </button>
+            {detail.tags
+              .filter((t) => atlas.labelIds.includes(t.id))
+              .map((t) => (
+                <small key={t.id}> #{t.name}</small>
+              ))}
+          </div>
+        )}
+        {(impression || !atlas?.title) && (
+          <p>{impression || (group ? '还没有足够的群聊线索。' : empty)}</p>
+        )}
         {!!detail.impression?.sourceEntryIds.length && (
           <button className="gp-link" onClick={() => show(detail.impression!.sourceEntryIds)}>
             查看依据 ›
           </button>
         )}
         <div className="gp-labels">
-          {tags.slice(0, group ? 8 : 6).map((t) => {
+          {tags.slice(0, allTags ? tags.length : 6).map((t) => {
             const original = detail.tags.find((tag) => tag.name === t)
             return original ? (
               <button onClick={() => editTag(original)} key={t}>
                 #{t}
+                {original.source !== 'manual' &&
+                  (original.entryId &&
+                  detail.entries.some((e) => e.id === original.entryId && e.evidence.length)
+                    ? ' · 有原文'
+                    : ' · AI 建议')}
               </button>
             ) : (
-              <span key={t}>#{t}</span>
+              <span key={t}>
+                #{t} · {p?.digest ? 'AI 建议' : '记忆摘选'}
+              </span>
             )
           })}
+          {tags.length > 6 && (
+            <button onClick={() => moreTags(!allTags)}>{allTags ? '收起' : '全部标签'}</button>
+          )}
           {!group && (
             <button data-testid="gm-add-tag-btn" onClick={() => editTag(null)}>
               ＋ 标签
@@ -345,6 +398,69 @@ export function ProfileView({
           )}
         </div>
       </div>
+      {!group && member && !!detail.entries.length && (
+        <FriendCard key={member.senderId} detail={detail} member={member} />
+      )}
+      {[...columns].map(([heading, items], i) => (
+        <section key={i} data-testid="gm-atlas-block">
+          <h4>{heading}</h4>
+          {items.map((b, n) => (
+            <div key={n} className="gp-fact" data-testid="gm-atlas-fact">
+              <button
+                title={b.labelIds ? '编辑标签' : b.local ? '记忆摘选' : undefined}
+                onClick={() =>
+                  b.labelIds
+                    ? editTag(detail.tags.find((t) => b.labelIds?.includes(t.id)) ?? null)
+                    : show(b.ids)
+                }
+              >
+                <span>
+                  {b.kind === 'quote' ? (
+                    <q className="italic">{b.text}</q>
+                  ) : b.kind === 'highlight' ? (
+                    <strong>{b.text}</strong>
+                  ) : b.kind === 'timeline' ? (
+                    '◷ ' + b.text
+                  ) : b.kind === 'signature' ? (
+                    '✦ ' + b.text
+                  ) : (
+                    b.text
+                  )}
+                </span>
+                <small>›</small>
+              </button>
+              {group &&
+                [
+                  ...new Set(
+                    detail.entries
+                      .filter((e) => b.ids.includes(e.id))
+                      .flatMap((e) => e.references ?? [])
+                  )
+                ].map((id) => (
+                  <button className="gp-link" key={id} onClick={() => select(id)}>
+                    {people.get(id)?.displayName || '查看群友'}
+                  </button>
+                ))}
+            </div>
+          ))}
+        </section>
+      ))}
+      {!!featured.length && (
+        <section>
+          <h4>群友图鉴</h4>
+          <div className="gp-fact">
+            {featured.map((m) => (
+              <button key={m.senderId} onClick={() => select(m.senderId)}>
+                <Face id={m.senderId} size={26} />
+                <span>
+                  {m.groupNickname || m.displayName} · {m.profile?.atlas?.title}
+                </span>
+                <small>›</small>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {sections.map((section) => {
         const items = cards.filter((c) => c.section === section)
         return items.length ? (
@@ -380,7 +496,7 @@ export function ProfileView({
           </section>
         ) : null
       })}
-      {!!detail.entries.length && (
+      {(!!detail.entries.length || !!detail.tags.length) && (
         <button
           className="gp-link"
           data-testid="gm-organize"
@@ -428,7 +544,10 @@ export function ProfileView({
                   <p>
                     {plan.calls
                       ? plan.destination +
-                        ' · 只提交候选摘要，预计调用 1 次，约 ' +
+                        (plan.labels
+                          ? ' · 发送 ' + plan.labels + ' 个手动标签和候选摘要'
+                          : ' · 只提交候选摘要') +
+                        '，预计调用 1 次，约 ' +
                         plan.tokens +
                         ' Token' +
                         (plan.cost ? ' · ' + plan.cost : '')

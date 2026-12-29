@@ -79,14 +79,25 @@ it('独立扩展进程只读取当前账号、授权群及授权类别的已确�
       )
   })
   try {
-    service.saveSettings({ scopeType: 'group', conversationKey, patch: { enabled: true } })
+    service.saveSettings({
+      scopeType: 'group',
+      conversationKey,
+      patch: { enabled: true, atlas: { slang: true, useLabels: true, style: '损友视角' } }
+    })
     const nowMs = Date.now()
     const summary = '每周五在群里发测试包。'
-    for (const [i, s] of [summary, '待确认的测试包。', '确诊抑郁症。'].entries()) {
+    for (const [i, s] of [
+      summary,
+      '待确认的测试包。',
+      '确诊抑郁症。',
+      '调狗是个群内玩笑。',
+      '群里也会提到这个话题。'
+    ].entries()) {
       const entry = store.upsertExtractedEntry({
         scope: { accountKey, conversationKey, subject },
         kind: 'group_rule',
         summary: s,
+        localOnly: i === 4,
         evidence: [
           {
             anchorMessageId: String(i),

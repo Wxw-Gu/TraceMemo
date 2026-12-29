@@ -1,4 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
+import {
+  isNoiseMessageText,
+  containsSensitiveContent
+} from '../../src/main/group-memory/prompt-and-validation'
+import { preferenceKey } from '../../src/main/group-memory/fact-key'
 import { profilePlan, clusterEntries, reassess } from '../../src/main/group-memory/profile'
 import { memoryConflict } from '../../src/main/group-memory/store'
 import {
@@ -1260,6 +1265,274 @@ describe('人物与群文化', () => {
       updatedAtMs: nowMs
     }
   }
+  it('动态栏目逐项核验，密度独立继承，稀疏返回补齐未覆盖事实并保留手写印象', async () => {
+    const h = createSyntheticHarness({
+      aiHandler: async ({ messages }) => {
+        const { clusters } = JSON.parse(messages[1].content)
+        return {
+          success: true,
+          data: JSON.stringify({
+            version: 1,
+            title: '周末观察员',
+            titleIds: [0],
+            blocks: [
+              {
+                kind: 'story',
+                title: '个人项目',
+                items: [
+                  { text: clusters[0].facts[0], ids: [0] },
+                  { text: clusters[1].facts[0], ids: [1] },
+                  { text: '凭空生成', ids: [333] }
+                ]
+              }
+            ]
+          })
+        }
+      }
+    })
+    try {
+      h.service.saveSettings({ scopeType: 'group', conversationKey, patch: { enabled: true } })
+      const req = { conversationKey, subject }
+      for (const [i, s] of [
+        '开发游戏',
+        '后端开发',
+        '摄影调色',
+        '数据库调优',
+        '技术面试',
+        '开源项目',
+        '股票财报',
+        '基金组合',
+        '显示器选购',
+        '羽毛球',
+        '手冲咖啡',
+        '旅行摄影',
+        '露营装备',
+        '音乐剧',
+        '室内攀岩',
+        '周末徒步',
+        '钢琴演奏',
+        '网球比赛'
+      ].entries()) {
+        h.store.upsertExtractedEntry({
+          scope,
+          kind: 'skill',
+          summary: '长期研究' + s + '。',
+          evidence: fact('', i).evidence,
+          nowMs
+        })
+      }
+      await h.service.profileAction({ ...req, action: 'manual', text: '手写印象' })
+      for (const density of [undefined, '简洁', '深度'] as const) {
+        if (density)
+          h.service.saveSettings({
+            scopeType: 'member',
+            conversationKey,
+            senderId,
+            patch: { atlas: { density } }
+          })
+        const plan = await h.service.profileAction({ ...req, action: 'estimate' })
+        expect(plan.calls).toBe(1)
+        await h.service.profileAction({ ...req, action: 'organize', digest: plan.digest })
+        const p = h.store.profiles(accountKey, conversationKey).get(senderId)!
+        const blocks = p.atlas!.blocks
+        expect(p.manual).toBe('手写印象')
+        expect(p.impression).toBeTruthy()
+        expect(blocks.slice(0, 2).map((b) => b.title)).toEqual(['个人项目', '个人项目'])
+        if (density === '深度')
+          expect(new Set([...p.sources, ...blocks.flatMap((b) => b.ids)]).size).toBe(18)
+        else expect(blocks.length).toBe(density === '简洁' ? 6 : 15)
+        expect(new Set(blocks.flatMap((b) => b.ids)).size).toBe(blocks.length)
+        expect(blocks.some((b) => b.local)).toBe(true)
+        expect((await h.service.profileAction({ ...req, action: 'estimate' })).calls).toBe(0)
+      }
+    } finally {
+      h.service.close()
+    }
+  })
+  it('成年话题由单独开关控制，短语可回查，联系方式不进入请求', async () => {
+    const h = createSyntheticHarness({
+      aiHandler: async ({ messages }) => {
+        const data = JSON.parse(messages[1].content)
+        if (data.clusters) {
+          const c = data.clusters.find((c: { facts: string[] }) =>
+            c.facts.join('').includes('细嗦')
+          )
+          return {
+            success: true,
+            data: JSON.stringify({
+              version: 1,
+              blocks: [{ kind: 'quote', title: '追问暗号', text: '细嗦', ids: [c.id] }]
+            })
+          }
+        }
+        return {
+          success: true,
+          data: JSON.stringify({
+            items: data.messages.map((msg: { id: string; text: string }) => ({
+              kind: 'communication',
+              summary: msg.text.includes('细嗦')
+                ? '在群里用「细嗦」追问细节。'
+                : '在群里讨论 BDSM 黑话。',
+              evidence: [msg.id]
+            }))
+          })
+        }
+      }
+    })
+    try {
+      const original = h.messagesByConv[conversationKey][1]
+      h.messagesByConv[conversationKey] = [
+        '细嗦',
+        '群友在讨论 BDSM 这个黑话。',
+        '调狗，手机号13800000000'
+      ].map((text, i) => ({
+        ...original,
+        name: '主人',
+        senderId,
+        id: String(300 + i),
+        localId: 300 + i,
+        createTime: original.createTime! + i * 300,
+        content: text,
+        contentData: { type: 'text' as const, content: text }
+      }))
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { style: '损友视角' } }
+      })
+      const req = { conversationKey, subject, override: { strategy: 'full' as const } }
+      const plan = await h.service.extractor.compilePlan(req)
+      expect(plan.targetBatches.flatMap((b) => b.units.map((u) => u.text))).toEqual(['细嗦'])
+      h.service.saveSettings({
+        scopeType: 'member',
+        conversationKey,
+        senderId,
+        patch: { atlas: { slang: true } }
+      })
+      const res = await h.service.extractor.run({ ...req, summarize: true })
+      expect(res.status).toBe('completed')
+      expect(h.aiCalls[0].messages[1].content).toContain('BDSM')
+      expect(JSON.stringify(h.aiCalls)).not.toContain('13800000000')
+      const entries = h.store.listEntries(scope)
+      expect(entries.find((e) => e.summary.includes('BDSM'))?.localOnly).toBe(true)
+      const block = h.store.profiles(accountKey, conversationKey).get(senderId)?.atlas?.blocks[0]
+      expect(block?.text).toBe('细嗦')
+      const source = await h.service.resolveEntryEvidence(conversationKey, block!.ids[0])
+      expect(source[0]).toMatchObject({ status: 'verified', text: '细嗦' })
+    } finally {
+      h.service.close()
+    }
+  })
+  it('短口头禅、手动标签授权、样式继承、引用与派生失效', async () => {
+    expect(isNoiseMessageText('细嗦')).toBe(false)
+    expect(isNoiseMessageText('哈哈')).toBe(true)
+    expect(containsSensitiveContent('调狗，手机号13800000000')).toBe(true)
+    const h = createSyntheticHarness({
+      aiHandler: async () => ({
+        success: true,
+        data: JSON.stringify({
+          version: 1,
+          title: '群聊驯狗师',
+          labelIds: [0],
+          impression: '经常用细嗦追问细节。',
+          sources: [0],
+          blocks: [
+            { kind: 'html', title: '任意脚本', text: '细嗦', ids: [0] },
+            { kind: 'quote', title: '口头禅', text: '细嗦', ids: [0] },
+            { kind: 'story', title: '<script>', text: '追问细节', ids: [0] },
+            { kind: 'highlight', title: '无依据', text: '追问细节', ids: [22] },
+            { kind: 'signature', title: '我的备注', text: '调狗', ids: [], labelIds: [0] },
+            { kind: 'story', title: '个性动作', text: '追问细节', ids: [0] }
+          ]
+        })
+      })
+    })
+    try {
+      const req = { conversationKey, subject }
+      h.service.saveSettings({
+        scopeType: 'account',
+        conversationKey,
+        patch: { atlas: { density: '丰富', style: '冷静纪实' } }
+      })
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { style: '抽象整活', useLabels: true } }
+      })
+      const tag = h.store.upsertManualTag({ scope, name: '调狗', nowMs })
+      const item = h.store.upsertExtractedEntry({
+        scope,
+        summary: '经常用细嗦追问细节。',
+        kind: 'communication',
+        evidence: fact('', 1).evidence,
+        nowMs
+      }).entry!
+      expect((await h.service.profileAction({ ...req, action: 'estimate' })).labels).toBe(0)
+      h.service.saveSettings({
+        scopeType: 'member',
+        conversationKey,
+        senderId,
+        patch: { atlas: { slang: true, style: '损友视角' } }
+      })
+      expect(
+        h.store.getEffectiveSettings(accountKey, conversationKey, senderId).atlas
+      ).toMatchObject({ style: '损友视角', density: '丰富', useLabels: true })
+      const plan = await h.service.profileAction({ ...req, action: 'estimate' })
+      expect(plan.labels).toBe(1)
+      await h.service.profileAction({ ...req, action: 'organize', digest: plan.digest })
+      expect(JSON.parse(h.aiCalls[0].messages[1].content).manualLabels).toEqual([
+        { id: 0, text: '调狗' }
+      ])
+      const result = h.store.profiles(accountKey, conversationKey).get(senderId)!
+      expect(result.atlas).toMatchObject({
+        title: '群聊驯狗师',
+        labelIds: [tag.id],
+        private: true,
+        blocks: [{ labelIds: [tag.id] }, { kind: 'story', ids: [item.id] }]
+      })
+      h.store.deleteTag(accountKey, conversationKey, tag.id)
+      expect(
+        profilePlan(
+          [item],
+          scope,
+          nowMs,
+          result,
+          h.store.getEffectiveSettings(accountKey, conversationKey, senderId).atlas,
+          h.store.listTags(scope)
+        ).profile.atlas
+      ).toBeUndefined()
+    } finally {
+      h.service.close()
+    }
+  })
+  it('跨批次偏好归并补证据，不合并条件、否定与其他成员', () => {
+    const h = createSyntheticHarness()
+    try {
+      const add = (summary: string, i: number) =>
+        h.store.upsertExtractedEntry({
+          scope,
+          summary,
+          kind: 'interest',
+          evidence: fact('', i).evidence,
+          nowMs
+        })
+      const a = add('喜欢吃西安米皮。', 1)
+      expect(add('经常吃陕西米皮，最喜欢西安米皮。', 2).action).toBe('merged_evidence')
+      expect(add('对西安米皮情有独钟。', 3).entry).toMatchObject({
+        id: a.entry!.id,
+        evidence: [{}, {}, {}]
+      })
+      expect(add('不喜欢吃西安米皮。', 4).entry?.id).not.toBe(a.entry!.id)
+      expect(preferenceKey('只有周末才喜欢吃西安米皮')).toBe('')
+      expect(clusterEntries([fact('喜欢打游戏'), fact('不喜欢打游戏', 2)], nowMs)).toHaveLength(2)
+      const other = fact('喜欢打游戏', 3)
+      other.scope = { ...scope, subject: { type: 'member', senderId: 'other' } }
+      other.evidence[0].senderId = 'other'
+      expect(clusterEntries([fact('喜欢打游戏'), other], nowMs)).toHaveLength(2)
+    } finally {
+      h.service.close()
+    }
+  })
   it('低价值重复体验、他人调侃和旅行不成为印象，保留明确的城市和工作', () => {
     const noise = Array.from({ length: 100 }, (_, i) => fact('分屏很好用。', i))
     const trip = fact('去上海旅行。', 101)
@@ -1378,7 +1651,7 @@ describe('人物与群文化', () => {
     h.service.close()
     const db = new DatabaseSync(h.dbPath)
     db.exec(
-      'DROP TRIGGER gm_profile_DELETE;DROP TRIGGER gm_profile_UPDATE;DROP TABLE gm_profiles;DROP TABLE gm_access;ALTER TABLE gm_entries DROP COLUMN people_json;PRAGMA user_version=3'
+      'DROP TRIGGER gm_tag_profile_DELETE;DROP TRIGGER gm_tag_profile_UPDATE;DROP TRIGGER gm_profile_DELETE;DROP TRIGGER gm_profile_UPDATE;DROP TABLE gm_profiles;DROP TABLE gm_access;ALTER TABLE gm_entries DROP COLUMN people_json;PRAGMA user_version=3'
     )
     db.close()
     const store = new GroupMemoryStore(h.dbPath)
@@ -1419,6 +1692,70 @@ describe('人物与群文化', () => {
       })
     } finally {
       service.close()
+    }
+  })
+
+  it('local_only 位掩码：普通条目手动编辑不误标 localOnly，本地敏感词条编辑后保留 localOnly', () => {
+    const h = createSyntheticHarness()
+    try {
+      const msg = h.messagesByConv['md5-group-a'][2]
+      const evidence = [
+        {
+          anchorMessageId: '103',
+          sentAtMs: msg.createTime! * 1000,
+          senderId: 'wxid_member_1',
+          sourceFingerprint: computeMessageFingerprint('wxid_member_1', msg.content)
+        }
+      ]
+      const baseInput = {
+        scope: {
+          accountKey: 'wxid_acct_a',
+          conversationKey: 'md5-group-a',
+          subject: { type: 'member' as const, senderId: 'wxid_member_1' }
+        },
+        kind: 'communication' as const,
+        suggestedTag: '习惯',
+        evidence,
+        nowMs: Date.parse('2026-12-28T10:00:00+08:00')
+      }
+      const normal = h.store.upsertExtractedEntry({
+        ...baseInput,
+        summary: '排查问题先看复现步骤。'
+      }).entry!
+      const local = h.store.upsertExtractedEntry({
+        ...baseInput,
+        summary: '接梗时常用调狗这个叫法。',
+        localOnly: true
+      }).entry!
+
+      const editedNormal = h.store.updateEntry({
+        accountKey: 'wxid_acct_a',
+        conversationKey: 'md5-group-a',
+        entryId: normal.id,
+        expectedRevision: normal.revision,
+        summary: '排查问题先看复现步骤和完整日志。',
+        nowMs: baseInput.nowMs + 60_000
+      })
+      expect(editedNormal).toMatchObject({ edited: true, localOnly: false })
+
+      const editedLocal = h.store.updateEntry({
+        accountKey: 'wxid_acct_a',
+        conversationKey: 'md5-group-a',
+        entryId: local.id,
+        expectedRevision: local.revision,
+        summary: '接梗时常用调狗这个叫法，尤其活跃。',
+        nowMs: baseInput.nowMs + 120_000
+      })
+      expect(editedLocal).toMatchObject({ edited: true, localOnly: true })
+
+      const bucket = h.store
+        .listMemberEntryCounts('wxid_acct_a', 'md5-group-a', baseInput.nowMs + 180_000)
+        .get('wxid_member_1')!
+      const byId = new Map(bucket.entries.map((item) => [item.id, item]))
+      expect(byId.get(normal.id)).toMatchObject({ edited: true, localOnly: false })
+      expect(byId.get(local.id)).toMatchObject({ edited: true, localOnly: true })
+    } finally {
+      h.service.close()
     }
   })
 })

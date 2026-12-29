@@ -1,4 +1,5 @@
-import { organize } from './profile'
+import { slangPattern, inappropriate } from '../../shared/memory-atlas'
+import { organize, profileBudget } from './profile'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   GROUP_MEMORY_DEPTH_LIMITS,
@@ -27,8 +28,10 @@ import {
   type GroupMemoryProviderSelection,
   type GroupMemoryRefineScopeMode,
   type GroupMemorySubject,
+  type GroupMemoryBackgroundTask,
   type GroupMemoryTaskDiagnostics
 } from '../../shared/group-memory'
+import { verifyAndResolveEvidence } from './message-source'
 import { type GroupMemoryIdentityGuard, logGroupMemoryEvent } from './identity'
 import {
   scanAllMemberHistory,
@@ -61,6 +64,7 @@ import {
 export interface GroupMemoryAIAdapter {
   describeDestination(selection?: GroupMemoryProviderSelection | null): GroupMemoryDataDestination
   chat(input: {
+    outputReserve?: number
     messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
     selection?: GroupMemoryProviderSelection | null
     signal?: AbortSignal
@@ -328,6 +332,20 @@ export class GroupMemoryExtractor {
     })
   }
 
+  quoteVerifier(accountKey: string, conversationKey: string) {
+    return async (id: string, text: string) => {
+      if (this.deps.identity.getCurrentContext()?.accountKey !== accountKey) return false
+      const evidence = this.deps.store.getEntry(accountKey, conversationKey, id)?.evidence ?? []
+      const items = await verifyAndResolveEvidence({
+        reader: this.deps.reader,
+        conversationKey,
+        evidence: evidence.slice(0, 6),
+        buildMessageRef: (c, a) => this.deps.identity.buildArchiveMessageRef(c, a)
+      })
+      return items.some((e) => e.status === 'verified' && e.text?.includes(text))
+    }
+  }
+
   private resolveCallBudgetLimit(
     request: GroupMemoryExtractRequest,
     effective: GroupMemoryEffectiveSettings,
@@ -448,11 +466,13 @@ export class GroupMemoryExtractor {
       request.conversationKey
     )
 
+    const permitted = (text: string, slang = effective.atlas?.slang) =>
+      !inappropriate.test(text) && (slang === true || !slangPattern.test(text))
     const cacheKey = buildPreflightCacheKey({
       accountKey: ctx.accountKey,
       conversationKey: request.conversationKey,
       scopeMode,
-      subjectId: subjectKeyId,
+      subjectId: subjectKeyId + '|atlas-' + Boolean(effective.atlas?.slang),
       rangePreset: effective.rangePreset,
       startMs,
       endMs
@@ -476,7 +496,10 @@ export class GroupMemoryExtractor {
       if (exactCache && exactCache.completedAtMs !== null) {
         try {
           const parsed = JSON.parse(exactCache.unitsJson) as CachedPreflightPayload
-          const strategyNeedsFull = effective.strategy === 'full' && !parsed.cacheCompleteForFull
+          const strategyNeedsFull =
+            parsed.alreadyAnalyzedCount > 0 ||
+            effective.strategy === 'incremental' ||
+            (effective.strategy === 'full' && !parsed.cacheCompleteForFull)
           if (!strategyNeedsFull) {
             // 探测缓存高水位附近（含 5 秒重叠窗以覆盖同秒新增与补录）是否出现未知新消息
             const tailProbeStartMs = Math.max(startMs, exactCache.sourceHighWaterMs - 5_000)
@@ -738,10 +761,10 @@ export class GroupMemoryExtractor {
             targetSubject: GROUP_MEMORY_GROUP_SUBJECT_ID
           })
           const groupPipeline = runLocalRefinementPipeline({
-            messages: scan.messages,
+            messages: scan.messages.filter((msg) => permitted(msg.text)),
             existingEntries: groupEntries,
             existingStates: groupStates,
-            strategy: effective.strategy === 'full' ? 'smart' : effective.strategy,
+            strategy: effective.strategy,
             smartSelectBudget: Math.max(40, effective.smartSelectBudget),
             startMs,
             endMs,
@@ -797,8 +820,11 @@ export class GroupMemoryExtractor {
             senderId: sid,
             targetSubject: sid
           })
+          const memberSlang =
+            this.deps.store.getEffectiveSettings(ctx.accountKey, request.conversationKey, sid).atlas
+              ?.slang === true
           const memberPipeline = runLocalRefinementPipeline({
-            messages: msgs,
+            messages: msgs.filter((msg) => permitted(msg.text, memberSlang)),
             existingEntries: memberEntries,
             existingStates: memberStates,
             strategy: effective.strategy,
@@ -874,7 +900,7 @@ export class GroupMemoryExtractor {
 
         emitStage('deduping_coalescing', 6, '正在合并连续碎片消息并去重…', 82)
         const localResult = runLocalRefinementPipeline({
-          messages: scan.messages,
+          messages: scan.messages.filter((msg) => permitted(msg.text)),
           existingEntries,
           existingStates,
           strategy: effective.strategy,
@@ -999,7 +1025,14 @@ export class GroupMemoryExtractor {
 
     emitStage('estimating_tokens', 9, '正在估算模型上下文与 Token 消耗…', 96, fromCache)
 
-    const resolvedMaxCalls = this.resolveCallBudgetLimit(request, effective, targetBatches.length)
+    const resolvedMaxCalls = this.resolveCallBudgetLimit(
+      request,
+      effective,
+      targetBatches.length +
+        (request.summarize
+          ? new Set(targetBatches.map((b) => buildSubjectKey(b.subject).subjectId)).size
+          : 0)
+    )
     const plannedBatches = targetBatches.slice(0, resolvedMaxCalls)
     const plannedUnits = plannedBatches.flatMap((b) => b.units)
     const totalDeferredCount = deferredUnitsByTarget.reduce((s, d) => s + d.units.length, 0)
@@ -1010,13 +1043,25 @@ export class GroupMemoryExtractor {
       estimateTextTokens(GROUP_MEMORY_EXTRACT_SYSTEM_PROMPT) +
       estimateTextTokens(effective.customPrompt) +
       180
-    const estimatedInputTokens = plannedBatches.reduce(
-      (sum, batch) =>
-        sum + systemTokens + batch.units.reduce((bSum, u) => bSum + u.estimatedTokens, 0),
-      0
+    const summaryCalls = request.summarize
+      ? Math.min(
+          Math.max(0, resolvedMaxCalls - targetBatches.length),
+          new Set(targetBatches.map((b) => buildSubjectKey(b.subject).subjectId)).size
+        )
+      : 0
+    const summaryBudget = profileBudget(
+      scopeMode === 'comprehensive' ? { density: '深度' } : effective.atlas,
+      scopeMode === 'group'
     )
-    const estimatedCalls = plannedBatches.length
-    const estimatedOutputTokens = estimatedCalls * 450
+    const estimatedInputTokens =
+      summaryCalls * (summaryBudget.input + 600) +
+      plannedBatches.reduce(
+        (sum, batch) =>
+          sum + systemTokens + batch.units.reduce((bSum, u) => bSum + u.estimatedTokens, 0),
+        0
+      )
+    const estimatedCalls = plannedBatches.length + summaryCalls
+    const estimatedOutputTokens = plannedBatches.length * 450 + summaryCalls * summaryBudget.output
     const estimatedCostLabel = formatEstimatedCostLabel({
       inputTokens: estimatedInputTokens,
       outputTokens: estimatedOutputTokens,
@@ -1098,7 +1143,7 @@ export class GroupMemoryExtractor {
       cappedAt: effective.strategy === 'smart' ? effective.smartSelectBudget : validCandidates,
       truncated: remainingUnanalyzedCount > 0,
       participantCount,
-      estimatedBatches: estimatedCalls,
+      estimatedBatches: plannedBatches.length,
       estimatedInputTokens,
       estimatedOutputTokens,
       estimatedCalls,
@@ -1150,6 +1195,9 @@ export class GroupMemoryExtractor {
     externalTaskId?: string,
     options?: {
       precompiledPlan?: CompiledExtractionPlan
+      prior?: GroupMemoryBackgroundTask
+      onMeter?: (calls: number, tokens: number, diagnostics: GroupMemoryTaskDiagnostics) => void
+      deferSummaries?: boolean
       initialPendingBatches?: PlannedTargetBatch[]
       onBatchCommitted?: (snapshot: {
         taskId: string
@@ -1196,6 +1244,9 @@ export class GroupMemoryExtractor {
     externalTaskId?: string,
     options?: {
       precompiledPlan?: CompiledExtractionPlan
+      prior?: GroupMemoryBackgroundTask
+      onMeter?: (calls: number, tokens: number, diagnostics: GroupMemoryTaskDiagnostics) => void
+      deferSummaries?: boolean
       initialPendingBatches?: PlannedTargetBatch[]
       onBatchCommitted?: (snapshot: {
         taskId: string
@@ -1279,7 +1330,14 @@ export class GroupMemoryExtractor {
     const limit = GROUP_MEMORY_DEPTH_LIMITS[effective.depth]
     const modelKey = `${destination.providerId || 'default'}::${destination.modelId || 'default'}`
     const { subjectType, subjectId } = buildSubjectKey(request.subject)
-    const diagnostics = createEmptyTaskDiagnostics()
+    const prior = options?.prior
+    const diagnostics = structuredClone(prior?.diagnostics ?? createEmptyTaskDiagnostics())
+    delete diagnostics.autoPauseReason
+    if (diagnostics.reservedTokens) {
+      diagnostics.unknownCalls = (diagnostics.unknownCalls ?? 0) + 1
+      diagnostics.estimatedTokens = (diagnostics.estimatedTokens ?? 0) + diagnostics.reservedTokens
+      diagnostics.reservedTokens = 0
+    }
 
     const isStaleOrAborted = (): boolean => {
       if (controller.signal.aborted) return true
@@ -1359,7 +1417,14 @@ export class GroupMemoryExtractor {
       emit('reading_history', '正在准备待提炼候选队列…')
       const plan =
         options?.precompiledPlan ??
-        (await this.compilePlan(request, { taskId, signal: controller.signal }))
+        (prior?.preflight && options?.initialPendingBatches
+          ? {
+              preflight: prior.preflight,
+              targetBatches: options.initialPendingBatches,
+              deferredUnitsByTarget: [],
+              filteredMessagesByTarget: []
+            }
+          : await this.compilePlan(request, { taskId, signal: controller.signal }))
 
       if (isStaleOrAborted()) {
         return this.cancelledResult(
@@ -1427,29 +1492,98 @@ export class GroupMemoryExtractor {
         queue.map((batch) => [buildSubjectKey(batch.subject).subjectId, batch.subject])
       )
       totalBatches = queue.length
-      maxCalls = this.resolveCallBudgetLimit(
-        request,
-        effective,
-        totalBatches + (request.summarize ? targets.size : 0)
-      )
-      const maxTotalTokens =
-        (request.override?.taskBudget?.maxTotalTokens ??
-        effective.taskBudget.maxTotalTokens ??
-        null)
+      maxCalls =
+        prior?.maxCalls ??
+        this.resolveCallBudgetLimit(
+          request,
+          effective,
+          totalBatches + (request.summarize ? targets.size : 0)
+        )
+      const maxTotalTokens = prior
+        ? prior.maxTokens
+        : (request.override?.taskBudget?.maxTotalTokens ??
+            effective.taskBudget.maxTotalTokens ??
+            null)
           ? Number(
               request.override?.taskBudget?.maxTotalTokens ?? effective.taskBudget.maxTotalTokens
             ) + (request.additionalTokens ?? 0)
           : null
 
       plannedMessages = queue.reduce((sum, b) => sum + b.units.length, 0)
-      diagnostics.submittedToAiCount = plannedMessages
+      diagnostics.submittedToAiCount = Math.max(diagnostics.submittedToAiCount, plannedMessages)
+      if (request.summarize && !diagnostics.summaries) {
+        diagnostics.summaries = [...targets.values()]
+        diagnostics.summaryTotal = targets.size
+        diagnostics.summariesDone = 0
+      }
+      const checkpoint = () =>
+        options?.onMeter?.(callsUsed, tokensUsed, structuredClone(diagnostics))
+      const exhausted = () => callsUsed + (prior?.callsUsed ?? 0) >= maxCalls
+      const budgetError = new Error('剩余预算不足')
+      const metered: GroupMemoryAIAdapter = {
+        describeDestination: (selection) => this.deps.ai.describeDestination(selection),
+        chat: async (input) => {
+          const reserve =
+            input.messages.reduce((n, m) => n + estimateTextTokens(m.content) + 8, 0) +
+            Math.max(
+              input.outputReserve ?? 1200,
+              this.deps.ai.describeDestination(input.selection).outputReserveTokens ?? 0
+            )
+          diagnostics.nextTokens = reserve
+          if (
+            exhausted() ||
+            (maxTotalTokens != null &&
+              tokensUsed + (prior?.tokensUsed ?? 0) + reserve > maxTotalTokens)
+          ) {
+            checkpoint()
+            throw budgetError
+          }
+          if (isStaleOrAborted() || this.pausedTasks.has(taskId)) throw budgetError
+          callsUsed++
+          diagnostics.aiActualCalls = (prior?.callsUsed ?? 0) + callsUsed
+          diagnostics.reservedTokens = reserve
+          checkpoint()
+          let response: Awaited<ReturnType<GroupMemoryAIAdapter['chat']>>
+          try {
+            response = await this.deps.ai.chat(input)
+          } catch (err) {
+            response = {
+              success: false,
+              error: err instanceof Error ? err.message : '模型调用失败'
+            }
+          }
+          const u = response.usage
+          const total =
+            u?.total ?? (u?.input != null && u.output != null ? u.input + u.output : undefined)
+          const valid = total != null && Number.isSafeInteger(total) && total > 0
+          const used = valid
+            ? total
+            : Math.max(
+                reserve,
+                (Number.isSafeInteger(u?.input) ? u!.input! : 0) +
+                  (Number.isSafeInteger(u?.output)
+                    ? u!.output!
+                    : estimateTextTokens(response.data ?? ''))
+              )
+          tokensUsed += used
+          diagnostics.reservedTokens = 0
+          if (valid && !u?.estimated)
+            diagnostics.measuredTokens = (diagnostics.measuredTokens ?? 0) + used
+          else {
+            diagnostics.estimatedTokens = (diagnostics.estimatedTokens ?? 0) + used
+            if (!valid) diagnostics.unknownCalls = (diagnostics.unknownCalls ?? 0) + 1
+          }
+          checkpoint()
+          return response
+        }
+      }
 
       const deferredUnitCount = plan.deferredUnitsByTarget.reduce(
         (sum, g) => sum + g.units.length,
         0
       )
 
-      if (queue.length === 0) {
+      if (queue.length === 0 && !diagnostics.summaries?.length) {
         diagnostics.frontendVisibleCount = this.deps.store.listEntries(
           {
             accountKey: ctx.accountKey,
@@ -1543,7 +1677,7 @@ export class GroupMemoryExtractor {
       const intervalMs = effective.taskBudget.requestIntervalMs
       const isLongTask = totalBatches >= 5
 
-      while (queue.length > 0) {
+      batches: while (queue.length > 0) {
         if (isStaleOrAborted()) {
           persistLegacyTask('cancelled', queue, failedBatches)
           emit('cancelled', '提炼已取消，已保留已完成批次的结果')
@@ -1578,14 +1712,6 @@ export class GroupMemoryExtractor {
           pausedByUser = true
           break
         }
-        if (
-          callsUsed >= maxCalls ||
-          (maxTotalTokens !== null && maxTotalTokens > 0 && tokensUsed >= maxTotalTokens)
-        ) {
-          pausedByBudget = true
-          break
-        }
-
         const currentTargetBatch = queue.shift()!
         const currentUnits = currentTargetBatch.units
         const batchSubject = currentTargetBatch.subject
@@ -1640,34 +1766,58 @@ export class GroupMemoryExtractor {
           scopeMode === 'comprehensive' ? `[${currentTargetBatch.targetDisplayName}] ` : ''
         emit(
           'extracting',
-          `${targetPrefix}正在提炼第 ${processedBatches + 1} / ${totalBatches} 批消息…`
+          `${targetPrefix}正在提炼第 ${(prior?.processedBatches ?? 0) + processedBatches + 1} / ${Math.max(prior?.totalBatches ?? 0, (prior?.processedBatches ?? 0) + totalBatches)} 批消息…`
         )
 
-        const systemPrompt = buildExtractSystemPrompt(batchSubject.type)
+        const currentSettings = this.deps.store.getEffectiveSettings(
+          ctx.accountKey,
+          request.conversationKey,
+          batchSubject.type === 'member' ? batchSubject.senderId : undefined
+        )
+        const allowSlang = currentSettings.atlas?.slang === true
+        if (
+          !currentSettings.canExtract ||
+          currentUnits.some(
+            (u) => inappropriate.test(u.text) || (!allowSlang && slangPattern.test(u.text))
+          )
+        ) {
+          failedBatches.push(currentTargetBatch)
+          fatalError = '话题授权已变更，请重新预检'
+          break
+        }
+        const systemPrompt =
+          buildExtractSystemPrompt(batchSubject.type) +
+          ' 保留有辨识度的追问、称呼、口头禅，原话用「」逐字引用，玩笑须注明群聊语境。' +
+          (allowSlang
+            ? '成年人群聊允许非露骨地概括黑话、BDSM 讨论与本人明确偏好，禁止据此推断性取向、性生活、关系或人格。'
+            : '跳过成人话题。')
         const userPayload = buildExtractUserPayload(batch)
-        const estPromptTokens = estimateTextTokens(systemPrompt) + estimateTextTokens(userPayload)
-
-        // 带瞬态退避重试的模型调用（受 maxCalls 预算保护）
         let attempt = 0
         let response: Awaited<ReturnType<GroupMemoryAIAdapter['chat']>> | null = null
         while (attempt <= maxRetries) {
-          if (callsUsed >= maxCalls && attempt > 0) break
-          callsUsed += 1
-          diagnostics.aiActualCalls = callsUsed
-          response = await this.deps.ai.chat({
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPayload }
-            ],
-            selection: effective.extractProvider,
-            signal: controller.signal
-          })
+          try {
+            response = await metered.chat({
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPayload }
+              ],
+              selection: effective.extractProvider,
+              signal: controller.signal
+            })
+          } catch (err) {
+            if (err !== budgetError) throw err
+            queue.unshift(currentTargetBatch)
+            pausedByUser = this.pausedTasks.has(taskId)
+            pausedByBudget = !pausedByUser
+            break batches
+          }
           if (response.success || isStaleOrAborted()) break
           if (isContextLengthOverflowError(response) || isFatalProviderAuthOrQuotaError(response)) {
             break
           }
-          if (isTransientProviderError(response) && attempt < maxRetries && callsUsed < maxCalls) {
+          if (isTransientProviderError(response) && attempt < maxRetries) {
             attempt += 1
+            diagnostics.retryCount = (diagnostics.retryCount ?? 0) + 1
             await delayMs(400 * attempt, controller.signal)
             continue
           }
@@ -1747,12 +1897,6 @@ export class GroupMemoryExtractor {
           continue
         }
 
-        const actualTokens =
-          response.usage?.total ??
-          (response.usage?.input ?? estPromptTokens) +
-            (response.usage?.output ?? estimateTextTokens(response.data))
-        tokensUsed += actualTokens
-
         emit('validating', `${targetPrefix}正在校验原文证据与输出结构…`)
         const validated = validateExtractModelOutput({
           rawResponse: response.data,
@@ -1816,6 +1960,7 @@ export class GroupMemoryExtractor {
         }
 
         // 7) 实时入库（每批校验通过后立即事务写入 SQLite 并通知前端刷新，不再等整个长任务结束！）
+        emit('merging_memory', '正在归并本批候选和原文证据')
         const batchNow = this.nowMs()
         let batchCreated = 0
         let batchUpdated = 0
@@ -1825,7 +1970,9 @@ export class GroupMemoryExtractor {
           diagnostics.duplicateCount += reducedInBatch.duplicateCount
 
           for (const item of reducedInBatch.merged) {
+            if (item.localOnly && !allowSlang) continue
             const outcome = this.deps.store.upsertExtractedEntry({
+              localOnly: item.localOnly,
               scope: batchScope,
               kind: item.kind,
               summary: item.summary,
@@ -1898,6 +2045,12 @@ export class GroupMemoryExtractor {
           }
         }
         this.deps.store.upsertMessageProcessStates(analyzedUpdates)
+        if (processedBatches === 0)
+          this.deps.store.invalidatePreflightCache(
+            ctx.accountKey,
+            request.conversationKey,
+            scopeMode === 'member' ? senderId : undefined
+          )
 
         const lastSource = batch.messages[batch.messages.length - 1].source
         const batchSubjKey = buildSubjectKey(batchSubject)
@@ -2035,7 +2188,7 @@ export class GroupMemoryExtractor {
       ).length
 
       let finalStatus: GroupMemoryExtractResult['status'] = 'completed'
-      if (fatalError) {
+      if (fatalError || failedBatches.length) {
         finalStatus = diagnostics.dbWrittenCount > 0 ? 'partial' : 'error'
       } else if (pausedByUser && remainingQueueUnitsCount > 0) {
         finalStatus = 'paused'
@@ -2045,44 +2198,52 @@ export class GroupMemoryExtractor {
         finalStatus = 'completed'
       }
 
-      if (request.summarize && finalStatus === 'completed' && diagnostics.dbWrittenCount > 0) {
-        for (const subject of targets.values()) {
-          if (isStaleOrAborted()) {
-            finalStatus = 'cancelled'
-            break
-          }
-          if (
-            callsUsed >= maxCalls ||
-            (maxTotalTokens && tokensUsed + 5100 > maxTotalTokens) ||
-            this.pausedTasks.has(taskId)
-          ) {
-            autoProtectedPauseReason = '已保留候选，剩余印象可在档案中重新整理'
-            break
-          }
-          emit('ai_reducing', '正在整理有代表性的记忆…')
-          try {
-            const used = await organize(
-              this.deps.store,
-              this.deps.ai,
-              { accountKey: ctx.accountKey, conversationKey: request.conversationKey, subject },
-              this.nowMs(),
-              () => !isStaleOrAborted(),
-              undefined,
-              controller.signal
-            )
-            if (used) {
-              callsUsed++
-              tokensUsed += used
-            }
-          } catch {
-            if (isStaleOrAborted()) {
-              finalStatus = 'cancelled'
-              break
-            }
-            callsUsed++
-            autoProtectedPauseReason = '部分印象未能归纳，可在档案中重新整理'
-          }
-          diagnostics.aiActualCalls = callsUsed
+      const summaries = diagnostics.summaries
+      while (!options?.deferSummaries && summaries?.length && finalStatus === 'completed') {
+        if (isStaleOrAborted()) {
+          finalStatus = 'cancelled'
+          break
+        }
+        if (this.pausedTasks.has(taskId)) {
+          finalStatus = 'paused'
+          break
+        }
+        emit(
+          'ai_reducing',
+          '正在整理' +
+            (summaries[0].type === 'group' ? '本群记忆' : '群友档案') +
+            ' ' +
+            ((diagnostics.summariesDone ?? 0) + 1) +
+            ' / ' +
+            diagnostics.summaryTotal
+        )
+        try {
+          await organize(
+            this.deps.store,
+            metered,
+            {
+              accountKey: ctx.accountKey,
+              conversationKey: request.conversationKey,
+              subject: summaries[0]
+            },
+            this.nowMs(),
+            () => !isStaleOrAborted(),
+            undefined,
+            controller.signal,
+            this.quoteVerifier(ctx.accountKey, request.conversationKey)
+          )
+          summaries.shift()
+          diagnostics.summariesDone = (diagnostics.summariesDone ?? 0) + 1
+          checkpoint()
+        } catch (err) {
+          finalStatus = isStaleOrAborted()
+            ? 'cancelled'
+            : this.pausedTasks.has(taskId)
+              ? 'paused'
+              : err === budgetError
+                ? 'paused_budget'
+                : 'partial'
+          if (finalStatus === 'partial') fatalError = '档案整理失败，已保存候选，可继续整理'
         }
       }
       persistLegacyTask(

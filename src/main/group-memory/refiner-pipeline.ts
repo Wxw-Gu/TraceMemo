@@ -52,17 +52,52 @@ const TIME_PLAN_EVENT_PATTERN =
   /(?:周[一二三四五六日天]|星期[一二三四五六日天]|明天|后天|下周|下个月|月底|年底|\d{1,2}月\d{1,2}[日号]?|\d{1,2}:\d{2}|封版|发包|开测|集合|出发|出差|搬家|入职|考试|上线|截止|计划|准备|约定|提醒)/
 
 const TOPIC_RULES: ReadonlyArray<{ key: string; label: string; pattern: RegExp }> = [
-  { key: 'device', label: '设备环境', pattern: /(?:mac|macbook|windows|linux|iphone|ipad|安卓|电脑|笔记本|手机|键盘|显示器|m[1-4])/i },
-  { key: 'drink', label: '饮品习惯', pattern: /(?:咖啡|美式|拿铁|奶茶|绿茶|红茶|喝茶|啤酒|红酒|喝酒|可乐|苏打水)/ },
-  { key: 'food', label: '饮食偏好', pattern: /(?:辣|甜|酸|火锅|日料|烧烤|咖啡|奶茶|忌口|过敏|素食|早餐|宵夜|吃)/ },
-  { key: 'work_skill', label: '工作与技能', pattern: /(?:前端|后端|测试|设计|产品|开发|架构|运维|算法|代码|bug|复现|日志|接口|数据库|脚本|python|react|ts|java|go|rust)/i },
-  { key: 'communication', label: '沟通习惯', pattern: /(?:复现步骤|日志|录屏|语音|电话|微信|邮件|文档|直接说|先看|别打|留言)/ },
-  { key: 'gaming', label: '游戏娱乐', pattern: /(?:游戏|开黑|王者|英雄联盟|lol|steam|switch|ps5|原神|黑神话|电影|番剧|动漫|音乐|听歌)/i },
-  { key: 'outdoor', label: '运动户外', pattern: /(?:爬山|徒步|冲山|露营|跑步|健身|游泳|骑行|摄影|相机|日出|路线|头灯)/ },
-  { key: 'schedule', label: '日程约定', pattern: /(?:封版|发包|开测|集合|出发|会议|出差|截止|周五|周六|周日|下周|下个月|明天|提醒|待办)/ }
+  {
+    key: 'device',
+    label: '设备环境',
+    pattern: /(?:mac|macbook|windows|linux|iphone|ipad|安卓|电脑|笔记本|手机|键盘|显示器|m[1-4])/i
+  },
+  {
+    key: 'drink',
+    label: '饮品习惯',
+    pattern: /(?:咖啡|美式|拿铁|奶茶|绿茶|红茶|喝茶|啤酒|红酒|喝酒|可乐|苏打水)/
+  },
+  {
+    key: 'food',
+    label: '饮食偏好',
+    pattern: /(?:辣|甜|酸|火锅|日料|烧烤|咖啡|奶茶|忌口|过敏|素食|早餐|宵夜|吃)/
+  },
+  {
+    key: 'work_skill',
+    label: '工作与技能',
+    pattern:
+      /(?:前端|后端|测试|设计|产品|开发|架构|运维|算法|代码|bug|复现|日志|接口|数据库|脚本|python|react|ts|java|go|rust)/i
+  },
+  {
+    key: 'communication',
+    label: '沟通习惯',
+    pattern: /(?:复现步骤|日志|录屏|语音|电话|微信|邮件|文档|直接说|先看|别打|留言)/
+  },
+  {
+    key: 'gaming',
+    label: '游戏娱乐',
+    pattern:
+      /(?:游戏|开黑|王者|英雄联盟|lol|steam|switch|ps5|原神|黑神话|电影|番剧|动漫|音乐|听歌)/i
+  },
+  {
+    key: 'outdoor',
+    label: '运动户外',
+    pattern: /(?:爬山|徒步|冲山|露营|跑步|健身|游泳|骑行|摄影|相机|日出|路线|头灯)/
+  },
+  {
+    key: 'schedule',
+    label: '日程约定',
+    pattern: /(?:封版|发包|开测|集合|出发|会议|出差|截止|周五|周六|周日|下周|下个月|明天|提醒|待办)/
+  }
 ]
 
-const NEGATIVE_POLARITY_PATTERN = /(?:不喜欢|讨厌|不吃|不喝|不用|戒了|戒掉|不再|放弃|受不了|别|不要|不玩|不看)/
+const NEGATIVE_POLARITY_PATTERN =
+  /(?:不喜欢|讨厌|不吃|不喝|不用|戒了|戒掉|不再|放弃|受不了|别|不要|不玩|不看)/
 
 export interface CoalescedMessageUnit {
   unitId: string
@@ -120,6 +155,7 @@ function isLowValueMessage(text: string): boolean {
   if (isPromptInjectionText(trimmed)) return true
   if (MEDIA_PLACEHOLDER_PATTERN.test(trimmed)) return true
   if (EMOJI_OR_PUNCT_ONLY_PATTERN.test(trimmed)) return true
+  if (/^(细嗦|调狗)$/.test(trimmed)) return false
   if (SHORT_HIGH_VALUE_PATTERN.test(trimmed)) return false
   if (LOW_VALUE_ACK_PATTERN.test(trimmed)) return true
   // 不单纯靠字数丢弃：只有既极短（<=2字）又无明确信息词时才过滤。
@@ -128,7 +164,9 @@ function isLowValueMessage(text: string): boolean {
 }
 
 /** 将同一成员短时间（90 秒内）连续发送的碎片化消息合并为完整语义单元，同时保留全部原始证据。 */
-function coalesceFragmentedMessages(messages: GroupMemorySourceMessage[]): GroupMemorySourceMessage[][] {
+function coalesceFragmentedMessages(
+  messages: GroupMemorySourceMessage[]
+): GroupMemorySourceMessage[][] {
   if (messages.length === 0) return []
   const sorted = [...messages].sort(
     (a, b) => a.sentAtMs - b.sentAtMs || a.anchorMessageId.localeCompare(b.anchorMessageId)
@@ -175,7 +213,10 @@ function computeTimeBucket(
     const startOfYear = new Date(y, 0, 1)
     const dayOfYear = Math.floor((sentAtMs - startOfYear.getTime()) / 86_400_000)
     const weekNo = Math.floor(dayOfYear / 7) + 1
-    return { bucketKey: `${y}-W${String(weekNo).padStart(2, '0')}`, bucketLabel: `${m}月第${Math.ceil(date.getDate() / 7)}周` }
+    return {
+      bucketKey: `${y}-W${String(weekNo).padStart(2, '0')}`,
+      bucketLabel: `${m}月第${Math.ceil(date.getDate() / 7)}周`
+    }
   }
   return { bucketKey: `${y}-${m}`, bucketLabel: `${y}年${m}月` }
 }
@@ -187,6 +228,7 @@ function scoreUnit(
   existingEntries: GroupMemoryEntry[]
 ): number {
   let score = 10
+  if (/细嗦|黑话|口头禅|调狗|BDSM/i.test(text)) score += 20
 
   if (FIRST_PERSON_SELF_PATTERNS.some((p) => p.test(text))) score += 26
   if (PREFERENCE_OR_TABOO_PATTERN.test(text)) score += 20
@@ -213,7 +255,10 @@ function scoreUnit(
     const entryTopic = detectTopic(entry.summary).key
     const currentTopic = detectTopic(text).key
     if (entryTopic !== 'general' && entryTopic === currentTopic) {
-      if (SHIFT_OR_CORRECTION_PATTERN.test(text) || detectPolarity(text) !== detectPolarity(entry.summary)) {
+      if (
+        SHIFT_OR_CORRECTION_PATTERN.test(text) ||
+        detectPolarity(text) !== detectPolarity(entry.summary)
+      ) {
         score += 24
         break
       }
@@ -388,7 +433,8 @@ export function runLocalRefinementPipeline(input: {
     if (prevRep.unit.bucketKey === unit.bucketKey && prevRep.unit.topicKey === unit.topicKey) {
       if (
         normalizeMemoryText(prevRep.unit.text) === normalizeMemoryText(unit.text) ||
-        normSig === `${prevRep.unit.topicKey}:${prevRep.polarity}:${normalizeMemoryText(prevRep.unit.text).slice(0, 32)}`
+        normSig ===
+          `${prevRep.unit.topicKey}:${prevRep.polarity}:${normalizeMemoryText(prevRep.unit.text).slice(0, 32)}`
       ) {
         prevRep.unit.mentionCount += 1
         continue

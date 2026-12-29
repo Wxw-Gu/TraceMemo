@@ -302,8 +302,8 @@ function App(): React.ReactElement {
   const [archiveJumpMessageId, setArchiveJumpMessageId] = useState<string | null>(null)
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>('account-database')
   const [reportSourceContact, setReportSourceContact] = useState<Contact | null>(null)
-  const [reportWorkspaceView, setReportWorkspaceView] = useState<ReportWorkspaceView>('result')
-  const [reportSection, setReportSection] = useState<'timeline' | 'today' | 'market'>('timeline')
+  const [reportWorkspaceView, setReportWorkspaceView] = useState<ReportWorkspaceView>('configure')
+  const [reportSection, setReportSection] = useState<'timeline' | 'today' | 'market'>('today')
   const [generatedReports, setGeneratedReports] = useState<GeneratedReportRecord[]>([])
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
   const [latestGeneratedReportId, setLatestGeneratedReportId] = useState<string | null>(null)
@@ -1846,9 +1846,14 @@ function App(): React.ReactElement {
     setActivePage('search')
   }
 
+  const openReportConfigure = (): void => {
+    setReportSection('today')
+    setReportWorkspaceView('configure')
+  }
+
   const openFirstUseReport = (): void => {
     dismissFirstUseWelcome()
-    setReportWorkspaceView('configure')
+    openReportConfigure()
     setSelectedReportId(null)
     setActivePage('report')
   }
@@ -1880,7 +1885,7 @@ function App(): React.ReactElement {
     }
     setReportNotice('')
     setReportSourceContact(selectedContact)
-    setReportWorkspaceView('configure')
+    openReportConfigure()
     setActivePage('report')
   }
 
@@ -2002,18 +2007,12 @@ function App(): React.ReactElement {
     setReportWorkspaceView('result')
   }
 
-  const openReportConfigure = (): void => {
-    setReportSection('today')
-    setReportWorkspaceView('configure')
-  }
-
   const handleRegenerateReport = (): void => {
     if (selectedReport) {
       const source = contacts.find((contact) => contact.md5 === selectedReport.contactId)
       if (source) setReportSourceContact(source)
     }
-    setReportSection('today')
-    setReportWorkspaceView('configure')
+    openReportConfigure()
   }
 
   const handleCopyReportImage = async (
@@ -2144,20 +2143,20 @@ function App(): React.ReactElement {
         <button
           type="button"
           role="tab"
-          aria-selected={reportSection === 'timeline'}
-          className={reportSection === 'timeline' ? 'active' : ''}
-          onClick={() => setReportSection('timeline')}
-        >
-          简报时间轴
-        </button>
-        <button
-          type="button"
-          role="tab"
           aria-selected={reportSection === 'today' && reportWorkspaceView === 'configure'}
           className={reportSection === 'today' && reportWorkspaceView === 'configure' ? 'active' : ''}
           onClick={openReportConfigure}
         >
           新建日报
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={reportSection === 'timeline'}
+          className={reportSection === 'timeline' ? 'active' : ''}
+          onClick={() => setReportSection('timeline')}
+        >
+          简报时间轴
         </button>
         <button
           type="button"

@@ -40,6 +40,7 @@ export interface ProfileCard {
   ai?: boolean
 }
 export interface MemoryProfile {
+  atlas?: import('./memory-atlas').AtlasDocument
   impression: string
   sources: string[]
   tags: string[]
@@ -66,6 +67,7 @@ export interface ProfileResult {
   calls?: number
   count?: number
   clusters?: number
+  labels?: number
   cost?: string
   destination?: string
   digest?: string

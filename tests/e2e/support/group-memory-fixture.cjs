@@ -466,6 +466,101 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
     e.evidence[0].anchorMessageId = msg
     if (!state.entries.some((x) => x.id === e.id)) state.entries.push(e)
   }
+  const demo = process.env.WXE_ATLAS_DEMO === '1'
+  const atlasRows = [
+    [
+      '青岚',
+      '深圳湾观鸟哨兵',
+      '常去深圳湾拍海鸥，最近在整理观鸟手册。',
+      '海边蹲点',
+      '周末约群友在红树林记录候鸟。',
+      '下一站'
+    ],
+    [
+      '方糖',
+      '面包发酵观察员',
+      '在家研究天然酵母，开了家周末面包店。',
+      '烤箱日志',
+      '常给群友分享酸面包配方。',
+      '招牌配方'
+    ],
+    [
+      '小池',
+      '后端排障队长',
+      '做后端开发，擅长排查数据库慢查询。',
+      '救场技能',
+      '最近在开发一个性能分析工具。',
+      '工具箱'
+    ],
+    [
+      '冬瓜',
+      '球场约局人',
+      '周三组织羽毛球双打，负责订场。',
+      '固定开局',
+      '喜欢研究球拍穿线磅数。',
+      '装备研究'
+    ],
+    [
+      '云朵',
+      '像素造城师',
+      '在开发像素游戏，负责绘制城镇地图。',
+      '城建进度',
+      '在群里征集旅店名字。',
+      '命名现场'
+    ],
+    [
+      '星野',
+      '露营咖啡师',
+      '每次露营都带手冲壶，喜欢浅烘咖啡。',
+      '帐篷咖啡馆',
+      '常分享山地徒步路线。',
+      '路书'
+    ],
+    [
+      '海盐',
+      '屋顶种植家',
+      '在屋顶种了番茄和罗勒，最近开始收成。',
+      '丰收季',
+      '喜欢做罗勒青酱。',
+      '厨房去向'
+    ],
+    [
+      '小栀',
+      '剧场赶场人',
+      '每个月去看音乐剧，常分享首演观感。',
+      '剧场日历',
+      '负责组织群友看剧。',
+      '拼场搭子'
+    ],
+    [
+      '阿北',
+      '夜空追光者',
+      '擅长拍摄星轨，正在制作延时摄影短片。',
+      '深夜工程',
+      '经常提醒群友流星雨时间。',
+      '观星闹钟'
+    ],
+    [
+      '南枝',
+      '古籍修补匠',
+      '学习古籍修复，最近在研究纸张染色。',
+      '修复现场',
+      '长期收集手工纸样。',
+      '抽屉收藏'
+    ]
+  ]
+  if (demo) {
+    const out = path.join(userData, 'card.cjs')
+    require('esbuild').buildSync({
+      entryPoints: [path.resolve('src/main/group-memory/card.ts')],
+      platform: 'node',
+      external: ['electron'],
+      bundle: true,
+      outfile: out
+    })
+    const { renderFriendCard } = require(out)
+    handle('group-memory:card', renderFriendCard)
+  }
   const profiles = new Map()
   const profileStore = {
     profiles: () => profiles,
@@ -481,6 +576,65 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
   const mockModel = {
     chat: async ({ messages }) => {
       const { clusters, mode } = JSON.parse(messages[1].content)
+      if (demo) {
+        const row = atlasRows.find((r) => clusters.some((c) => c.facts.includes(r[2])))
+        const items = clusters.filter((c) => row || !/[「“]/.test(c.facts[0])).slice(0, 3)
+        const first = items.find((c) => c.facts[0] === row?.[2]) || items[0]
+        const lead = row
+          ? [
+              '一到深圳湾就举起镜头拍海鸥',
+              '周末开面包店，平日研究天然酵母',
+              '数据库慢查询是拿手活',
+              '周三的羽毛球场总由他订',
+              '负责像素游戏里的城镇地图',
+              '露营也要带上手冲壶',
+              '屋顶番茄和罗勒到了收成季',
+              '每月看音乐剧，还会分享首演观感',
+              '把星轨拍成延时摄影短片',
+              '从古籍修复钻研到纸张染色'
+            ][atlasRows.indexOf(row)]
+          : '周五封版，群里等着发测试包。'
+        return {
+          success: true,
+          data: JSON.stringify({
+            version: 1,
+            title: row?.[1] || '下班后的小型发布会',
+            titleIds: [first.id],
+            impression: lead,
+            sources: [first.id],
+            tags: row
+              ? [
+                  [
+                    '海鸥',
+                    '面包',
+                    '后端',
+                    '羽毛球',
+                    '像素',
+                    '咖啡',
+                    '番茄',
+                    '音乐剧',
+                    '星轨',
+                    '古籍'
+                  ][atlasRows.indexOf(row)]
+                ]
+              : [],
+            blocks: items.map((c, i) => ({
+              kind: ['story', 'signature', 'timeline'][i],
+              text: c.facts[0],
+              title: row
+                ? c.facts.includes(row[2])
+                  ? row[3]
+                  : row[5]
+                : /封版/.test(c.facts[0])
+                  ? '周五发布倒计时'
+                  : /聚会/.test(c.facts[0])
+                    ? '从线上约到线下'
+                    : '下周怎么测',
+              ids: [c.id]
+            }))
+          })
+        }
+      }
       const ids = clusters
         .filter(
           (c) =>
@@ -688,6 +842,28 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
     return { messages: list, found, radiusSeconds: 3600, truncated: false }
   })
 
+  if (demo) {
+    membersByConv[key] = atlasRows.map(([displayName, , a, t, b, u], i) => {
+      const senderId = 'atlas_' + i
+      for (const [n, text, title] of [
+        [0, a, t],
+        [1, b, u]
+      ]) {
+        const entry = makeEntry(
+          sample,
+          senderId + '_' + n,
+          title,
+          text,
+          senderId,
+          nowMs - (n + 1) * 86400000,
+          'skill'
+        )
+        entry.scope = { ...sample.scope, subject: { type: 'member', senderId } }
+        state.entries.push(entry)
+      }
+      return { senderId, displayName, messageCount: 120 + i * 13, tags: [] }
+    })
+  }
   handle('group-memory:getOverview', (conversationKey) => {
     const contact = fixture.contacts.find((c) => c.md5 === conversationKey)
     const enabled = Boolean(state.enabledByConv[conversationKey])
@@ -765,7 +941,11 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
         ? (membersByConv[conversationKey] || []).find((m) => m.senderId === subject.senderId)
         : undefined
     const scope = { accountKey: state.accountKey, conversationKey, subject }
-    if (enabled && subject.senderId === 'wxid_member_1' && !profiles.has(subject.senderId))
+    if (
+      enabled &&
+      (demo || subject.senderId === 'wxid_member_1') &&
+      !profiles.has(subject.senderId || '__group__')
+    )
       await organize(profileStore, mockModel, scope, nowMs, () => true)
     const profile = profilePlan(
       entries,
@@ -1520,7 +1700,7 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
         createdCount: 5,
         timestampMs: nowMs
       })
-    }, 1500)
+    }, 2800)
 
     return task
   })

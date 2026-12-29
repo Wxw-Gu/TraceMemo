@@ -738,6 +738,7 @@ export function GroupMemoryDrawer({
                 <ProfileView
                   key={activeTab + (selectedSenderId ?? '')}
                   detail={detail}
+                  members={overview?.members}
                   member={activeMember}
                   groupName={groupName}
                   select={selectMember}

@@ -1,3 +1,4 @@
+import { renderFriendCard } from './card'
 import { ipcMain } from 'electron'
 import type {
   GroupMemoryClearScope,
@@ -19,6 +20,7 @@ function requireService(getService: () => GroupMemoryService | null): GroupMemor
 export function registerGroupMemoryIpcHandlers(
   getService: () => GroupMemoryService | null
 ): void {
+  ipcMain.handle('group-memory:card', (_, req) => renderFriendCard(req))
   ipcMain.handle('group-memory:profile', (_,req)=>requireService(getService).profileAction(req))
   ipcMain.handle('group-memory:getOverview', (_, conversationKey: string) =>
     requireService(getService).getOverview(String(conversationKey || '').trim())
