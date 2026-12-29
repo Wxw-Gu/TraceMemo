@@ -1,5 +1,5 @@
 import crypto from 'crypto'
-import { existsSync } from 'fs'
+import fs, { existsSync } from 'fs'
 import http, { IncomingMessage, ServerResponse, Server } from 'http'
 import { app } from 'electron'
 import {
@@ -30,7 +30,12 @@ import { agentHubService } from './services/agent-hub-service'
 import { safeError, safeLog, safeWarn } from './safe-log'
 import { apiTokenStore } from './api-token-store'
 import { READER_SKILL_NAME, skillResourceService } from './services/skill-resource-service'
-import { HttpMediaError, readImageMedia, type HttpImageResult } from './http-media-service'
+import {
+  HttpMediaError,
+  readImageMedia,
+  type HttpImageResult,
+  type ReadMediaOptions
+} from './http-media-service'
 import { LocalQueryApiService } from './services/local-query-api-service'
 import { automationRuleStore, AutomationRulePersistenceError } from './services/automation-rule-store'
 import { automationExecutionLogService } from './services/automation-execution-log-service'
@@ -81,7 +86,7 @@ type RouteHandler = ((ctx: RouteContext) => void | Promise<void>) & {
 
 export interface HttpServerOptions {
   tokenProvider?: () => string | null
-  mediaProvider?: (messageId: string) => Promise<HttpImageResult>
+  mediaProvider?: (messageId: string, options?: ReadMediaOptions) => Promise<HttpImageResult>
   scheduledReportService?: ScheduledReportApiDependencies['service']
   scheduledReportCapabilityProvider?: ScheduledReportApiDependencies['getCapability']
   scheduledReportContactsProvider?: ScheduledReportApiDependencies['listContacts']
@@ -257,15 +262,35 @@ function sendError(res: ServerResponse, status: number, message: string, extra?:
   sendJson(res, status, { error: message, status, ...(extra ? { details: extra } : {}) })
 }
 
-function sendBinary(res: ServerResponse, status: number, result: HttpImageResult): void {
-  res.writeHead(status, {
+function buildMediaHeaders(result: HttpImageResult, contentLength: number, res: ServerResponse): Record<string, string | number> {
+  const headers: Record<string, string | number> = {
     'Content-Type': result.mimeType,
-    'Content-Length': result.buffer.length,
+    'Content-Length': contentLength,
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
     'X-Request-Id': String(res.getHeader('X-Request-Id') || '')
-  })
-  res.end(result.buffer)
+  }
+  if (result.quality) headers['X-TraceMemo-Media-Quality'] = result.quality
+  if (result.fileName) {
+    headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`
+  }
+  return headers
+}
+
+function sendBinary(res: ServerResponse, status: number, result: HttpImageResult): void {
+  if (result.filePath) {
+    const stat = fs.statSync(result.filePath)
+    res.writeHead(status, buildMediaHeaders(result, stat.size, res))
+    const stream = fs.createReadStream(result.filePath)
+    stream.on('error', () => {
+      if (!res.writableEnded) res.destroy()
+    })
+    stream.pipe(res)
+    return
+  }
+  const buffer = result.buffer || Buffer.alloc(0)
+  res.writeHead(status, buildMediaHeaders(result, buffer.length, res))
+  res.end(buffer)
 }
 
 function sanitizeChatlogMessage(message: Record<string, unknown>): Record<string, unknown> {
@@ -411,12 +436,14 @@ const routes: Record<string, RouteHandler> = {
         message: '未找到本机 TraceMemo Reader Skill 文件，请确认应用安装是否完整。'
       })
     }
+    const files = skillResourceService.getReaderFiles()
     sendJson(res, 200, {
       name: document.name,
       version: document.version || null,
       contentHash: document.contentHash,
       modifiedAt: document.modifiedAt,
-      markdown: document.markdown
+      markdown: document.markdown,
+      ...(files.length > 0 ? { files } : {})
     })
   }),
 
@@ -1276,7 +1303,7 @@ function createQueryRoute(pathname: string, api: LocalQueryApiService): RouteHan
 }
 
 function createMediaRoute(
-  mediaProvider: (messageId: string) => Promise<HttpImageResult>
+  mediaProvider: (messageId: string, options?: ReadMediaOptions) => Promise<HttpImageResult>
 ): RouteHandler {
   return withMethods(['GET', 'HEAD'], async ({ req, res, url }) => {
     const encodedMessageId = url.pathname.slice(MEDIA_ROUTE_PREFIX.length)
@@ -1289,15 +1316,31 @@ function createMediaRoute(
     if (!messageId || messageId.includes('/') || messageId.includes('\\')) {
       return sendError(res, 422, 'messageId 格式无效')
     }
+    const downloadParam = url.searchParams.get('download')
+    const qualityParam = url.searchParams.get('quality')
+    const formatParam = url.searchParams.get('format')
+    const options: ReadMediaOptions = {
+      downloadOriginal: qualityParam === 'original' || downloadParam === '1',
+      allowDownload: downloadParam === '0' ? false : true
+    }
     try {
-      const result = await mediaProvider(messageId)
-      if (req.method === 'HEAD') {
-        res.writeHead(200, {
-          'Content-Type': result.mimeType,
-          'Content-Length': result.buffer.length,
-          'Cache-Control': 'private, no-store',
-          'X-Content-Type-Options': 'nosniff'
+      const result = await mediaProvider(messageId, options)
+      if (formatParam === 'json') {
+        const size = result.fileSize ?? (result.filePath ? fs.statSync(result.filePath).size : result.buffer?.length || 0)
+        return sendJson(res, 200, {
+          success: true,
+          type: result.kind || 'image',
+          mimeType: result.mimeType,
+          size,
+          ...(result.fileName ? { fileName: result.fileName } : {}),
+          ...(result.quality ? { quality: result.quality } : {}),
+          ...(result.verification ? { verification: result.verification } : {}),
+          ...(result.source ? { source: result.source } : {})
         })
+      }
+      const size = result.fileSize ?? (result.filePath ? fs.statSync(result.filePath).size : result.buffer?.length || 0)
+      if (req.method === 'HEAD') {
+        res.writeHead(200, buildMediaHeaders(result, size, res))
         res.end()
         return
       }
@@ -1307,15 +1350,17 @@ function createMediaRoute(
         const status =
           error.code === 'NOT_READY'
             ? 503
-            : error.code === 'NOT_IMAGE'
-              ? 422
-              : error.code === 'NOT_FOUND'
-                ? 404
-                : 500
+            : error.code === 'TIMEOUT'
+              ? 504
+              : error.code === 'NOT_IMAGE'
+                ? 422
+                : error.code === 'NOT_FOUND'
+                  ? 404
+                  : 500
         return sendError(res, status, error.message)
       }
       safeError('[HttpServer] media request failed:', error)
-      return sendError(res, 500, '图片读取失败')
+      return sendError(res, 500, '媒体读取失败')
     }
   })
 }

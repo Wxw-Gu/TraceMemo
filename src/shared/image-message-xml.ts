@@ -70,6 +70,50 @@ export interface DownloadVideoResult {
   error?: string
 }
 
+export interface ResolveFileRequest {
+  sessionId?: string
+  localId?: number
+  title?: string
+  createTime?: number
+  fileMd5?: string
+  fileSize?: number
+}
+
+export interface ResolveFileResult {
+  success: boolean
+  exists: boolean
+  filePath?: string
+  fileName?: string
+  fileSize?: number
+  source?: 'wechat' | 'downloaded'
+  error?: string
+}
+
+export interface DownloadFileRequest {
+  sessionId?: string
+  localId?: number
+  serverId?: string
+  createTime?: number
+  title?: string
+  fileExt?: string
+  fileSize?: number
+  fileMd5?: string
+  forceDownload?: boolean
+}
+
+export interface DownloadFileResult {
+  success: boolean
+  filePath?: string
+  fileName?: string
+  fileSize?: number
+  md5?: string
+  byteIdentical?: boolean
+  verification?: string
+  source?: 'wechat' | 'downloaded'
+  errorCode?: string
+  error?: string
+}
+
 /** 自动下载原图的会话过滤范围。 */
 export interface AutoDownloadOriginalImageScope {
   /** `all` = 全部群聊和联系人；`selected` = 仅勾选的群聊和联系人。 */
@@ -118,6 +162,10 @@ export interface AutoDownloadOriginalImageStatus {
   desiredVideoEnabled: boolean
   /** 自动下载视频实际是否生效：`desiredVideoEnabled && canEnable`。 */
   effectiveVideoEnabled: boolean
+  /** 用户在 settings.json 中持久化的「自动下载文件」偏好（默认 false）。 */
+  desiredFileEnabled: boolean
+  /** 自动下载文件实际是否生效：`desiredFileEnabled && canEnable`。 */
+  effectiveFileEnabled: boolean
   /** 当前是否具备已授权且就绪的微信发送能力（无发送能力不可启用）。 */
   canEnable: boolean
   /** 当前自动下载原图的群聊/联系人过滤范围。 */
@@ -138,7 +186,9 @@ export interface AutoDownloadOriginalImageStatus {
   downloadedCount: number
   /** 本次运行期间已自动下载成功的视频数。 */
   videoDownloadedCount: number
-  /** 本次运行期间自动下载失败数（含图片与视频）。 */
+  /** 本次运行期间已自动下载成功的文件数。 */
+  fileDownloadedCount: number
+  /** 本次运行期间自动下载失败数（含图片、视频与文件）。 */
   failedCount: number
   /** 当前队列/下载中的数量。 */
   inFlightCount: number
@@ -171,4 +221,15 @@ export interface VideoDownloadedEvent {
   hashes: string[]
   url: string
   poster?: string
+}
+
+/** 主进程自动下载文件完成后向渲染进程广播的事件。 */
+export interface FileDownloadedEvent {
+  sessionId: string
+  localId: number
+  filePath: string
+  fileName: string
+  fileSize?: number
+  md5?: string
+  source: 'downloaded'
 }

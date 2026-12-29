@@ -55,6 +55,8 @@ export interface AppSettings {
   autoDownloadOriginalImage: boolean
   /** 收到新视频消息时自动下载视频到本地缓存（默认关闭；依赖已授权的微信发送能力）。 */
   autoDownloadVideo: boolean
+  /** 收到新文件消息时自动下载文件到本地缓存（默认关闭；依赖已授权的微信发送能力）。 */
+  autoDownloadFile: boolean
   /** 自动下载原图的会话过滤范围（默认全部会话；支持按群聊/联系人勾选）。 */
   autoDownloadOriginalImageScope: AutoDownloadOriginalImageScope
   reportImagePostfixText: string
@@ -203,6 +205,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   windowsWechatPort: '',
   autoDownloadOriginalImage: false,
   autoDownloadVideo: false,
+  autoDownloadFile: false,
   autoDownloadOriginalImageScope: { ...DEFAULT_AUTO_DOWNLOAD_ORIGINAL_IMAGE_SCOPE },
   reportImagePostfixText: '今日日报',
   queryAgentEnabled: true,
@@ -268,6 +271,7 @@ export function loadSettings(): AppSettings {
       cache.skippedUpdateVersion = normalizeSkippedUpdateVersion(cache.skippedUpdateVersion)
       cache.autoDownloadOriginalImage = cache.autoDownloadOriginalImage === true
       cache.autoDownloadVideo = cache.autoDownloadVideo === true
+      cache.autoDownloadFile = cache.autoDownloadFile === true
       cache.autoDownloadOriginalImageScope = normalizeAutoDownloadOriginalImageScope(
         cache.autoDownloadOriginalImageScope
       )

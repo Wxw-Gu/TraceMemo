@@ -159,9 +159,12 @@ export interface FormattedMessage {
   senderId?: string
   contentData?: ReturnType<typeof parseMessageContent>
   media?: {
-    type: 'image'
+    type: 'image' | 'file'
     available: boolean
     url: string
+    fileName?: string
+    fileExt?: string
+    fileSize?: number
   }
   voiceDataUrl?: string
   voiceDuration?: number
@@ -240,12 +243,25 @@ let shutdownRequested = false
 export interface ImageMessageReference {
   messageId: string
   sessionId: string
+  localId?: number
   imageMd5?: string
   imageDatName?: string
   createTime?: number
 }
 
+export interface FileMessageReference {
+  messageId: string
+  sessionId: string
+  localId: number
+  createTime?: number
+  title: string
+  fileExt?: string
+  fileSize?: number
+  fileMd5?: string
+}
+
 const imageMessageReferences = new Map<string, ImageMessageReference | null>()
+const fileMessageReferences = new Map<string, FileMessageReference | null>()
 let imageReferenceScope = randomUUID()
 
 function normalizeKeyHex(key: string): string {
@@ -275,6 +291,7 @@ function isSamePhysicalAccountRoot(left?: string, right?: string): boolean {
 function clearConnectionCaches(): void {
   contactSearchIndexCache = null
   imageMessageReferences.clear()
+  fileMessageReferences.clear()
   imageReferenceScope = randomUUID()
 }
 
@@ -424,6 +441,13 @@ export function getImageMessageReference(messageId: string): ImageMessageReferen
   const normalizedId = String(messageId || '').trim()
   if (!normalizedId) return null
   return imageMessageReferences.get(normalizedId) || null
+}
+
+export function getFileMessageReference(mediaId: string): FileMessageReference | null {
+  if (!dbRef) return null
+  const normalizedId = String(mediaId || '').trim()
+  if (!normalizedId) return null
+  return fileMessageReferences.get(normalizedId) || null
 }
 
 export async function closeChatDbForQuit(timeoutMs?: number): Promise<boolean> {
@@ -837,6 +861,8 @@ function listSourceMessages(
         : msg.mesLocalID || Math.random().toString()
     )
     const imageContent = contentData?.type === 'image' ? contentData : undefined
+    const fileContent =
+      contentData?.type === 'share' && contentData.typeVal === '6' ? contentData : undefined
     // 语音时长来自 message_content 的 <voicemsg voicelength>（毫秒）——注意不是 length，
     // 那是 SILK 数据字节数。已在 parseMessageContent 里换算成秒。
     const voiceDuration = contentData?.type === 'voice' ? contentData.duration : undefined
@@ -856,18 +882,42 @@ function listSourceMessages(
             ])
           )
           .digest('hex')}`
-      : ''
+      : fileContent
+        ? `file:${createHash('sha256')
+            .update(
+              JSON.stringify([
+                imageReferenceScope,
+                userMd5,
+                messageId,
+                String(msg.serverId || ''),
+                createTime,
+                fileContent.title || '',
+                fileContent.fileMd5 || ''
+              ])
+            )
+            .digest('hex')}`
+        : ''
     const media = imageContent
       ? {
           type: 'image' as const,
           available: Boolean(imageContent.md5 || imageContent.datName),
           url: `/api/v1/media/${encodeURIComponent(mediaId)}`
         }
-      : undefined
+      : fileContent
+        ? {
+            type: 'file' as const,
+            available: Boolean(fileContent.title),
+            url: `/api/v1/media/${encodeURIComponent(mediaId)}`,
+            ...(fileContent.title ? { fileName: fileContent.title } : {}),
+            ...(fileContent.fileExt ? { fileExt: fileContent.fileExt } : {}),
+            ...(fileContent.fileSize ? { fileSize: fileContent.fileSize } : {})
+          }
+        : undefined
     if (imageContent && media) {
       const reference: ImageMessageReference = {
         messageId,
         sessionId: username || '',
+        ...(localId ? { localId } : {}),
         imageMd5: imageContent.md5,
         imageDatName: imageContent.datName,
         createTime
@@ -887,6 +937,17 @@ function listSourceMessages(
       } else if (previous !== null) {
         imageMessageReferences.set(messageId, reference)
       }
+    } else if (fileContent && media && localId && fileContent.title) {
+      fileMessageReferences.set(mediaId, {
+        messageId,
+        sessionId: username || '',
+        localId,
+        createTime,
+        title: fileContent.title,
+        fileExt: fileContent.fileExt,
+        fileSize: fileContent.fileSize,
+        fileMd5: fileContent.fileMd5
+      })
     }
 
     return {

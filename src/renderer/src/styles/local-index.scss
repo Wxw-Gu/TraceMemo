@@ -16,7 +16,7 @@
   /* 页面级四周 padding：设置页 panel（.settings-page-panel）本身没有任何 padding，
      width:100% 会一路顶到窗口右缘 —— 右侧 gutter 必须在这里建立，而不是给卡片打 margin 补丁。
      上/左收紧、底部留足、右侧略宽（视觉重心），都在页面目标给的区间内。 */
-  padding: 20px 32px 32px 24px;
+  padding: 20px 32px 56px 24px;
   /* 内容宽度：太窄会挤，太宽会让数字和状态离得太远、读不到一行。
      1040 是 border-box 总宽（含 padding），内容区约 984px。
      用 width:100% 保证窄窗口下自然收缩，而不是硬撑着留白。 */

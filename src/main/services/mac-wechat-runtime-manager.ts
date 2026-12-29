@@ -1286,6 +1286,8 @@ export class MacWechatRuntimeManager {
     aeskey?: string
     md5?: string
     file_type?: number
+    file_ext?: string
+    declared_length?: number
     save_path: string
     task_id?: string
     timeout_ms?: number
@@ -1547,6 +1549,76 @@ export class MacWechatRuntimeManager {
       file_path: finalPath,
       file_size: result.file_size,
       md5: result.md5
+    }
+  }
+
+  /**
+   * 复用 `/downloadOriginalImage`（`file_type=5`）下载聊天文件，再原子重命名为目标文件名。
+   */
+  async downloadFile(payload: {
+    fileid: string
+    aeskey: string
+    md5?: string
+    file_ext?: string
+    declared_length?: number
+    save_dir: string
+    target_file_name?: string
+    task_id?: string
+    timeout_ms?: number
+  }): Promise<{
+    success: boolean
+    task_id?: string
+    status?: string
+    file_path?: string
+    file_size?: number
+    md5?: string
+    byte_identical?: boolean
+    verification?: string
+    error_code?: string
+    error?: string
+  }> {
+    mkdirSync(payload.save_dir, { recursive: true })
+    const result = await this.downloadOriginalImage({
+      fileid: payload.fileid,
+      aeskey: payload.aeskey,
+      ...(payload.md5 ? { md5: payload.md5 } : {}),
+      ...(payload.file_ext ? { file_ext: payload.file_ext } : {}),
+      ...(payload.declared_length ? { declared_length: payload.declared_length } : {}),
+      file_type: 5,
+      save_path: payload.save_dir,
+      task_id: payload.task_id,
+      timeout_ms: payload.timeout_ms
+    })
+
+    if (!result.success || !result.file_path || !existsSync(result.file_path)) {
+      return {
+        success: false,
+        task_id: result.task_id,
+        status: result.status || 'failed',
+        error_code: result.error_code || 'DOWNLOAD_FAILED',
+        error: result.error || '文件下载失败'
+      }
+    }
+
+    let finalPath = result.file_path
+    const targetName = String(payload.target_file_name || '').trim()
+    if (targetName) {
+      const targetPath = join(payload.save_dir, targetName)
+      if (targetPath !== result.file_path) {
+        renameSync(result.file_path, targetPath)
+        finalPath = targetPath
+      }
+    }
+
+    return {
+      success: true,
+      task_id: result.task_id,
+      status: result.status || 'completed',
+      file_path: finalPath,
+      file_size: result.file_size,
+      md5: result.md5,
+      byte_identical: result.byte_identical,
+      verification: result.verification
     }
   }
 

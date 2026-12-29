@@ -3,8 +3,10 @@ import {
   normalizeAutoDownloadOriginalImageScope,
   type AutoDownloadOriginalImageScope,
   type AutoDownloadOriginalImageStatus,
+  type DownloadFileResult,
   type DownloadOriginalImageResult,
   type DownloadVideoResult,
+  type FileDownloadedEvent,
   type OriginalImageDownloadedEvent,
   type SetAutoDownloadOriginalImageResult,
   type VideoDownloadedEvent
@@ -46,6 +48,12 @@ function mightBeForwardBundleMessage(message: NormalizedIncomingMessage): boolea
   return /<recorditem\b|<dataitem\b|<type>\s*19\s*<\/type>/i.test(raw)
 }
 
+function mightBeFileAppMessage(message: NormalizedIncomingMessage): boolean {
+  const raw = String(message.content || '')
+  if (!raw) return true
+  return /<type>\s*6\s*<\/type>/i.test(raw)
+}
+
 export interface ForwardAutoDownloadOutcome {
   skipped?: boolean
   downloadedCount?: number
@@ -70,14 +78,20 @@ export interface AutoDownloadOriginalImageDependencies {
     result?: DownloadVideoResult
     event?: VideoDownloadedEvent
   }>
+  downloadFileForMessage?: (message: NormalizedIncomingMessage) => Promise<{
+    skipped?: boolean
+    result?: DownloadFileResult
+    event?: FileDownloadedEvent
+  }>
   onDownloaded?: (event: OriginalImageDownloadedEvent) => void
   onVideoDownloaded?: (event: VideoDownloadedEvent) => void
+  onFileDownloaded?: (event: FileDownloadedEvent) => void
   now?: () => number
 }
 
 interface QueueEntry {
   key: string
-  kind: 'image' | 'video' | 'forward'
+  kind: 'image' | 'video' | 'forward' | 'file'
   message: NormalizedIncomingMessage
 }
 
@@ -88,6 +102,7 @@ export class AutoDownloadOriginalImageService {
   private activeCount = 0
   private downloadedCount = 0
   private videoDownloadedCount = 0
+  private fileDownloadedCount = 0
   private failedCount = 0
   private lastError: string | undefined
   private lastDownloadedAt: number | undefined
@@ -145,6 +160,7 @@ export class AutoDownloadOriginalImageService {
   private buildStatus(
     desiredEnabled: boolean,
     desiredVideoEnabled: boolean,
+    desiredFileEnabled: boolean,
     capability: PersonalWechatSendCapability,
     scope: AutoDownloadOriginalImageScope = this.getCurrentScope()
   ): AutoDownloadOriginalImageStatus {
@@ -154,6 +170,8 @@ export class AutoDownloadOriginalImageService {
       effectiveEnabled: desiredEnabled && canEnable,
       desiredVideoEnabled,
       effectiveVideoEnabled: desiredVideoEnabled && canEnable,
+      desiredFileEnabled,
+      effectiveFileEnabled: desiredFileEnabled && canEnable,
       canEnable,
       scope,
       capabilityStatus: capability.status,
@@ -161,6 +179,7 @@ export class AutoDownloadOriginalImageService {
       ...(capability.error ? { capabilityError: capability.error } : {}),
       downloadedCount: this.downloadedCount,
       videoDownloadedCount: this.videoDownloadedCount,
+      fileDownloadedCount: this.fileDownloadedCount,
       failedCount: this.failedCount,
       inFlightCount: this.activeCount + this.queue.length,
       ...(this.lastError ? { lastError: this.lastError } : {}),
@@ -171,94 +190,81 @@ export class AutoDownloadOriginalImageService {
   /** 读取当前状态（实时检测发送能力，不信任旧缓存）。 */
   async getStatus(): Promise<AutoDownloadOriginalImageStatus> {
     const settings = loadSettings()
-    const desired = settings.autoDownloadOriginalImage === true
-    const desiredVideo = settings.autoDownloadVideo === true
     const capability = await this.fetchLiveCapability()
-    return this.buildStatus(desired, desiredVideo, capability)
+    return this.buildStatus(
+      settings.autoDownloadOriginalImage === true,
+      settings.autoDownloadVideo === true,
+      settings.autoDownloadFile === true,
+      capability
+    )
   }
 
-  /**
-   * 切换自动下载原图开关。
-   * - 关闭永远允许；
-   * - 开启必须在主进程实测微信发送能力就绪，否则拒绝落盘并返回与「微信发送」一致的错误。
-   */
+  private async setToggle(
+    field: 'autoDownloadOriginalImage' | 'autoDownloadVideo' | 'autoDownloadFile',
+    enabled: boolean,
+    missingCapabilityMessage: string
+  ): Promise<SetAutoDownloadOriginalImageResult> {
+    const current = loadSettings()
+    const buildFrom = (
+      next: typeof current,
+      capability: PersonalWechatSendCapability
+    ): AutoDownloadOriginalImageStatus =>
+      this.buildStatus(
+        next.autoDownloadOriginalImage === true,
+        next.autoDownloadVideo === true,
+        next.autoDownloadFile === true,
+        capability
+      )
+
+    if (!enabled) {
+      const next = { ...current, [field]: false }
+      saveSettings(next)
+      const capability = await this.fetchLiveCapability()
+      return { success: true, status: buildFrom(next, capability) }
+    }
+
+    const capability = await this.fetchLiveCapability()
+    if (!capability.ready) {
+      const next = current[field] ? { ...current, [field]: false } : current
+      if (current[field]) saveSettings(next)
+      const errorMessage = capability.error || capability.message || missingCapabilityMessage
+      this.lastError = errorMessage
+      return {
+        success: false,
+        status: buildFrom(next, capability),
+        errorCode: 'SEND_CAPABILITY_REQUIRED',
+        error: errorMessage
+      }
+    }
+
+    const next = { ...current, [field]: true }
+    saveSettings(next)
+    this.lastError = undefined
+    return { success: true, status: buildFrom(next, capability) }
+  }
+
   async setEnabled(enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> {
-    const current = loadSettings()
-    const desiredVideo = current.autoDownloadVideo === true
-    if (!enabled) {
-      saveSettings({ ...current, autoDownloadOriginalImage: false })
-      const capability = await this.fetchLiveCapability()
-      return {
-        success: true,
-        status: this.buildStatus(false, desiredVideo, capability)
-      }
-    }
-
-    const capability = await this.fetchLiveCapability()
-    if (!capability.ready) {
-      if (current.autoDownloadOriginalImage) {
-        saveSettings({ ...current, autoDownloadOriginalImage: false })
-      }
-      const errorMessage =
-        capability.error ||
-        capability.message ||
-        '未检测到已授权的微信发送能力，无法开启自动下载原图'
-      this.lastError = errorMessage
-      return {
-        success: false,
-        status: this.buildStatus(false, desiredVideo, capability),
-        errorCode: 'SEND_CAPABILITY_REQUIRED',
-        error: errorMessage
-      }
-    }
-
-    saveSettings({ ...current, autoDownloadOriginalImage: true })
-    this.lastError = undefined
-    return {
-      success: true,
-      status: this.buildStatus(true, desiredVideo, capability)
-    }
+    return this.setToggle(
+      'autoDownloadOriginalImage',
+      enabled,
+      '未检测到已授权的微信发送能力，无法开启自动下载原图'
+    )
   }
 
-  /**
-   * 切换自动下载视频开关（与自动下载原图同等级发送能力门禁）。
-   */
   async setVideoEnabled(enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> {
-    const current = loadSettings()
-    const desiredImage = current.autoDownloadOriginalImage === true
-    if (!enabled) {
-      saveSettings({ ...current, autoDownloadVideo: false })
-      const capability = await this.fetchLiveCapability()
-      return {
-        success: true,
-        status: this.buildStatus(desiredImage, false, capability)
-      }
-    }
+    return this.setToggle(
+      'autoDownloadVideo',
+      enabled,
+      '未检测到已授权的微信发送能力，无法开启自动下载视频'
+    )
+  }
 
-    const capability = await this.fetchLiveCapability()
-    if (!capability.ready) {
-      if (current.autoDownloadVideo) {
-        saveSettings({ ...current, autoDownloadVideo: false })
-      }
-      const errorMessage =
-        capability.error ||
-        capability.message ||
-        '未检测到已授权的微信发送能力，无法开启自动下载视频'
-      this.lastError = errorMessage
-      return {
-        success: false,
-        status: this.buildStatus(desiredImage, false, capability),
-        errorCode: 'SEND_CAPABILITY_REQUIRED',
-        error: errorMessage
-      }
-    }
-
-    saveSettings({ ...current, autoDownloadVideo: true })
-    this.lastError = undefined
-    return {
-      success: true,
-      status: this.buildStatus(desiredImage, true, capability)
-    }
+  async setFileEnabled(enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> {
+    return this.setToggle(
+      'autoDownloadFile',
+      enabled,
+      '未检测到已授权的微信发送能力，无法开启自动下载文件'
+    )
   }
 
   /** 保存群聊/联系人过滤范围（不改变主开关状态）。 */
@@ -274,6 +280,7 @@ export class AutoDownloadOriginalImageService {
       status: this.buildStatus(
         current.autoDownloadOriginalImage === true,
         current.autoDownloadVideo === true,
+        current.autoDownloadFile === true,
         capability,
         normalized
       )
@@ -285,24 +292,31 @@ export class AutoDownloadOriginalImageService {
     if (!this.deps) return
     const settings = loadSettings()
 
-    let kind: 'image' | 'video' | 'forward' | null = null
+    const kinds: QueueEntry['kind'][] = []
     const baseType = normalizeBaseMessageType(message.messageType)
     if (baseType === IMAGE_MESSAGE_TYPE) {
-      if (settings.autoDownloadOriginalImage === true) kind = 'image'
+      if (settings.autoDownloadOriginalImage === true) kinds.push('image')
     } else if (baseType === APP_MESSAGE_TYPE) {
       if (
         settings.autoDownloadOriginalImage === true &&
         this.deps.downloadForwardForMessage &&
         mightBeForwardBundleMessage(message)
       ) {
-        kind = 'forward'
+        kinds.push('forward')
+      }
+      if (
+        settings.autoDownloadFile === true &&
+        this.deps.downloadFileForMessage &&
+        mightBeFileAppMessage(message)
+      ) {
+        kinds.push('file')
       }
     } else if (VIDEO_MESSAGE_TYPES.has(baseType)) {
       if (settings.autoDownloadVideo === true && this.deps.downloadVideoForMessage) {
-        kind = 'video'
+        kinds.push('video')
       }
     }
-    if (!kind) return
+    if (kinds.length === 0) return
 
     const localIdNum = Math.trunc(Number(message.localId) || 0)
     if (!message.sessionId || localIdNum <= 0) return
@@ -312,16 +326,18 @@ export class AutoDownloadOriginalImageService {
 
     const now = this.now()
     this.evictSeen(now)
-    const key = `${kind}:${message.sessionId}:${message.createTime}:${localIdNum}`
-    if (this.seen.has(key)) return
-    this.seen.set(key, now)
-    this.trimSeen()
+    for (const kind of kinds) {
+      const key = `${kind}:${message.sessionId}:${message.createTime}:${localIdNum}`
+      if (this.seen.has(key)) continue
+      this.seen.set(key, now)
+      this.trimSeen()
 
-    if (this.queue.length >= MAX_QUEUE_SIZE) {
-      // 队列满时丢弃最老待下载项，优先保证最新收到的媒体被下载
-      this.queue.shift()
+      if (this.queue.length >= MAX_QUEUE_SIZE) {
+        // 队列满时丢弃最老待下载项，优先保证最新收到的媒体被下载
+        this.queue.shift()
+      }
+      this.queue.push({ key, kind, message })
     }
-    this.queue.push({ key, kind, message })
     this.pump()
   }
 
@@ -344,6 +360,7 @@ export class AutoDownloadOriginalImageService {
       return
     }
     if (entry.kind === 'video' && settings.autoDownloadVideo !== true) return
+    if (entry.kind === 'file' && settings.autoDownloadFile !== true) return
 
     const scope = normalizeAutoDownloadOriginalImageScope(settings.autoDownloadOriginalImageScope)
     if (!this.isSessionAllowed(entry.message.sessionId, scope)) return
@@ -357,7 +374,9 @@ export class AutoDownloadOriginalImageService {
         capability.message ||
         (entry.kind === 'video'
           ? '未检测到已授权的微信发送能力，无法自动下载视频'
-          : '未检测到已授权的微信发送能力，无法自动下载原图')
+          : entry.kind === 'file'
+            ? '未检测到已授权的微信发送能力，无法自动下载文件'
+            : '未检测到已授权的微信发送能力，无法自动下载原图')
       console.warn(
         `[AutoDownloadOriginalImage] blocked kind=${entry.kind} capabilityStatus=${capability.status}`
       )
@@ -416,6 +435,30 @@ export class AutoDownloadOriginalImageService {
           )
         } else if (downloaded > 0) {
           console.log(`[AutoDownloadOriginalImage] forward downloaded=${downloaded}`)
+        }
+        return
+      }
+
+      if (entry.kind === 'file') {
+        const fileFn = this.deps.downloadFileForMessage
+        if (!fileFn) return
+        const outcome = await fileFn(entry.message)
+        if (outcome.skipped) return
+        if (outcome.result?.success) {
+          this.fileDownloadedCount += 1
+          this.lastDownloadedAt = this.now()
+          this.lastError = undefined
+          if (outcome.event) {
+            this.deps.onFileDownloaded?.(outcome.event)
+          }
+          console.log(
+            `[AutoDownloadFile] downloaded bytes=${outcome.result.fileSize ?? 0} ` +
+              `verify=${outcome.result.verification ?? 'unknown'}`
+          )
+        } else {
+          this.failedCount += 1
+          this.lastError = outcome.result?.error || '自动下载文件失败'
+          console.warn(`[AutoDownloadFile] failed code=${outcome.result?.errorCode ?? 'UNKNOWN'}`)
         }
         return
       }

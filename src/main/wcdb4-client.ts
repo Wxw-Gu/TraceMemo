@@ -184,6 +184,15 @@ export interface Wcdb4VideoHardlink {
   [key: string]: unknown
 }
 
+export interface Wcdb4FileHardlink {
+  md5: string
+  file_name: string
+  file_size?: number
+  dir1?: string
+  dir2?: string
+  full_path: string
+}
+
 type KoffiModule = {
   load: (libraryPath: string) => KoffiLibrary
   decode: (ptr: unknown, type: string, length: number) => string
@@ -4237,6 +4246,71 @@ export class Wcdb4Client {
       )
     } catch (error) {
       console.warn('[WCDB4] resolve video hardlink failed:', error)
+      return null
+    }
+  }
+
+  resolveFileHardlink(md5: string): Wcdb4FileHardlink | null {
+    if (!this.wcdbExecQuery || this.handle === null) return null
+    const normalizedMd5 = String(md5 || '')
+      .trim()
+      .toLowerCase()
+    if (!/^[a-f0-9]{32}$/.test(normalizedMd5)) return null
+
+    const hardlinkDb = this.findHardlinkDb()
+    if (!hardlinkDb) return null
+
+    try {
+      const escaped = normalizedMd5.replace(/'/g, "''")
+      const sql =
+        `SELECT f.md5, f.file_name, f.file_size, f.modify_time, ` +
+        `IFNULL(d1.username, '') AS dir1, IFNULL(d2.username, '') AS dir2 ` +
+        `FROM file_hardlink_info_v4 f ` +
+        `LEFT JOIN dir2id d1 ON d1.rowid = f.dir1 ` +
+        `LEFT JOIN dir2id d2 ON d2.rowid = f.dir2 ` +
+        `WHERE lower(f.md5) = '${escaped}' ` +
+        `ORDER BY f.modify_time DESC`
+      const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(handle, 'media', hardlinkDb, sql, outJson)
+      )
+      if (!Array.isArray(rows) || rows.length === 0) return null
+
+      const fileRoot = path.resolve(this.accountRoot, 'msg', 'file')
+      if (!fs.existsSync(fileRoot)) return null
+      const realRoot = fs.realpathSync(fileRoot)
+
+      for (const row of rows) {
+        const fileName = path.basename(String(row.file_name || '').trim().replace(/\\/g, '/'))
+        if (!fileName) continue
+        const dir1 = String(row.dir1 || '').trim()
+        const dir2 = String(row.dir2 || '').trim()
+        const candidates: string[] = []
+        if (dir1 && dir2) candidates.push(path.resolve(realRoot, dir1, dir2, fileName))
+        if (dir1) candidates.push(path.resolve(realRoot, dir1, fileName))
+        candidates.push(path.resolve(realRoot, fileName))
+
+        for (const candidate of candidates) {
+          if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${path.sep}`)) continue
+          try {
+            if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) continue
+            const realPath = fs.realpathSync(candidate)
+            if (realPath !== realRoot && !realPath.startsWith(`${realRoot}${path.sep}`)) continue
+            const parsedSize = Number(row.file_size)
+            return {
+              md5: normalizedMd5,
+              file_name: fileName,
+              file_size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : undefined,
+              dir1: dir1 || undefined,
+              dir2: dir2 || undefined,
+              full_path: realPath
+            }
+          } catch {
+            continue
+          }
+        }
+      }
+      return null
+    } catch {
       return null
     }
   }

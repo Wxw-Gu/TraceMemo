@@ -30,7 +30,15 @@ export function RichMessageBubble({
     case 'card':
       return <CardBubble data={contentData} />
     case 'share':
-      return <ShareBubble data={contentData} />
+      return (
+        <ShareBubble
+          data={contentData}
+          sessionId={sessionId}
+          localId={localId}
+          serverId={serverId}
+          createTime={createTime}
+        />
+      )
     case 'forwardBundle':
       return (
         <ForwardBundleBubble
@@ -224,7 +232,218 @@ function CardBubble({ data }: { data: Extract<ParsedContent, { type: 'card' }> }
   )
 }
 
-function ShareBubble({ data }: { data: Extract<ParsedContent, { type: 'share' }> }): JSX.Element {
+function formatFileByteSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function FileAttachmentBubble({
+  data,
+  sessionId,
+  localId,
+  serverId,
+  createTime
+}: {
+  data: Extract<ParsedContent, { type: 'share' }>
+  sessionId?: string
+  localId?: number
+  serverId?: string
+  createTime?: number
+}): JSX.Element {
+  const [localPath, setLocalPath] = useState<string | null>(null)
+  const [fileSource, setFileSource] = useState<'wechat' | 'downloaded' | null>(null)
+  const [actualSize, setActualSize] = useState<number | undefined>(data.fileSize)
+  const [downloading, setDownloading] = useState(false)
+  const [statusNote, setStatusNote] = useState<string | null>(null)
+  const [errorText, setErrorText] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    setLocalPath(null)
+    setFileSource(null)
+    setActualSize(data.fileSize)
+    setStatusNote(null)
+    setErrorText(null)
+    if (!data.title || typeof window.api?.resolveFile !== 'function') return
+    void window.api
+      .resolveFile({
+        sessionId,
+        localId,
+        title: data.title,
+        createTime,
+        fileMd5: data.fileMd5,
+        fileSize: data.fileSize
+      })
+      .then((res) => {
+        if (!active || !res.success) return
+        if (res.fileSize) setActualSize(res.fileSize)
+        if (!res.exists || !res.filePath) return
+        setLocalPath(res.filePath)
+        setFileSource(res.source || 'wechat')
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [createTime, data.fileMd5, data.fileSize, data.title, localId, sessionId])
+
+  useEffect(() => {
+    if (
+      !sessionId ||
+      !localId ||
+      typeof window === 'undefined' ||
+      typeof window.api?.onFileDownloaded !== 'function'
+    ) {
+      return
+    }
+    return window.api.onFileDownloaded((event) => {
+      if (event.sessionId !== sessionId || event.localId !== localId) return
+      setLocalPath(event.filePath)
+      setFileSource(event.source || 'downloaded')
+      if (event.fileSize) setActualSize(event.fileSize)
+      setErrorText(null)
+    })
+  }, [localId, sessionId])
+
+  const handleDownload = async (forceDownload: boolean, event: MouseEvent): Promise<void> => {
+    event.stopPropagation()
+    if (downloading || typeof window.api?.downloadFile !== 'function') return
+    setDownloading(true)
+    setErrorText(null)
+    setStatusNote(null)
+    try {
+      const res = await window.api.downloadFile({
+        sessionId,
+        localId,
+        serverId,
+        createTime,
+        title: data.title,
+        fileExt: data.fileExt,
+        fileSize: data.fileSize,
+        fileMd5: data.fileMd5,
+        forceDownload
+      })
+      if (!res.success || !res.filePath) {
+        setErrorText(res.error || '文件下载失败')
+        return
+      }
+      setLocalPath(res.filePath)
+      setFileSource(res.source || 'downloaded')
+      if (res.fileSize) setActualSize(res.fileSize)
+      if (res.verification === 'md5_verified') {
+        setStatusNote('下载完成 · MD5 校验一致')
+      } else if (res.verification === 'length_verified') {
+        setStatusNote('下载完成 · 大小校验一致')
+      } else {
+        setStatusNote(res.source === 'downloaded' ? '已下载到本地' : '已命中本地文件')
+      }
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : '文件下载失败')
+    } finally {
+      setDownloading(false)
+    }
+  }
+
+  const handleOpen = async (event: MouseEvent): Promise<void> => {
+    event.stopPropagation()
+    if (!localPath || typeof window.api?.openLocalFile !== 'function') return
+    const res = await window.api.openLocalFile(localPath)
+    if (!res.success) setErrorText(res.error || '无法打开文件')
+  }
+
+  const handleReveal = async (event: MouseEvent): Promise<void> => {
+    event.stopPropagation()
+    if (!localPath || typeof window.api?.revealLocalFile !== 'function') return
+    const res = await window.api.revealLocalFile(localPath)
+    if (!res.success) setErrorText(res.error || '无法定位文件')
+  }
+
+  const metaParts = [
+    data.fileExt ? data.fileExt.toUpperCase() : '',
+    formatFileByteSize(actualSize),
+    fileSource === 'downloaded' ? '已下载' : fileSource === 'wechat' ? '本地已有' : ''
+  ].filter(Boolean)
+
+  return (
+    <div className="share-message file-attachment-message">
+      {data.appname && <div className="share-appname">{data.appname}</div>}
+      <div className="share-title" title={data.title}>
+        {data.title || '文件'}
+      </div>
+      {metaParts.length > 0 && <div className="file-attachment-meta">{metaParts.join(' · ')}</div>}
+      {statusNote && <div className="file-attachment-status">{statusNote}</div>}
+      {errorText && <div className="file-attachment-error">{errorText}</div>}
+      <div className="file-attachment-actions">
+        {localPath ? (
+          <>
+            <button
+              type="button"
+              className="file-attachment-btn is-primary"
+              onClick={(event) => void handleOpen(event)}
+            >
+              打开文件
+            </button>
+            <button
+              type="button"
+              className="file-attachment-btn"
+              onClick={(event) => void handleReveal(event)}
+            >
+              在文件夹中显示
+            </button>
+            {sessionId && localId ? (
+              <button
+                type="button"
+                className="file-attachment-btn"
+                disabled={downloading}
+                onClick={(event) => void handleDownload(true, event)}
+              >
+                {downloading ? '下载中...' : '重新下载'}
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <button
+            type="button"
+            className="file-attachment-btn is-primary"
+            disabled={downloading || !sessionId || !localId}
+            onClick={(event) => void handleDownload(true, event)}
+          >
+            {downloading ? '正在下载...' : '下载文件'}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ShareBubble({
+  data,
+  sessionId,
+  localId,
+  serverId,
+  createTime
+}: {
+  data: Extract<ParsedContent, { type: 'share' }>
+  sessionId?: string
+  localId?: number
+  serverId?: string
+  createTime?: number
+}): JSX.Element {
+  if (data.typeVal === '6') {
+    return (
+      <FileAttachmentBubble
+        data={data}
+        sessionId={sessionId}
+        localId={localId}
+        serverId={serverId}
+        createTime={createTime}
+      />
+    )
+  }
+
   const { title, des, url, appname, articles } = data
 
   if (articles?.length) {

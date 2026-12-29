@@ -129,13 +129,18 @@ import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/imag
 import type {
   AutoDownloadOriginalImageScope,
   AutoDownloadOriginalImageStatus,
+  DownloadFileRequest,
+  DownloadFileResult,
   DownloadOriginalImageRequest,
   DownloadOriginalImageResult,
   DownloadVideoRequest,
   DownloadVideoResult,
+  FileDownloadedEvent,
   ImageMessageXmlRequest,
   ImageMessageXmlResult,
   OriginalImageDownloadedEvent,
+  ResolveFileRequest,
+  ResolveFileResult,
   SetAutoDownloadOriginalImageResult,
   VideoDownloadedEvent
 } from '../shared/image-message-xml'
@@ -869,6 +874,9 @@ const api = {
   /** 切换自动下载视频开关（开启时主进程强校验发送能力）。 */
   setAutoDownloadVideo: (enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
     ipcRenderer.invoke('image:setAutoDownloadVideo', enabled),
+  /** 切换自动下载文件开关（开启时主进程强校验发送能力）。 */
+  setAutoDownloadFile: (enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
+    ipcRenderer.invoke('image:setAutoDownloadFile', enabled),
   /** 保存自动下载原图的群聊/联系人过滤范围。 */
   setAutoDownloadOriginalImageScope: (
     scope: AutoDownloadOriginalImageScope
@@ -890,9 +898,24 @@ const api = {
     ipcRenderer.on('video:downloaded', listener)
     return () => ipcRenderer.removeListener('video:downloaded', listener)
   },
+  /** 订阅后台自动下载文件完成事件，实时更新已渲染的文件气泡。 */
+  onFileDownloaded: (callback: (event: FileDownloadedEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: FileDownloadedEvent) =>
+      callback(payload)
+    ipcRenderer.on('file:downloaded', listener)
+    return () => ipcRenderer.removeListener('file:downloaded', listener)
+  },
   /** 触发微信进程下载聊天视频并刷新本地视频索引。 */
   downloadVideo: (request: DownloadVideoRequest): Promise<DownloadVideoResult> =>
     ipcRenderer.invoke('video:download', request),
+  resolveFile: (request: ResolveFileRequest): Promise<ResolveFileResult> =>
+    ipcRenderer.invoke('file:resolve', request),
+  downloadFile: (request: DownloadFileRequest): Promise<DownloadFileResult> =>
+    ipcRenderer.invoke('file:download', request),
+  openLocalFile: (filePath: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('file:open', filePath),
+  revealLocalFile: (filePath: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('file:reveal', filePath),
   getVideo: (
     hashes: string[],
     options?: {

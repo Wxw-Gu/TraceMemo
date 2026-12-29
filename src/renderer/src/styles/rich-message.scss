@@ -227,6 +227,65 @@
   text-overflow: ellipsis;
 }
 
+.file-attachment-message {
+  cursor: default;
+  gap: 6px;
+}
+
+.file-attachment-meta {
+  font-size: 11px;
+  color: #7a818c;
+}
+
+.file-attachment-status {
+  font-size: 11px;
+  color: #16773f;
+}
+
+.file-attachment-error {
+  font-size: 11px;
+  color: #c62828;
+  word-break: break-word;
+}
+
+.file-attachment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.file-attachment-btn {
+  appearance: none;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.85);
+  color: #1f2937;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: #f1f5f9;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  &.is-primary {
+    border-color: #07c160;
+    background: #07c160;
+    color: #fff;
+
+    &:hover:not(:disabled) {
+      background: #06ad56;
+    }
+  }
+}
+
 .share-message-multi {
   width: min(310px, 66vw);
   max-width: 310px;
