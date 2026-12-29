@@ -14,7 +14,9 @@ export const PROVIDER_PRESETS = [
     label: 'OpenAI',
     type: 'openai-compatible',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini'
+    model: 'gpt-6-luna',
+    // Chat Completions rejects function tools on this model unless reasoning is off.
+    apiProtocol: 'responses'
   },
   {
     id: 'anthropic',
@@ -97,7 +99,7 @@ export function createProviderFromPreset(presetId = 'deepseek'): AIProviderConfi
       temperature: 0.7,
       maxTokens: 4096,
       stream: false,
-      apiProtocol: 'chat-completions',
+      apiProtocol: 'apiProtocol' in preset ? preset.apiProtocol : 'chat-completions',
       thinking: 'default',
       extraHeaders: {}
     }

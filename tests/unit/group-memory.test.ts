@@ -20,7 +20,8 @@ import {
   isStandardWechatGroupSession,
   resolveEffectiveGroupMemorySettings,
   type GroupMemoryConsumerPolicy,
-  type GroupMemoryDataDestination
+  type GroupMemoryDataDestination,
+  inferModelContextWindow
 } from '../../src/shared/group-memory'
 import { GroupMemoryConsumerGateway } from '../../src/main/group-memory/consumer-gateway'
 import type { GroupMemoryAIAdapter } from '../../src/main/group-memory/extractor'
@@ -1757,5 +1758,11 @@ describe('人物与群文化', () => {
     } finally {
       h.service.close()
     }
+  })
+})
+
+describe('模型上下文窗口推导', () => {
+  it('OpenAI 预设模型不回退到默认小窗口', () => {
+    expect(inferModelContextWindow({ modelId: 'gpt-6-luna' })).toBe(65536)
   })
 })
