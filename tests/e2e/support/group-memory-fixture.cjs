@@ -1491,6 +1491,16 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
     return task
   })
 
+  let pendingRuns
+  handle('e2e:holdGroupMemoryRuns', () => {
+    pendingRuns = []
+  })
+  handle('e2e:finishGroupMemoryRuns', () => {
+    const runs = pendingRuns
+    pendingRuns = undefined
+    for (const finish of runs) finish()
+    return runs.length
+  })
   handle('group-memory:startBackgroundExtractTask', ({ request, preflightTaskId }) => {
     const targetSenderId =
       request.subject?.type === 'member' ? request.subject.senderId : 'wxid_member_1'
@@ -1569,7 +1579,7 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
     broadcast('group-memory:taskUpdated', task)
 
     // 模拟后台连续多批次自动完成并真实写入对应目标成员的待确认记忆
-    setTimeout(() => {
+    const finish = () => {
       if (task.status === 'cancelled' || task.status === 'paused') return
       const entrySubject =
         request.subject?.type === 'group'
@@ -1700,7 +1710,9 @@ function registerGroupMemoryFixtureHandlers(handle, fixture, userData, nowMs) {
         createdCount: 5,
         timestampMs: nowMs
       })
-    }, 2800)
+    }
+    if (pendingRuns) pendingRuns.push(finish)
+    else setTimeout(finish, 2800)
 
     return task
   })

@@ -6,7 +6,11 @@ import type {
   GroupMemorySubjectDetail as Detail,
   GroupMemoryTag
 } from '../../../../shared/group-memory'
-import { memoryPermissions, type ProfileResult } from '../../../../shared/memory-profile'
+import {
+  memoryPermissions,
+  profileTagKey,
+  type ProfileResult
+} from '../../../../shared/memory-profile'
 import {
   Button,
   Dialog,
@@ -83,13 +87,17 @@ export function Face({ id, name, size = 38 }: { id: string; name?: string; size?
 }
 const empty = '暂时还不太了解这位群友。'
 function rankedTags(tags: GroupMemoryTag[], core: string[] = []) {
-  return Array.from(
-    new Set([
-      ...tags.filter((t) => t.source === 'manual').map((t) => t.name),
-      ...core,
-      ...tags.map((t) => t.name)
-    ])
+  const manual = tags.filter((t) => t.source === 'manual').map((t) => t.name)
+  const seen = new Set(manual.map(profileTagKey))
+  const rest = [...core, ...tags.filter((t) => t.source === 'auto').map((t) => t.name)].filter(
+    (name) => {
+      const key = profileTagKey(name)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    }
   )
+  return [...manual, ...rest]
 }
 function labels(m: Member) {
   return rankedTags(m.tags, m.profile?.tags)
@@ -362,9 +370,7 @@ export function ProfileView({
               ))}
           </div>
         )}
-        {(impression || !atlas?.title) && (
-          <p>{impression || (group ? '还没有足够的群聊线索。' : empty)}</p>
-        )}
+        <p>{impression || (group ? '还没有足够的群聊线索。' : empty)}</p>
         {!!detail.impression?.sourceEntryIds.length && (
           <button className="gp-link" onClick={() => show(detail.impression!.sourceEntryIds)}>
             查看依据 ›
@@ -384,7 +390,7 @@ export function ProfileView({
               </button>
             ) : (
               <span key={t}>
-                #{t} · {p?.digest ? 'AI 建议' : '记忆摘选'}
+                #{t} · {p?.digest && !p.localTags?.includes(t) ? 'AI 建议' : '记忆摘选'}
               </span>
             )
           })}

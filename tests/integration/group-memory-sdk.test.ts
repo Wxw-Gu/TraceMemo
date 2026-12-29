@@ -117,8 +117,9 @@ it('独立扩展进程只读取当前账号、授权群及授权类别的已确�
           nowMs
         })
     }
+    const memberSubject = { type: 'member' as const, senderId: 'wxid_m' }
     const member = store.upsertExtractedEntry({
-      scope: { accountKey, conversationKey, subject: { type: 'member', senderId: 'wxid_m' } },
+      scope: { accountKey, conversationKey, subject: memberSubject },
       kind: 'skill',
       summary: '在北京做后端开发。',
       evidence: [
@@ -132,6 +133,19 @@ it('独立扩展进程只读取当前账号、授权群及授权类别的已确�
       entryId: member.id,
       expectedRevision: member.revision,
       nowMs
+    })
+    service.upsertTag({ conversationKey, subject: memberSubject, name: '测试包私有标签' })
+    await service.profileAction({
+      conversationKey,
+      subject: memberSubject,
+      action: 'manual',
+      text: '测试包专属印象'
+    })
+    service.createManualEntry({
+      conversationKey,
+      subject: memberSubject,
+      kind: 'private_note',
+      summary: '测试包私人备注'
     })
     await manager.initialize()
     expect(
@@ -163,14 +177,24 @@ it('独立扩展进程只读取当前账号、授权群及授权类别的已确�
     expect(await call()).toMatchObject({ ok: false })
     await grant(true)
     expect(await call()).toMatchObject({ ok: true, result: [{ summary }] })
-    expect(await call('getGroupProfile')).toMatchObject({ ok: true })
+    const groupProfile = await call('getGroupProfile')
+    expect(groupProfile).toMatchObject({ ok: true })
+    expect(JSON.stringify(groupProfile)).not.toMatch(/待确认|抑郁症|调狗|也会提到/)
     expect(await call('getMemberProfile')).toMatchObject({ ok: false })
     expect(await call('getRelevantContext')).toMatchObject({ ok: false })
     await grant(true, 'memory.member.read')
-    expect(await call('getMemberProfile')).toMatchObject({
+    const memberProfile = await call('getMemberProfile')
+    expect(memberProfile).toMatchObject({
       ok: true,
-      result: { impression: '在北京做后端开发。' }
+      result: {
+        impression: '在北京做后端开发。',
+        tags: expect.any(Array),
+        interests: expect.any(Array),
+        recentEvents: expect.any(Array),
+        updatedAt: expect.any(Number)
+      }
     })
+    expect(JSON.stringify(memberProfile)).not.toMatch(/私有标签|专属印象|私人备注|atlas/)
     expect(await call('getMemberMemories')).toMatchObject({
       ok: true,
       result: [{ summary: '在北京做后端开发。' }]

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { mkdirSync } from 'fs'
 import { resolve } from 'path'
+import type { GroupMemoryBackgroundTask } from '../../src/shared/group-memory'
 import { launchTestApp } from './support/electron'
 
 const fixedNow = Date.parse('2026-12-24T10:00:00+08:00')
@@ -159,6 +160,7 @@ test('group memory background task architecture, live progress, navigation & pro
     await page.getByTestId('gm-toggle-candidates-btn').click()
     await saveShot(page, '09-preflight-plan-light-1400x800.png')
 
+    await page.evaluate(() => window.electron.ipcRenderer.invoke('e2e:holdGroupMemoryRuns'))
     await page.getByTestId('gm-start-refine-btn').click()
     await expect(page.getByTestId('gm-refine-running-step')).toBeVisible()
     await expect(
@@ -177,19 +179,41 @@ test('group memory background task architecture, live progress, navigation & pro
     await pick('张三')
     await expect(page.getByRole('heading', { name: '张三' })).toBeVisible()
 
-    await expect(page.getByTestId('gm-global-task-center-btn')).toBeVisible()
-    await page.getByTestId('gm-global-task-center-btn').click()
-    await expect(page.getByTestId('gm-task-center-dialog')).toBeVisible()
+    await page.getByText('周末徒步测试群', { exact: true }).click()
+    await expect(page.getByRole('heading', { name: '张三' })).toBeHidden()
+    const listTasks = (): Promise<GroupMemoryBackgroundTask[]> =>
+      page.evaluate(() => window.api.groupMemoryListBackgroundTasks())
+    const tasks = await listTasks()
+    const running = tasks.filter((t) => t.status === 'running')
+    expect(running).toHaveLength(1)
+    const task = running[0]
+    expect(task).toMatchObject({ conversationKey: 'group-regular-md5', callsUsed: 7 })
+    const center = page.getByTestId('gm-task-center-dialog')
+    const openCenter = (): Promise<void> => page.getByTestId('gm-global-task-center-btn').click()
+    const item = center.getByTestId('gm-task-item-' + task.taskId)
+    await openCenter()
+    await item.getByRole('button', { name: '诊断统计' }).click()
+    await expect(item.getByTestId('gm-task-diagnostics')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(center).toBeHidden()
+    await openCenter()
+    await expect(item).toContainText('AI 提炼中')
+    expect(await listTasks()).toEqual(tasks)
     await saveShot(page, '11-background-task-center-light-1400x800.png')
 
-    await expect(page.getByTestId('gm-task-center-dialog').getByText('已完成').first()).toBeVisible(
-      { timeout: 5000 }
+    const runCount = await page.evaluate(() =>
+      window.electron.ipcRenderer.invoke('e2e:finishGroupMemoryRuns')
     )
-    await page
-      .getByTestId('gm-task-center-dialog')
-      .getByRole('button', { name: '查看结果' })
-      .first()
-      .click()
+    expect(runCount).toBe(1)
+    await expect(item.getByText('已完成', { exact: true })).toBeVisible()
+    const finished = await listTasks()
+    expect(finished).toHaveLength(tasks.length)
+    expect(finished.find((t) => t.taskId === task.taskId)).toMatchObject({
+      processedBatches: 18,
+      totalBatches: 18,
+      callsUsed: 18
+    })
+    await item.getByRole('button', { name: '查看结果' }).click()
 
     await expect(page.getByRole('heading', { name: '李四' })).toBeVisible()
     await expect(page.getByTestId('gm-review-filter-bar')).toContainText('待确认 2')

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type {
+  GroupMemoryBackgroundTask,
   GroupMemoryDataChangedEvent,
   GroupMemoryPreflightProgress,
   GroupMemoryTaskNotification
@@ -1296,3 +1297,235 @@ it.each(['limit', 'pause', 'tokens', 'retry', 'summary', 'shutdown'])(
     }
   }
 )
+
+describe('成员话题授权', () => {
+  const accountKey = 'wxid_account'
+  const conversationKey = 'fixture-group'
+  const senderId = 'wxid_member_a'
+  const request = {
+    conversationKey,
+    subject: { type: 'group' as const },
+    override: {
+      strategy: 'full' as const,
+      taskBudget: { requestIntervalMs: 0, maxRetriesPerBatch: 1 }
+    }
+  }
+  const privateText = '成员甲讨论 BDSM 的群内用语。'
+  const allowedText = '我正在研究人像摄影的布光。'
+  const otherText = '成员乙分享了成人黑话的出处。'
+
+  function fixture(
+    db: string,
+    prompts: string[],
+    onCall?: () => void
+  ): {
+    service: GroupMemoryService
+    restrict(): void
+    states(): string[]
+  } {
+    const store = new GroupMemoryStore(db)
+    const now = Date.now()
+    const messages = [otherText, privateText, allowedText, '群里的成人话题讨论结束了。'].map(
+      (text, i) =>
+        makeMsg({
+          id: 'msg-' + i,
+          localId: i + 1,
+          senderId: i ? senderId : 'wxid_member_b',
+          name: i ? '张三' : '李四',
+          sentAtMs: now - [900, 600, 590, 200][i] * 1000,
+          text
+        })
+    )
+    const service = new GroupMemoryService({
+      store,
+      identity: new GroupMemoryIdentityGuard({
+        resolveCurrentAccount: () => ({ accountKey }),
+        resolveConversationRoomId: () => 'fixture@chatroom',
+        resolveConversationDisplayName: () => '产品测试群'
+      }),
+      reader: {
+        getCurrentMembers: async () => [],
+        getMemberStats: async () => null,
+        async *iterateConversationPages() {
+          yield { messages, failedStores: [] }
+        },
+        readMessagesInWindow: async () => messages
+      },
+      ai: {
+        describeDestination: () => ({
+          configured: true,
+          isLocal: true,
+          willSendExternal: false,
+          providerName: 'mock',
+          modelName: 'mock'
+        }),
+        async chat({ messages }) {
+          prompts.push(messages[1].content)
+          onCall?.()
+          return { success: true, data: '{"items":[]}', usage: { total: 30 } }
+        }
+      },
+      now: () => now
+    })
+    const restrict = (): void => {
+      service.saveSettings({
+        scopeType: 'member',
+        conversationKey,
+        senderId,
+        patch: { atlas: { slang: false } }
+      })
+    }
+    const states = (): string[] =>
+      [
+        ...store
+          .listMessageProcessStates({ accountKey, conversationKey, targetSubject: '__group__' })
+          .values()
+      ]
+        .filter((m) => m.senderId === senderId && m.status === 'analyzed')
+        .map((m) => m.messageId)
+    return { service, restrict, states }
+  }
+
+  it.each(['member', 'group', 'comprehensive'] as const)(
+    '群允许、成员关闭，%s 预检及请求按发言人分别过滤',
+    async (scopeMode) => {
+      const prompts: string[] = []
+      const { service, restrict } = fixture(':memory:', prompts)
+      try {
+        service.saveSettings({
+          scopeType: 'group',
+          conversationKey,
+          patch: { enabled: true, atlas: { slang: true } }
+        })
+        const req = {
+          ...request,
+          scopeMode,
+          subject: scopeMode === 'member' ? { type: 'member' as const, senderId } : request.subject,
+          override: {
+            ...request.override,
+            comprehensiveConfig: { minMessageCount: 1, includeGroupMemory: true }
+          }
+        }
+        const old = await service.extractor.compilePlan(req)
+        expect(JSON.stringify(old.preflight.previewCandidates)).toContain(privateText)
+        if (scopeMode !== 'comprehensive')
+          expect((await service.preflightExtract(req)).fromCache).toBe(true)
+        restrict()
+        const fresh = await service.preflightExtract(req)
+        expect(fresh.fromCache).toBe(false)
+        expect(JSON.stringify(fresh.previewCandidates)).not.toContain(privateText)
+        const result = await service.extractor.run(req, undefined, { precompiledPlan: old })
+        expect(result.status).toBe('completed')
+        expect(prompts.join('')).not.toContain(privateText)
+        expect(prompts.join('')).not.toContain('成人话题讨论')
+        expect(prompts.join('')).toContain(allowedText)
+        if (scopeMode !== 'member') expect(prompts[0]).toContain(otherText)
+        if (scopeMode === 'comprehensive') expect(prompts).toHaveLength(3)
+      } finally {
+        service.close()
+      }
+    }
+  )
+
+  it('公共提炼暂停后重启，重新检查合并单元中每条消息，保留可分析的部分', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gm-policy-'))
+    const db = join(dir, 'gm.sqlite')
+    const prompts: string[] = []
+    let id = ''
+    let h = fixture(db, prompts, () => h.service.pauseBackgroundTask(id))
+    try {
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { slang: true } }
+      })
+      const plan = await h.service.extractor.compilePlan(request)
+      expect(plan.targetBatches[0].units).toHaveLength(3)
+      plan.targetBatches = plan.targetBatches[0].units.map((u) => ({
+        ...plan.targetBatches[0],
+        batchId: u.unitId,
+        units: [u]
+      }))
+      vi.spyOn(h.service.extractor, 'compilePlan').mockResolvedValue(plan)
+      const preflight = await h.service.startOrAttachPreflightTask(request)
+      id = preflight.taskId
+      await h.service.startBackgroundExtractTask({ request, preflightTaskId: id })
+      const read = (): GroupMemoryBackgroundTask => h.service.getBackgroundTask(id)!
+      await waitUntil(() => read().status === 'paused')
+      h.restrict()
+      h.service.close()
+      h = fixture(db, prompts)
+      await h.service.resumeBackgroundTask({ taskId: id })
+      await waitUntil(() => read().status === 'completed_empty')
+      expect(prompts).toHaveLength(2)
+      expect(prompts[1]).not.toContain(privateText)
+      expect(prompts[1]).toContain(allowedText)
+      expect(h.states()).toEqual(['msg-2'])
+      expect(read()).toMatchObject({
+        processedBatches: 2,
+        totalBatches: 2,
+        callsUsed: 2,
+        analyzedMessages: 2,
+        plannedMessages: 2,
+        remainingMessages: 0,
+        tokensUsed: 60
+      })
+    } finally {
+      h.service.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('请求发出后变更授权时保留费用并暂停，用户恢复后只发送仍允许的消息', async () => {
+    const prompts: string[] = []
+    const h = fixture(':memory:', prompts, () => {
+      if (prompts.length === 1) h.restrict()
+    })
+    try {
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { slang: true } }
+      })
+      const { taskId } = await h.service.startBackgroundExtractTask({ request })
+      const read = (): GroupMemoryBackgroundTask => h.service.getBackgroundTask(taskId)!
+      await waitUntil(() => read().status === 'paused')
+      expect(read()).toMatchObject({ callsUsed: 1, tokensUsed: 30, analyzedMessages: 0 })
+      expect(h.states()).toEqual([])
+      await h.service.resumeBackgroundTask({ taskId })
+      await waitUntil(() => read().status === 'completed_empty')
+      expect(read()).toMatchObject({ callsUsed: 2, tokensUsed: 60, analyzedMessages: 2 })
+      expect(prompts[1]).not.toContain(privateText)
+      expect(prompts[1]).toContain(allowedText)
+      expect(h.states()).toEqual(['msg-2'])
+    } finally {
+      h.service.close()
+    }
+  })
+
+  it('首个请求超时后撤回成员授权，自动重试不复用旧请求正文', async () => {
+    const prompts: string[] = []
+    const h = fixture(':memory:', prompts, () => {
+      if (prompts.length === 1) {
+        h.restrict()
+        throw new Error('timeout')
+      }
+    })
+    try {
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { slang: true } }
+      })
+      const result = await h.service.extractor.run(request)
+      expect(result.status).toBe('completed')
+      expect(prompts).toHaveLength(2)
+      expect(prompts[0]).toContain(privateText)
+      expect(prompts[1]).not.toContain(privateText)
+      expect(prompts[1]).toContain(allowedText)
+      expect(h.states()).toEqual(['msg-2'])
+    } finally {
+      h.service.close()
+    }
+  })
+})

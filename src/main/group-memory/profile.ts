@@ -7,6 +7,7 @@ import {
   type AtlasOptions,
   type AtlasBlock
 } from '../../shared/memory-atlas'
+import { isTitleGrounded } from './title-validation'
 import { preferenceKey } from './fact-key'
 import type { GroupMemoryTag } from '../../shared/group-memory'
 import { createHash } from 'node:crypto'
@@ -17,7 +18,12 @@ import {
   type GroupMemoryEntry as Entry,
   type GroupMemoryScope
 } from '../../shared/group-memory'
-import { cleanAliases, type MemoryProfile, type ProfileCard } from '../../shared/memory-profile'
+import {
+  cleanAliases,
+  profileTagKey,
+  type MemoryProfile,
+  type ProfileCard
+} from '../../shared/memory-profile'
 import { containsSensitiveContent, isPromptInjectionText } from './prompt-and-validation'
 import { memoryConflict, type GroupMemoryStore } from './store'
 import type { GroupMemoryAIAdapter } from './extractor'
@@ -39,6 +45,7 @@ const minor =
   /今天点|偶尔吃|刚试|随口|分屏|体验不错|很好用|挺好用|点赞|附和|笑死|哈哈|今天吃|刚吃|试用了一下/
 const major =
   /常住|常驻|定居|住在|^(?:我|目前|现在)*在[\u4e00-\u9fa5]{2,4}(?:[。，]|$)|开发|工程师|设计师|产品经理|从事|创业|经营|入职|离职|换工作|搬家|买房|维权|打官司|备考|开店|发布|聚会|上线|婚礼|线下|发版/
+const groupEvent = /已发布|上线|线下|聚会|发版|里程碑|正式|举办|发测试包/
 const transient = /出差|去过|旅行|旅游|路过|曾在|以前在|短住|度假/
 const risky =
   /年薪|月薪|薪资为|收入为|病史|患有|债务|银行账户|借款|家庭地址|电话号|推测|据说|疑似|可能患|心理疾病|确诊|负债|个人收入|住址|性取向|抑郁症|工资\d|wxid_|@chatroom/
@@ -97,7 +104,6 @@ export function clusterEntries(entries: Entry[], now: number) {
       continue
     const normalized = compact(s)
     const quote = s.match(/[「“"]([^」”"]{2,22})[」”"]/)?.[1]
-    const topic = topics.find(([re]) => re.test(s))?.[1]
     const conditions = s.match(
       /(?:如果|仅限|除非|只有|当).{1,12}?(?=[，,时])|不再|禁止|取消|不喜欢|不要|未通过|通过了|反对|不同意|同意|改期|改用|换成|以前|目前|(?:本|下|上)?周[一二三四五六日天]|\d{1,4}[-月日年:：点]\d{0,2}/g
     )
@@ -111,12 +117,10 @@ export function clusterEntries(entries: Entry[], now: number) {
       entry.locked || entry.pinned || entry.origin === 'manual' ? entry.id : '',
       entry.localOnly ? 'private' : ''
     ].join('/')
-    const keyText =
-      entry.kind === 'glossary' && quote
-        ? compact(quote)
-        : subject.type === 'group' && entry.kind === 'collaboration' && topic
-          ? topic
-          : normalized
+    const discussion =
+      subject.type === 'group' && entry.kind === 'collaboration' && !groupEvent.test(s)
+    const topic = discussion ? topics.find(([re]) => re.test(s))?.[1] : undefined
+    const keyText = entry.kind === 'glossary' && quote ? compact(quote) : topic || normalized
     const grams = bigrams(normalized)
     let key = base + '/' + (preferenceKey(s) || keyText)
     if (!groups.has(key)) {
@@ -177,7 +181,7 @@ export function clusterEntries(entries: Entry[], now: number) {
           ? days >= 2 && people >= 2
             ? '经典梗'
             : ''
-          : /已发布|上线|线下|聚会|发版|里程碑|正式|举办|发测试包/.test(s)
+          : groupEvent.test(s)
             ? '群内大事件'
             : best.kind === 'group_rule' &&
                 /约定|群规|禁止|不得|统一|每周|定于|规定|须|请勿|确认/.test(s)
@@ -217,6 +221,142 @@ export function clusterEntries(entries: Entry[], now: number) {
 }
 
 type Cluster = ReturnType<typeof clusterEntries>[number]
+function localIntro(
+  selected: Cluster[],
+  limit: number
+): Pick<MemoryProfile, 'impression' | 'sources'> {
+  let first: { impression: string; sources: string[] } | undefined
+  for (const c of selected) {
+    const e = c.best
+    if (
+      e.origin !== 'extract' ||
+      e.localOnly ||
+      e.edited ||
+      !e.evidence.length ||
+      minor.test(e.summary) ||
+      transient.test(e.summary) ||
+      slangPattern.test(e.summary) ||
+      /具有一定|多方面交流|丰富的兴趣爱好|活跃度|随口|玩笑说自己|自称是/.test(e.summary)
+    )
+      continue
+    let line = cleanAliases(e.summary.replace(/^(?:该用户|该成员|本人|p\d+\s*)/, ''))
+    if (line.length > limit) {
+      if (/如果|除非|但是|虽然|并非|只有|不是|而是/.test(line)) continue
+      line = line.split(/[，。；]/)[0]
+      if (line.length < 5) continue
+    }
+    if (!line || line.length > limit || /^群友(?:表示|说)/.test(line)) continue
+    const sources = c.list.map((item) => item.id)
+    if (!first) {
+      first = { impression: line, sources }
+      if (e.scope.subject.type === 'group' || line.length >= 16 || /[，；！？]/.test(line)) break
+      continue
+    }
+    if (
+      !/^(?:喜欢|习惯|最近|近期|长期|正在|平时|经常|擅长|计划)/.test(line) ||
+      line.slice(0, 2) === first.impression.slice(0, 2) ||
+      /[，；！？]/.test(line) ||
+      overlap(bigrams(compact(first.impression)), bigrams(compact(line))) > 0.4
+    )
+      continue
+    const impression = first.impression.replace(/。$/, '') + '，' + line
+    if (impression.length <= limit) return { impression, sources: [...first.sources, ...sources] }
+  }
+  return first ?? { impression: '', sources: [] }
+}
+
+function supportsTag(fact: string, tag: string): boolean {
+  return fact.toLowerCase().replace(/\s+/g, '').includes(tag.toLowerCase().replace(/\s+/g, ''))
+}
+
+function mergeTags(
+  selected: Cluster[],
+  ai: string[],
+  group: boolean
+): Pick<MemoryProfile, 'tags' | 'localTags'> {
+  const tags = new Map<string, string>()
+  function add(tag: string): void {
+    const key = profileTagKey(tag)
+    const prev = tags.get(key)
+    if (!prev || tag.length > prev.length) tags.set(key, tag)
+  }
+  for (const tag of ai) {
+    if (
+      tag &&
+      safeFact(tag) &&
+      !slangPattern.test(tag) &&
+      !/^(?:喜欢|最近|经常|群友|计划|正在|习惯)$/.test(tag)
+    )
+      add(tag)
+  }
+  const limit = group ? 8 : 6
+  for (const c of selected) {
+    const e = c.best
+    if (e.origin !== 'extract' || !c.count || e.localOnly || e.edited || minor.test(e.summary))
+      continue
+    const topic = topics.find(([re]) => re.test(e.summary))?.[1]
+    const tag = [e.suggestedTag, c.title, topic].find(
+      (t) =>
+        t &&
+        t.length >= 2 &&
+        t.length <= 10 &&
+        safeFact(t) &&
+        !slangPattern.test(t) &&
+        (t === topic || supportsTag(e.summary, t))
+    )
+    if (tag && !ai.some((t) => t.endsWith(tag))) add(tag)
+  }
+  const result = [...tags.values()].slice(0, limit)
+  return { tags: result, localTags: result.filter((t) => !ai.includes(t)) }
+}
+
+function completeBlocks(
+  original: AtlasBlock[],
+  selected: Cluster[],
+  group: boolean,
+  prefs: AtlasOptions
+): AtlasBlock[] {
+  const capacity = group ? blockLimit(prefs) : factLimit(prefs)
+  if (original.length >= capacity) return original
+  const blocks = [...original]
+  const covered = new Set(blocks.flatMap((b) => b.ids))
+  for (const c of selected) {
+    if (blocks.length >= capacity) break
+    const e = c.best
+    if (
+      c.list.some((x) => covered.has(x.id)) ||
+      e.locked ||
+      e.pinned ||
+      e.edited ||
+      e.origin !== 'extract' ||
+      e.localOnly ||
+      minor.test(e.summary) ||
+      slangPattern.test(e.summary) ||
+      e.summary.length > 100 ||
+      blocks.some((b) => compact(b.text) === compact(e.summary))
+    )
+      continue
+    const topic = topics.find(([re]) => re.test(e.summary))?.[0]
+    const related = blocks.find(
+      (b) =>
+        !b.private &&
+        !b.labelIds &&
+        (topic?.test(b.title + b.text) ||
+          (c.title.length >= 2 &&
+            supportsTag(e.summary, c.title) &&
+            supportsTag(b.title + b.text, c.title)))
+    )
+    blocks.push({
+      kind: 'story',
+      title: related?.title || c.section,
+      text: cleanAliases(e.summary),
+      ids: c.list.map((x) => x.id),
+      local: true
+    })
+  }
+  return blocks
+}
+
 function limited(cards: ProfileCard[], group: boolean) {
   const seen = new Set<string>(),
     totals = new Map<string, number>()
@@ -238,7 +378,8 @@ export function profilePlan(
   now: number,
   stored?: MemoryProfile,
   options?: Partial<AtlasOptions>,
-  tags: GroupMemoryTag[] = []
+  tags: GroupMemoryTag[] = [],
+  store?: GroupMemoryStore
 ) {
   const group = scope.subject.type === 'group'
   const prefs = {
@@ -257,20 +398,34 @@ export function profilePlan(
     )
     .sort((a, b) => a.id.localeCompare(b.id))
     .slice(0, 12)
+  const permissions = new Map<string, boolean>()
+  const allowsTopic = (senderId: string): boolean => {
+    if (!senderId || !store) return false
+    if (!permissions.has(senderId)) {
+      const member = store.getEffectiveSettings(scope.accountKey, scope.conversationKey, senderId)
+      permissions.set(senderId, member.canExtract && member.atlas?.slang === true)
+    }
+    return permissions.get(senderId) === true
+  }
   const all = clusterEntries(
-    reassess(entries).filter(
-      (e) =>
-        prefs.slang ||
-        ((!e.localOnly || e.edited === true) &&
-          !slangPattern.test(e.summary + (e.suggestedTag ?? '')))
-    ),
+    reassess(entries).filter((e) => {
+      if ((!e.localOnly || e.edited) && !slangPattern.test(e.summary + (e.suggestedTag ?? '')))
+        return true
+      if (!prefs.slang) return false
+      return (
+        !group ||
+        (e.evidence.length > 0 &&
+          e.evidence.every((ev) => allowsTopic(ev.senderId)) &&
+          (e.references ?? []).every(allowsTopic))
+      )
+    }),
     now
   )
   const selected = all.filter(
     (c) =>
       c.section &&
       (c.best.pinned || c.best.locked || !minor.test(c.best.summary) || c.days >= 3) &&
-      (group || c.score >= 22)
+      (group || c.score >= 22 || c.best.edited || c.best.origin === 'manual')
   )
   const card = (c: Cluster): ProfileCard => ({
     section: c.section,
@@ -279,66 +434,76 @@ export function profilePlan(
     ids: c.list.map((e) => e.id)
   })
   const cards = limited(selected.map(card), group)
-  const lead = selected.find(
-    (c) =>
-      c.best.summary.length <= prefs.length &&
-      !minor.test(c.best.summary) &&
-      !transient.test(c.best.summary) &&
-      (c.score >= 35 || c.best.review === 'confirmed') &&
-      !/^(该用户|该成员|群内讨论|群友表示)/.test(c.best.summary)
-  )
-  const fallback =
-    lead ??
-    (!group
-      ? selected.find(
-          (c) =>
-            !minor.test(c.best.summary) &&
-            !transient.test(c.best.summary) &&
-            (c.score >= 35 || c.best.review === 'confirmed') &&
-            c.best.summary.split(/[，。；]/)[0].length >= 5 &&
-            c.best.summary.split(/[，。；]/)[0].length <= prefs.length
-        )
-      : undefined)
-  const first = lead?.best.summary ?? fallback?.best.summary.split(/[，。；]/)[0] ?? ''
   const local: MemoryProfile = {
-    impression: first,
-    sources: fallback?.list.map((e) => e.id) ?? [],
-    tags: uniq(cards.map((c) => c.title).filter((t) => t && t.length <= 10 && safeFact(t))).slice(
-      0,
-      group ? 8 : 6
-    ),
+    ...localIntro(selected, prefs.length),
+    ...mergeTags(selected, [], group),
     cards,
     updatedAt: Math.max(
       0,
       entries.reduce((n, e) => Math.max(n, e.updatedAtMs), 0)
     )
   }
-  const fingerprint = (version: number, density: AtlasOptions['density']) =>
+  const factsJson = JSON.stringify(
+    selected.map((c) => [
+      c.section,
+      c.list.map((e) => [e.id, e.revision, e.updatedAtMs, e.review, e.summary])
+    ])
+  )
+  const fingerprint = (
+    version: number,
+    density: AtlasOptions['density'],
+    style: string = prefs.style
+  ): string =>
     createHash('sha256')
-      .update(JSON.stringify([version, { ...prefs, density }, labels.map((t) => [t.id, t.name])]))
       .update(
-        JSON.stringify(
-          selected.map((c) => [
-            c.section,
-            c.list.map((e) => [e.id, e.revision, e.updatedAtMs, e.review, e.summary])
-          ])
-        )
+        JSON.stringify([version, { ...prefs, density, style }, labels.map((t) => [t.id, t.name])])
       )
+      .update(factsJson)
       .digest('hex')
   const digest = fingerprint(2, prefs.density)
   const previous =
     stored?.atlas?.version === 1 && stored.digest === fingerprint(1, options?.density ?? '精简')
   const cached = stored?.digest === digest && (!stored.atlas || stored.atlas.version === 1)
-  const profile = {
-    ...(cached || previous ? stored : local),
-    ...(previous && !stored?.impression
-      ? { impression: local.impression, sources: local.sources }
-      : {}),
+  const sameFacts =
+    !cached &&
+    stored?.atlas?.version === 1 &&
+    stored.atlas.density &&
+    stored.digest === fingerprint(2, stored.atlas.density, stored.atlas.style)
+  const profile: MemoryProfile = {
+    ...(cached || previous || sameFacts ? stored : local),
+    ...(!stored?.impression ? { impression: local.impression, sources: local.sources } : {}),
     updatedAt: Math.max(stored?.updatedAt ?? 0, local.updatedAt),
     manual: stored?.manual,
     favorite: stored?.favorite
   }
-  const input: unknown[] = []
+  if (profile.atlas) {
+    const atlas = profile.atlas
+    const titleIds = new Set(atlas.titleIds)
+    const facts = selected.flatMap((c) => c.list).filter((e) => titleIds.has(e.id))
+    const notes = labels.filter((t) => atlas.labelIds.includes(t.id))
+    const keep =
+      facts.length === atlas.titleIds.length &&
+      notes.length === atlas.labelIds.length &&
+      isTitleGrounded(
+        atlas.title,
+        facts.map((e) => e.summary),
+        notes.map((t) => t.name)
+      )
+    profile.atlas = {
+      ...atlas,
+      ...(!keep ? { title: '', titleIds: [], labelIds: [] } : {}),
+      blocks: sameFacts ? atlas.blocks : completeBlocks(atlas.blocks, selected, group, prefs)
+    }
+    Object.assign(
+      profile,
+      mergeTags(
+        selected,
+        profile.tags.filter((t) => !profile.localTags?.includes(t)),
+        group
+      )
+    )
+  }
+  const input: { id: number; facts: string[] }[] = []
 
   let tokens = estimateTextTokens(JSON.stringify(labels.map((t) => t.name)) + prefs.instructions)
   const budget = profileBudget(prefs, group)
@@ -370,6 +535,7 @@ export function profilePlan(
   }
   return {
     profile,
+    local,
     group,
     digest,
     selected,
@@ -462,7 +628,8 @@ export async function organize(
         scope.conversationKey,
         scope.subject.type === 'member' ? key : undefined
       ).atlas,
-      store.listTags?.(scope) ?? []
+      store.listTags?.(scope) ?? [],
+      store
     )
   const plan = read()
   if (expected && expected !== plan.digest) throw new Error('记忆已更新，请重新查看预计用量')
@@ -507,7 +674,14 @@ export async function organize(
       .replace(/^\x60{3}(?:json)?|\x60{3}$/g, '')
       .trim()
   )
-  const allowed = new Set(plan.input.map((row) => (row as { id: number }).id))
+  if (
+    !result ||
+    typeof result !== 'object' ||
+    Array.isArray(result) ||
+    (result.blocks !== undefined && result.version !== 1)
+  )
+    throw new Error('不支持的档案格式，已保留原记忆')
+  const allowed = new Set(plan.input.map((row) => row.id))
   const resolve = (ids: unknown): Cluster[] =>
     Array.isArray(ids) && ids.every((n) => allowed.has(n)) ? ids.map((n) => plan.submitted[n]) : []
   const text = (s: unknown, max: number) =>
@@ -519,17 +693,21 @@ export async function organize(
     !/该用户|该成员|表明其|可能长期/.test(s)
       ? cleanAliases(s)
       : ''
+  const sourceFacts = (cs: Cluster[]): string[] =>
+    cs.flatMap((c) => plan.input[plan.submitted.indexOf(c)].facts)
   const grounded = (s: string, cs: Cluster[]) => {
-    const facts = cs.flatMap((c) => c.list.map((e) => e.summary)).join(' ')
+    const facts = sourceFacts(cs).join(' ')
     for (const m of s.matchAll(/(?:半|[一二两三四五六七八九十]+)(?:小时|分钟|公里|圈|次|天)/g)) {
       if (!facts.includes(m[0]) || s.indexOf(m[0]) !== m.index) return false
     }
     if (/(?:不喜欢|讨厌|从不|不再|不爱)/.test(facts) !== /(?:不喜欢|讨厌|从不|不再|不爱)/.test(s))
       return false
     if (
-      /(?:爱好|喜欢|偏好)/.test(s) &&
-      /(?:玩笑|调侃|玩梗|戏称)/.test(facts) &&
-      !/(?:玩笑|调侃|玩梗|戏称)/.test(s)
+      /(?:爱好|喜欢|偏好|自称|他是|她是|从事|职业|住在|定居|常驻|工作|性格|擅长|工程师|医生|律师)/.test(
+        s
+      ) &&
+      /(?:玩笑|调侃|玩梗|戏称|打趣|自嘲)/.test(facts) &&
+      !/(?:玩笑|调侃|玩梗|戏称|打趣|自嘲)/.test(s)
     )
       return false
     return (
@@ -559,45 +737,26 @@ export async function organize(
       : []
   const useSummary =
     grounded(summary, cs) &&
+    summary !== result.title &&
+    summary.split(/[，。；、]/).every((part) => {
+      if (part.length < 4) return true
+      const words = bigrams(compact(part).replace(/^(?:也聊|还聊|常聊)/, ''))
+      return sourceFacts(cs).some((fact) => {
+        const source = compact(fact)
+        const hits = [...words].filter((word) => source.includes(word))
+        return (
+          hits.length > 0 &&
+          hits.length >= words.size * 0.35 &&
+          (!/迷上|每天|总是|准点|从来|每次/.test(part) || fact.includes(part))
+        )
+      })
+    }) &&
     (!dynamic || !/[「“"]/.test(summary)) &&
     !plan.labels.some(
       (t) =>
         summary.includes(t.name) && !cs.some((c) => c.list.some((e) => e.summary.includes(t.name)))
     )
-  const introFacts: Cluster[] = []
-  if (dynamic && !useSummary && !plan.group) {
-    const clue = compact(summary + text(result.title, 16))
-    const ranked = plan.submitted
-      .filter(
-        (c) =>
-          c.best.summary.length <= plan.prefs.length &&
-          !minor.test(c.best.summary) &&
-          !transient.test(c.best.summary) &&
-          !c.best.localOnly &&
-          c.score >= 30
-      )
-      .map((c) => ({
-        c,
-        score: [...bigrams(compact(c.best.summary))].filter((pair) => clue.includes(pair)).length
-      }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-    for (const { c } of ranked) {
-      if (
-        introFacts.length &&
-        (introFacts[0].best.summary.length + c.best.summary.length + 1 > plan.prefs.length ||
-          overlap(bigrams(compact(introFacts[0].best.summary)), bigrams(compact(c.best.summary))) >
-            0.4)
-      )
-        continue
-      introFacts.push(c)
-      if (introFacts.length === 2 || c.best.summary.length >= 16) break
-    }
-  }
-  const intro = useSummary
-    ? summary
-    : introFacts.map((c) => c.best.summary.replace(/[。！]$/, '')).join('，') ||
-      plan.profile.impression
+  const intro = useSummary ? summary : plan.local.impression
   const referenced = new Set<string>()
   const capacity = plan.group ? blockLimit(plan.prefs) : factLimit(plan.prefs)
   type Row = {
@@ -615,7 +774,7 @@ export async function organize(
       for (const item of Array.isArray(b.items) ? b.items.slice(0, 30) : [b]) {
         if (!item) continue
         const matches = resolve(item.ids)
-        if (!plan.group && matches.length > 1 && b.kind !== 'quote') {
+        if (matches.length > 1 && b.kind !== 'quote') {
           for (const c of matches) {
             if (
               typeof item.text === 'string' &&
@@ -688,7 +847,6 @@ export async function organize(
     ids.forEach((id) => referenced.add(id))
     const source = matches[0].best.summary
     const useSource =
-      !plan.group &&
       r.kind !== 'quote' &&
       ((!source.includes(body) &&
         overlap(bigrams(compact(body)), bigrams(compact(source))) < 0.5) ||
@@ -696,7 +854,7 @@ export async function organize(
           .split(/[，。；、]/)
           .some(
             (part) =>
-              part.length >= 4 && overlap(bigrams(compact(part)), bigrams(compact(source))) === 0
+              part.length >= 4 && overlap(bigrams(compact(part)), bigrams(compact(source))) < 0.35
           ) ||
         (/更爱|更偏好|从来|总是|每天|每次/.test(body) && !source.includes(body)))
     blocks.push({
@@ -713,40 +871,26 @@ export async function organize(
         groups.findIndex((g) => g[0]?.title === a.title) -
         groups.findIndex((g) => g[0]?.title === b.title)
     )
-    for (const c of plan.selected) {
-      if (blocks.length >= capacity) break
-      const e = c.best
-      if (
-        c.list.some((x) => referenced.has(x.id)) ||
-        e.locked ||
-        e.pinned ||
-        e.origin !== 'extract' ||
-        e.edited ||
-        e.localOnly ||
-        minor.test(e.summary) ||
-        (c.score < 30 && e.review !== 'confirmed') ||
-        slangPattern.test(e.summary) ||
-        e.summary.length > 100
-      )
-        continue
-      if (
-        blocks.some((b) => compact(b.text) === compact(e.summary)) ||
-        compact(e.summary) === compact(intro)
-      )
-        continue
-      const title = c.title || '更多记忆摘选'
-      if (!safeFact(title) || slangPattern.test(title)) continue
-      const ids = c.list.map((x) => x.id)
-      blocks.push({ kind: 'story', title, text: e.summary, ids, local: true })
-      ids.forEach((id) => referenced.add(id))
-    }
   }
+  const completed = dynamic ? completeBlocks(blocks, plan.selected, plan.group, plan.prefs) : blocks
   const titleSources = resolve(result.titleIds)
   const labelIds = labelSources(result.labelIds)
   const titleIds = titleSources.flatMap((c) => c.list.map((e) => e.id))
+  const rawTitle = text(result.title, 16)
+  const validRefs = (refs: unknown, resolved: string[]): boolean =>
+    refs === undefined || (Array.isArray(refs) && (!refs.length || resolved.length > 0))
   const nickname =
-    dynamic && (titleIds.length || labelIds.length) && !/[「“"]/.test(result.title)
-      ? text(result.title, 16)
+    dynamic &&
+    rawTitle &&
+    !/[「“"]/.test(rawTitle) &&
+    validRefs(result.titleIds, titleIds) &&
+    validRefs(result.labelIds, labelIds) &&
+    isTitleGrounded(
+      rawTitle,
+      sourceFacts(titleSources),
+      plan.labels.filter((t) => labelIds.includes(t.id)).map((t) => t.name)
+    )
+      ? rawTitle
       : ''
   if (!valid() || signal?.aborted || read().digest !== plan.digest)
     throw new Error('档案已变化，请重新整理')
@@ -764,10 +908,10 @@ export async function organize(
       ai: true
     })
   }
-  if (!cards.length && !blocks.length && !nickname && !useSummary)
+  if (!cards.length && !completed.length && !nickname && !useSummary)
     throw new Error('未获得有来源的归纳，已保留本地整理结果')
   const covered = new Set([...referenced, ...cards.flatMap((c) => c.ids)])
-  const rest = plan.profile.cards.filter((c) => !c.ids.some((id) => covered.has(id)))
+  const rest = plan.local.cards.filter((c) => !c.ids.some((id) => covered.has(id)))
   const pinned = plan.selected
     .filter(
       (c) =>
@@ -782,7 +926,7 @@ export async function organize(
     }))
   const old = store.profiles(scope.accountKey, scope.conversationKey).get(key)
   const supportedTag = (tag: string) =>
-    !!tag && plan.submitted.some((c) => c.list.some((e) => e.summary.includes(tag)))
+    !!tag && plan.input.some((row) => row.facts.some((fact) => supportsTag(fact, tag)))
   const labels = Array.isArray(result.tags)
     ? result.tags
         .map((v: unknown) => text(v, 10))
@@ -797,10 +941,11 @@ export async function organize(
       ? {
           version: 1,
           title: nickname,
-          titleIds,
-          labelIds,
-          blocks,
+          titleIds: nickname ? uniq(titleIds) : [],
+          labelIds: nickname ? labelIds : [],
+          blocks: completed,
           style: plan.prefs.style,
+          density: plan.prefs.density,
           generatedAt: now,
           private:
             plan.labels.length > 0 ||
@@ -816,15 +961,8 @@ export async function organize(
     manual: old?.manual,
     favorite: old?.favorite,
     impression: intro,
-    sources: useSummary
-      ? cs.flatMap((c) => c.list.map((e) => e.id))
-      : introFacts.length
-        ? introFacts.flatMap((c) => c.list.map((e) => e.id))
-        : plan.profile.sources,
-    tags: uniq<string>(dynamic ? labels : [...labels, ...plan.profile.tags]).slice(
-      0,
-      plan.group ? 8 : 6
-    ),
+    sources: useSummary ? cs.flatMap((c) => c.list.map((e) => e.id)) : plan.local.sources,
+    ...mergeTags(plan.selected, labels, plan.group),
     cards: dynamic ? pinned : limited([...pinned, ...cards, ...rest], plan.group)
   })
   return response.usage?.total ?? plan.tokens

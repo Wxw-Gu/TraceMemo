@@ -10,7 +10,7 @@ import {
   prepareExtractBatch,
   validateExtractModelOutput
 } from '../../src/main/group-memory/prompt-and-validation'
-import { cleanAliases } from '../../src/shared/memory-profile'
+import { cleanAliases, type MemoryProfile } from '../../src/shared/memory-profile'
 import type { GroupMemoryEntry } from '../../src/shared/group-memory'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1265,6 +1265,256 @@ describe('人物与群文化', () => {
       updatedAtMs: nowMs
     }
   }
+  const shopping = [
+    ['正在比较不同型号的 4K 显示器。', '显示器'],
+    ['咨询人像摄影的构图方法。', '人像摄影'],
+    ['研究多种基金组合配置方案。', '基金组合'],
+    ['计划购买一款降噪耳机。', '降噪耳机']
+  ]
+  function addShopping(h: SyntheticHarness): GroupMemoryEntry[] {
+    h.service.saveSettings({ scopeType: 'group', conversationKey, patch: { enabled: true } })
+    return shopping.map(
+      ([summary, suggestedTag], i) =>
+        h.store.upsertExtractedEntry({
+          scope,
+          kind: 'interest',
+          summary,
+          suggestedTag,
+          evidence: fact('', i).evidence,
+          nowMs
+        }).entry!
+    )
+  }
+  async function refreshProfile(
+    h: SyntheticHarness,
+    target: GroupMemoryEntry['scope']['subject'] = subject
+  ): Promise<MemoryProfile> {
+    const req = { conversationKey, subject: target }
+    const plan = await h.service.profileAction({ ...req, action: 'estimate' })
+    await h.service.profileAction({ ...req, action: 'organize', digest: plan.digest })
+    return (await h.service.getSubjectDetail(conversationKey, target, false)).profile!
+  }
+  it('稀疏回答只采用有效来源，补齐中分候选、合并近义标签并保留用户编辑', async () => {
+    const h = createSyntheticHarness({
+      aiHandler: async ({ messages }) => {
+        const { clusters } = JSON.parse(messages[1].content)
+        return {
+          success: true,
+          data: JSON.stringify({
+            version: 1,
+            title: '登月工程总指挥',
+            titleIds: [0],
+            tags: ['摄影'],
+            impression: '研究月球样本',
+            sources: [99],
+            blocks: [
+              { kind: 'story', title: '近期选购', text: clusters[0].facts[0], ids: [0] },
+              { kind: 'story', title: '配置研究', text: clusters[1].facts[0], ids: [1] },
+              { kind: 'story', title: '没有来源', text: '开飞船', ids: [9] }
+            ]
+          })
+        }
+      }
+    })
+    try {
+      const entries = addShopping(h)
+      h.store.upsertManualTag({ scope, name: '私下的昵称', nowMs })
+      await h.service.profileAction({
+        conversationKey,
+        subject,
+        action: 'manual',
+        text: '我写的简介'
+      })
+      const p = await refreshProfile(h)
+      expect(p.atlas).toMatchObject({ title: '', titleIds: [] })
+      expect(p.atlas!.blocks.map((b) => b.title)).toEqual([
+        '近期选购',
+        '配置研究',
+        '兴趣爱好',
+        '兴趣爱好'
+      ])
+      expect(new Set(p.atlas!.blocks.flatMap((b) => b.ids))).toEqual(
+        new Set(entries.map((e) => e.id))
+      )
+      expect(p.manual).toBe('我写的简介')
+      expect(p.impression).toContain('显示器')
+      expect(p.sources).toContain(entries[0].id)
+      expect(p.tags.sort()).toEqual(shopping.map((r) => r[1]).sort())
+      expect(h.store.listTags(scope).map((t) => t.name)).toContain('私下的昵称')
+      expect(h.aiCalls).toHaveLength(1)
+      expect(JSON.stringify(h.aiCalls)).not.toMatch(/私下的昵称|我写的简介/)
+      const old = {
+        ...p,
+        tags: ['摄影'],
+        impression: '',
+        sources: [],
+        atlas: {
+          ...p.atlas!,
+          title: '登月工程总指挥',
+          titleIds: [entries[0].id],
+          blocks: p.atlas!.blocks.slice(0, 2)
+        }
+      }
+      const cached = profilePlan(entries, scope, nowMs, old)
+      expect(cached.calls).toBe(0)
+      expect(cached.profile.atlas!.blocks).toHaveLength(4)
+      expect(cached.profile.impression).toContain('显示器')
+      expect(cached.profile.atlas?.title).toBe('')
+    } finally {
+      h.service.close()
+    }
+  })
+  it('单条素材遇到空栏目、空简介时不编造经历，失败或错误格式不覆盖缓存', async () => {
+    let response = {
+      success: true,
+      data: JSON.stringify({ version: 1, blocks: [], impression: '', tags: [] })
+    }
+    const h = createSyntheticHarness({ aiHandler: async () => response })
+    try {
+      h.service.saveSettings({ scopeType: 'group', conversationKey, patch: { enabled: true } })
+      const summary = '正在比较不同型号的 4K 显示器。'
+      const entry = h.store.upsertExtractedEntry({
+        scope,
+        kind: 'interest',
+        summary,
+        evidence: fact('', 0).evidence,
+        nowMs
+      }).entry!
+      const p = await refreshProfile(h)
+      expect(p.impression).toBe(summary)
+      expect(p.atlas?.blocks).toMatchObject([{ text: summary, ids: [entry.id] }])
+      expect(p.atlas?.blocks).toHaveLength(1)
+      const saved = h.store.profiles(accountKey, conversationKey).get(senderId)
+      h.service.saveSettings({
+        scopeType: 'member',
+        conversationKey,
+        senderId,
+        patch: { atlas: { style: '冷静纪实' } }
+      })
+      for (response of [
+        { success: true, data: '{bad' },
+        { success: true, data: '{"version":1,"blocks":{}}' },
+        { success: false, data: '' }
+      ]) {
+        await expect(refreshProfile(h)).rejects.toThrow()
+        expect(h.store.profiles(accountKey, conversationKey).get(senderId)).toEqual(saved)
+        const detail = await h.service.getSubjectDetail(conversationKey, subject, false)
+        expect(detail.profile?.atlas).toEqual(saved?.atlas)
+      }
+    } finally {
+      h.service.close()
+    }
+  })
+  it('四项群内事件只被选中一项时补齐其余事件，群友关闭话题后旧的敏感候选不参与归纳', async () => {
+    const h = createSyntheticHarness({
+      aiHandler: async ({ messages }) => {
+        const c = JSON.parse(messages[1].content).clusters[0]
+        return {
+          success: true,
+          data: JSON.stringify({
+            version: 1,
+            blocks: [{ kind: 'story', title: '近期要事', text: c.facts[0], ids: [0] }]
+          })
+        }
+      }
+    })
+    try {
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { slang: true } }
+      })
+      for (const [i, summary] of [
+        '线下读书会已确定周末举办。',
+        '摄影比赛正式开始征集作品。',
+        '群规约定每周日整理答疑清单。',
+        '开源工具已发布首个测试包。',
+        '线下聚会讨论成人黑话。',
+        '线下聚会的内部约定。'
+      ].entries()) {
+        h.store.upsertExtractedEntry({
+          scope: group,
+          kind: i === 2 ? 'group_rule' : 'collaboration',
+          summary,
+          localOnly: i >= 4,
+          evidence: fact('', i).evidence,
+          nowMs
+        })
+      }
+      h.service.saveSettings({
+        scopeType: 'member',
+        conversationKey,
+        senderId,
+        patch: { atlas: { slang: false } }
+      })
+      const profile = await refreshProfile(h, group.subject)
+      expect(profile.atlas?.blocks).toHaveLength(4)
+      expect(profile.atlas?.blocks.filter((b) => b.local)).toHaveLength(3)
+      expect(h.aiCalls).toHaveLength(1)
+      expect(h.aiCalls[0].messages[1].content).not.toMatch(/成人黑话|内部约定/)
+      expect(h.store.listEntries(group, { nowMs })).toHaveLength(6)
+    } finally {
+      h.service.close()
+    }
+  })
+  it('相同话题下独立群活动不被误合并，重复的讨论仍然归为一簇', () => {
+    const items = [
+      '正式举办人像摄影比赛。',
+      '线下摄影展开始售票。',
+      '大家讨论摄影作品。',
+      '常分享拍照方法。'
+    ]
+    const clusters = clusterEntries(
+      items.map((s, i) => ({ ...fact(s, i), scope: group, kind: 'collaboration' as const })),
+      nowMs
+    )
+    expect(clusters).toHaveLength(3)
+    expect(clusters.find((c) => c.count === 2)?.list.map((e) => e.summary)).toEqual(
+      expect.arrayContaining(items.slice(2))
+    )
+  })
+  it('本地补充沿用相关的动态栏目，拒绝把玩笑改成职业', async () => {
+    const h = createSyntheticHarness({
+      aiHandler: async ({ messages }) => {
+        const rows: { id: number; facts: string[] }[] = JSON.parse(messages[1].content).clusters
+        const first = rows.find((c) => c.facts[0].includes('构图'))!
+        const joke = rows.find((c) => c.facts[0].includes('玩笑'))!
+        return {
+          success: true,
+          data: JSON.stringify({
+            version: 1,
+            impression: '他是职业摄影师。',
+            sources: [joke.id],
+            blocks: [{ title: '取景笔记', kind: 'story', text: first.facts[0], ids: [first.id] }]
+          })
+        }
+      }
+    })
+    try {
+      h.service.saveSettings({ scopeType: 'group', conversationKey, patch: { enabled: true } })
+      for (const [i, summary] of [
+        '最近正在研究人像摄影构图。',
+        '习惯用胶片机拍照。',
+        '开玩笑说自己是职业摄影师。'
+      ].entries()) {
+        h.store.upsertExtractedEntry({
+          scope,
+          kind: 'interest',
+          summary,
+          evidence: fact('', i).evidence,
+          nowMs
+        })
+      }
+      const p = await refreshProfile(h)
+      expect(p.impression).not.toContain('职业摄影师')
+      expect(p.atlas?.blocks.find((b) => b.text.includes('胶片'))).toMatchObject({
+        title: '取景笔记',
+        local: true
+      })
+    } finally {
+      h.service.close()
+    }
+  })
   it('动态栏目逐项核验，密度独立继承，稀疏返回补齐未覆盖事实并保留手写印象', async () => {
     const h = createSyntheticHarness({
       aiHandler: async ({ messages }) => {

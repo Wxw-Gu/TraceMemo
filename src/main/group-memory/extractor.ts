@@ -180,7 +180,14 @@ export function buildDynamicTokenBatches(
   return batches
 }
 
+interface TargetMessagePolicy {
+  allowSlang: boolean
+  permits(message: Pick<GroupMemorySourceMessage, 'senderId' | 'text'>): boolean
+  permitsSlang(sender: string): boolean
+}
+
 interface CachedPreflightPayload {
+  settingsVersion: number
   dedupedUnits: CoalescedMessageUnit[]
   cacheCompleteForFull: boolean
   tailFingerprints: string[]
@@ -346,6 +353,44 @@ export class GroupMemoryExtractor {
     }
   }
 
+  private messageAccess(
+    accountKey: string,
+    conversationKey: string
+  ): {
+    version: number
+    excluded: Set<string>
+    forTarget(memberId?: string): TargetMessagePolicy
+  } {
+    const { store } = this.deps
+    const group = store.getEffectiveSettings(accountKey, conversationKey)
+    const excluded = store.listExcludedMemberIds(accountKey, conversationKey)
+    const memberSlang = new Map<string, boolean>()
+    const forTarget = (memberId?: string): TargetMessagePolicy => {
+      const target = memberId
+        ? store.getEffectiveSettings(accountKey, conversationKey, memberId)
+        : group
+      const allowSlang = target.atlas?.slang === true
+      // 公共记忆只使用群与发言人都授权的话题，个人档案仍按成员设置继承。
+      const permitsSlang = (sender: string): boolean => {
+        if (!allowSlang) return false
+        if (memberId) return memberId === sender
+        if (!memberSlang.has(sender)) {
+          const member = store.getEffectiveSettings(accountKey, conversationKey, sender)
+          memberSlang.set(sender, member.canExtract && member.atlas?.slang === true)
+        }
+        return memberSlang.get(sender) === true
+      }
+      const permits: TargetMessagePolicy['permits'] = ({ text, senderId }) =>
+        !!senderId &&
+        (!memberId || memberId === senderId) &&
+        !excluded.has(senderId) &&
+        !inappropriate.test(text) &&
+        (!slangPattern.test(text) || permitsSlang(senderId))
+      return { allowSlang, permits, permitsSlang }
+    }
+    return { version: group.settingsVersion, excluded, forTarget }
+  }
+
   private resolveCallBudgetLimit(
     request: GroupMemoryExtractRequest,
     effective: GroupMemoryEffectiveSettings,
@@ -461,13 +506,8 @@ export class GroupMemoryExtractor {
       .getCurrentMembers(request.conversationKey)
       .catch(() => [] as GroupMemberDirectoryEntry[])
     const memberDirectory = new Map(currentMembers.map((m) => [m.senderId, m]))
-    const excludedMemberIds = this.deps.store.listExcludedMemberIds(
-      ctx.accountKey,
-      request.conversationKey
-    )
-
-    const permitted = (text: string, slang = effective.atlas?.slang) =>
-      !inappropriate.test(text) && (slang === true || !slangPattern.test(text))
+    const access = this.messageAccess(ctx.accountKey, request.conversationKey)
+    const excludedMemberIds = access.excluded
     const cacheKey = buildPreflightCacheKey({
       accountKey: ctx.accountKey,
       conversationKey: request.conversationKey,
@@ -497,6 +537,7 @@ export class GroupMemoryExtractor {
         try {
           const parsed = JSON.parse(exactCache.unitsJson) as CachedPreflightPayload
           const strategyNeedsFull =
+            parsed.settingsVersion !== access.version ||
             parsed.alreadyAnalyzedCount > 0 ||
             effective.strategy === 'incremental' ||
             (effective.strategy === 'full' && !parsed.cacheCompleteForFull)
@@ -761,7 +802,7 @@ export class GroupMemoryExtractor {
             targetSubject: GROUP_MEMORY_GROUP_SUBJECT_ID
           })
           const groupPipeline = runLocalRefinementPipeline({
-            messages: scan.messages.filter((msg) => permitted(msg.text)),
+            messages: scan.messages.filter(access.forTarget().permits),
             existingEntries: groupEntries,
             existingStates: groupStates,
             strategy: effective.strategy,
@@ -773,7 +814,10 @@ export class GroupMemoryExtractor {
           })
           groupCandidateCount = groupPipeline.selectedUnits.length
           alreadyAnalyzedCount += groupPipeline.alreadyAnalyzedMessages.length
-          filteredMessages += groupPipeline.filteredOutMessages.length
+          filteredMessages +=
+            scan.messages.length -
+            groupPipeline.memberTotalMessages +
+            groupPipeline.filteredOutMessages.length
           validCandidates += groupPipeline.validCandidates.length
           previewSelectedUnits.push(...groupPipeline.selectedUnits)
 
@@ -820,11 +864,8 @@ export class GroupMemoryExtractor {
             senderId: sid,
             targetSubject: sid
           })
-          const memberSlang =
-            this.deps.store.getEffectiveSettings(ctx.accountKey, request.conversationKey, sid).atlas
-              ?.slang === true
           const memberPipeline = runLocalRefinementPipeline({
-            messages: msgs.filter((msg) => permitted(msg.text, memberSlang)),
+            messages: msgs.filter(access.forTarget(sid).permits),
             existingEntries: memberEntries,
             existingStates: memberStates,
             strategy: effective.strategy,
@@ -836,7 +877,10 @@ export class GroupMemoryExtractor {
           })
 
           alreadyAnalyzedCount += memberPipeline.alreadyAnalyzedMessages.length
-          filteredMessages += memberPipeline.filteredOutMessages.length
+          filteredMessages +=
+            msgs.length -
+            memberPipeline.memberTotalMessages +
+            memberPipeline.filteredOutMessages.length
           validCandidates += memberPipeline.validCandidates.length
           previewSelectedUnits.push(...memberPipeline.selectedUnits)
 
@@ -900,7 +944,7 @@ export class GroupMemoryExtractor {
 
         emitStage('deduping_coalescing', 6, '正在合并连续碎片消息并去重…', 82)
         const localResult = runLocalRefinementPipeline({
-          messages: scan.messages.filter((msg) => permitted(msg.text)),
+          messages: scan.messages.filter(access.forTarget(senderId).permits),
           existingEntries,
           existingStates,
           strategy: effective.strategy,
@@ -912,7 +956,10 @@ export class GroupMemoryExtractor {
         })
 
         alreadyAnalyzedCount = localResult.alreadyAnalyzedMessages.length
-        filteredMessages = localResult.filteredOutMessages.length
+        filteredMessages =
+          scan.messages.length -
+          localResult.memberTotalMessages +
+          localResult.filteredOutMessages.length
         validCandidates = localResult.validCandidates.length
         previewSelectedUnits = localResult.selectedUnits
 
@@ -988,6 +1035,7 @@ export class GroupMemoryExtractor {
           }
 
           const cachePayload: CachedPreflightPayload = {
+            settingsVersion: access.version,
             dedupedUnits: boundedUnits,
             cacheCompleteForFull,
             tailFingerprints,
@@ -1112,6 +1160,9 @@ export class GroupMemoryExtractor {
       subject: request.subject
     }
 
+    if (access.version !== this.deps.store.getSettingsVersion(ctx.accountKey)) {
+      throw new Error('提炼设置已更改，请重新预检')
+    }
     emitStage('building_plan', 10, '本地预检完成', 100, fromCache)
 
     const preflight: GroupMemoryExtractPreflight = {
@@ -1677,6 +1728,8 @@ export class GroupMemoryExtractor {
       const intervalMs = effective.taskBudget.requestIntervalMs
       const isLongTask = totalBatches >= 5
 
+      let access = this.messageAccess(ctx.accountKey, request.conversationKey)
+      let retriesUsed = 0
       batches: while (queue.length > 0) {
         if (isStaleOrAborted()) {
           persistLegacyTask('cancelled', queue, failedBatches)
@@ -1712,9 +1765,10 @@ export class GroupMemoryExtractor {
           pausedByUser = true
           break
         }
-        const currentTargetBatch = queue.shift()!
-        const currentUnits = currentTargetBatch.units
-        const batchSubject = currentTargetBatch.subject
+        const pending = queue.shift()!
+        let attempt = retriesUsed
+        retriesUsed = 0
+        const batchSubject = pending.subject
         const batchTargetSubjectKey =
           batchSubject.type === 'group' ? GROUP_MEMORY_GROUP_SUBJECT_ID : batchSubject.senderId
         const batchScope = {
@@ -1723,6 +1777,41 @@ export class GroupMemoryExtractor {
           subject: batchSubject
         }
 
+        const targetPrefix = scopeMode === 'comprehensive' ? `[${pending.targetDisplayName}] ` : ''
+        emit(
+          'extracting',
+          `${targetPrefix}正在提炼第 ${(prior?.processedBatches ?? 0) + processedBatches + 1} / ${Math.max(prior?.totalBatches ?? 0, (prior?.processedBatches ?? 0) + totalBatches)} 批消息…`
+        )
+
+        const targetMember = batchSubject.type === 'member' ? batchSubject.senderId : undefined
+        if (access.version !== this.deps.store.getSettingsVersion(ctx.accountKey)) {
+          access = this.messageAccess(ctx.accountKey, request.conversationKey)
+        }
+        let policy = access.forTarget(targetMember)
+        const { allowSlang, permits } = policy
+        // 旧检查点可能把已撤回授权的消息和普通上下文合在一个单元，连同证据一起重建。
+        const currentUnits = pending.units.flatMap((unit) => {
+          const messages = unit.sourceMessages.filter(permits)
+          if (!messages.length) return []
+          if (messages.length === unit.sourceMessages.length) return permits(unit) ? [unit] : []
+          return runLocalRefinementPipeline({
+            messages,
+            existingEntries: [],
+            existingStates: new Map(),
+            strategy: 'full',
+            smartSelectBudget: messages.length,
+            startMs: preflight.startMs,
+            endMs: preflight.endMs
+          }).selectedUnits.filter(permits)
+        })
+        const removed = pending.units.length - currentUnits.length
+        plannedMessages -= removed
+        diagnostics.submittedToAiCount -= removed
+        if (!currentUnits.length) {
+          totalBatches--
+          continue
+        }
+        const currentTargetBatch = { ...pending, units: currentUnits }
         const batch = prepareExtractBatchFromUnits({
           subject: batchSubject,
           allowedKinds: currentTargetBatch.allowedKinds,
@@ -1742,8 +1831,8 @@ export class GroupMemoryExtractor {
           settingsVersion: 1,
           allowedKinds: currentTargetBatch.allowedKinds,
           limit: batch.limit,
-          messageKeys: batch.messages.map(
-            (m) => `${m.source.anchorMessageId}:${m.source.sourceFingerprint}`
+          messageKeys: currentUnits.flatMap((unit) =>
+            unit.sourceMessages.map((m) => `${m.anchorMessageId}:${m.sourceFingerprint}`)
           )
         })
 
@@ -1762,29 +1851,6 @@ export class GroupMemoryExtractor {
           continue
         }
 
-        const targetPrefix =
-          scopeMode === 'comprehensive' ? `[${currentTargetBatch.targetDisplayName}] ` : ''
-        emit(
-          'extracting',
-          `${targetPrefix}正在提炼第 ${(prior?.processedBatches ?? 0) + processedBatches + 1} / ${Math.max(prior?.totalBatches ?? 0, (prior?.processedBatches ?? 0) + totalBatches)} 批消息…`
-        )
-
-        const currentSettings = this.deps.store.getEffectiveSettings(
-          ctx.accountKey,
-          request.conversationKey,
-          batchSubject.type === 'member' ? batchSubject.senderId : undefined
-        )
-        const allowSlang = currentSettings.atlas?.slang === true
-        if (
-          !currentSettings.canExtract ||
-          currentUnits.some(
-            (u) => inappropriate.test(u.text) || (!allowSlang && slangPattern.test(u.text))
-          )
-        ) {
-          failedBatches.push(currentTargetBatch)
-          fatalError = '话题授权已变更，请重新预检'
-          break
-        }
         const systemPrompt =
           buildExtractSystemPrompt(batchSubject.type) +
           ' 保留有辨识度的追问、称呼、口头禅，原话用「」逐字引用，玩笑须注明群聊语境。' +
@@ -1792,9 +1858,13 @@ export class GroupMemoryExtractor {
             ? '成年人群聊允许非露骨地概括黑话、BDSM 讨论与本人明确偏好，禁止据此推断性取向、性生活、关系或人格。'
             : '跳过成人话题。')
         const userPayload = buildExtractUserPayload(batch)
-        let attempt = 0
         let response: Awaited<ReturnType<GroupMemoryAIAdapter['chat']>> | null = null
         while (attempt <= maxRetries) {
+          if (access.version !== this.deps.store.getSettingsVersion(ctx.accountKey)) {
+            retriesUsed = attempt
+            queue.unshift(currentTargetBatch)
+            continue batches
+          }
           try {
             response = await metered.chat({
               messages: [
@@ -1853,6 +1923,23 @@ export class GroupMemoryExtractor {
             createdEntryIds,
             diagnostics
           })
+        }
+
+        if (
+          response?.success &&
+          access.version !== this.deps.store.getSettingsVersion(ctx.accountKey)
+        ) {
+          access = this.messageAccess(ctx.accountKey, request.conversationKey)
+          policy = access.forTarget(targetMember)
+          if (
+            currentUnits.some((u) => !policy.permits(u) || !u.sourceMessages.every(policy.permits))
+          ) {
+            // 已发出的请求保留实际费用，丢弃失去授权的返回，不自动重复扣费。
+            queue.unshift(currentTargetBatch)
+            pausedByUser = true
+            autoProtectedPauseReason = '话题授权已更改，继续时将重新筛选本批消息'
+            break
+          }
         }
 
         // 1) 上下文超限：自动对半拆小批次重试
@@ -1970,7 +2057,8 @@ export class GroupMemoryExtractor {
           diagnostics.duplicateCount += reducedInBatch.duplicateCount
 
           for (const item of reducedInBatch.merged) {
-            if (item.localOnly && !allowSlang) continue
+            if (item.localOnly && !item.evidence.every((ev) => policy.permitsSlang(ev.senderId)))
+              continue
             const outcome = this.deps.store.upsertExtractedEntry({
               localOnly: item.localOnly,
               scope: batchScope,

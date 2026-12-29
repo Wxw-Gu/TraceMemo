@@ -38,6 +38,7 @@ export interface AtlasDocument {
   from: number
   to: number
   style: string
+  density?: AtlasOptions['density']
   generatedAt: number
   private: boolean
 }

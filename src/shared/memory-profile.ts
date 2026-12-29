@@ -44,6 +44,7 @@ export interface MemoryProfile {
   impression: string
   sources: string[]
   tags: string[]
+  localTags?: string[]
   cards: ProfileCard[]
   manual?: string
   favorite?: boolean
@@ -72,6 +73,11 @@ export interface ProfileResult {
   destination?: string
   digest?: string
 }
+export function profileTagKey(tag: string): string {
+  const key = tag.toLowerCase().replace(/\s+/g, '')
+  return /^(?:拍照|摄影|人像摄影)$/.test(key) ? '摄影' : key
+}
+
 export function cleanAliases(
   value: string,
   self?: string,

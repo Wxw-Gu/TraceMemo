@@ -217,7 +217,8 @@ export class GroupMemoryService {
       now,
       stored,
       settings.atlas,
-      this.store.listTags(scope)
+      this.store.listTags(scope),
+      this.store
     )
     const dest = this.ai.describeDestination(settings.extractProvider)
     const digest = JSON.stringify([
@@ -607,7 +608,15 @@ export class GroupMemoryService {
     const stored = this.store
       .profiles(accountKey, conversationKey)
       .get(buildSubjectKey(subject).subjectId)
-    const { profile } = profilePlan(entries, scope, nowMs, stored, settings.effective.atlas, tags)
+    const { profile } = profilePlan(
+      entries,
+      scope,
+      nowMs,
+      stored,
+      settings.effective.atlas,
+      tags,
+      this.store
+    )
     const impression =
       profile.manual || profile.impression
         ? {

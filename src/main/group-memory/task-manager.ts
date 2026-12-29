@@ -678,17 +678,11 @@ export class GroupMemoryTaskManager {
           rt.failedBatches = snap.failedBatches
           rt.task.failedBatchCount = snap.failedBatches.length
           rt.task.processedBatches = prior.processedBatches + snap.processedBatches
-          rt.task.totalBatches = Math.max(
-            rt.task.totalBatches,
-            prior.processedBatches + snap.totalBatches + held.length
-          )
+          rt.task.totalBatches = prior.processedBatches + snap.totalBatches + held.length
           rt.task.analyzedMessages = prevAnalyzedBase + snap.analyzedMessages
-          rt.task.plannedMessages = Math.max(
-            rt.task.plannedMessages,
-            prevAnalyzedBase + snap.plannedMessages
-          )
-          rt.task.remainingMessages =
-            snap.remainingMessages + held.reduce((n, b) => n + b.units.length, 0)
+          const heldMessages = held.reduce((n, b) => n + b.units.length, 0)
+          rt.task.plannedMessages = prevAnalyzedBase + snap.plannedMessages + heldMessages
+          rt.task.remainingMessages = snap.remainingMessages + heldMessages
           rt.task.createdCount = prevCreatedBase + snap.createdCount
           rt.task.updatedCount = prevUpdatedBase + snap.updatedCount
           rt.task.evolvedCount = prevEvolvedBase + snap.evolvedCount
