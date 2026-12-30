@@ -266,9 +266,16 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
    * 恰恰是最需要能被搜到的内容之一。
    */
   const groupExitEvents = useGroupExitEvents(contact)
+  const includeEarlierGroupExits =
+    Boolean(contentFilter?.trim()) || messageHistoryStatus === 'end'
   const allMessages = React.useMemo(
-    () => (groupExitEvents.length ? mergeGroupExitEvents(messages, groupExitEvents) : messages),
-    [messages, groupExitEvents]
+    () =>
+      groupExitEvents.length
+        ? mergeGroupExitEvents(messages, groupExitEvents, {
+            includeBeforeEarliest: includeEarlierGroupExits
+          })
+        : messages,
+    [messages, groupExitEvents, includeEarlierGroupExits]
   )
 
   const filteredMessages = React.useMemo(() => {

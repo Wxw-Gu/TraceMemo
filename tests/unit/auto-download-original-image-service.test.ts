@@ -381,4 +381,85 @@ describe('AutoDownloadOriginalImageService', () => {
     expect(status.downloadedCount).toBe(2)
     expect(status.failedCount).toBe(0)
   })
+
+  it('gates auto-download file behind send capability and downloads matching file appmsg messages', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tracememo-auto-dl-file-'))
+    const { service, store } = await createServiceInDir(dir)
+    let ready = false
+    const downloadFileForMessage = vi.fn(async (msg: NormalizedIncomingMessage) => ({
+      result: {
+        success: true,
+        filePath: '/tmp/fixture-downloads/01234567_report.pdf',
+        fileName: 'report.pdf',
+        fileSize: 2048,
+        verification: 'md5_verified',
+        source: 'downloaded' as const
+      },
+      event: {
+        sessionId: msg.sessionId,
+        localId: Number(msg.localId),
+        filePath: '/tmp/fixture-downloads/01234567_report.pdf',
+        fileName: 'report.pdf',
+        fileSize: 2048,
+        source: 'downloaded' as const
+      }
+    }))
+    const onFileDownloaded = vi.fn()
+    service.bind({
+      getSendCapability: async () => makeCapability(ready),
+      resolveConversationId: (sid) => `md5_${sid}`,
+      downloadForMessage: vi.fn(),
+      downloadFileForMessage,
+      onFileDownloaded
+    })
+
+    const blockedRes = await service.setFileEnabled(true)
+    expect(blockedRes.success).toBe(false)
+    expect(blockedRes.errorCode).toBe('SEND_CAPABILITY_REQUIRED')
+    expect(store.loadSettings().autoDownloadFile).toBe(false)
+
+    ready = true
+    const okRes = await service.setFileEnabled(true)
+    expect(okRes.success).toBe(true)
+    expect(okRes.status.effectiveFileEnabled).toBe(true)
+
+    await service.setScope({ mode: 'selected', conversationIds: ['md5_group_ok@chatroom'] })
+
+    service.handleIncomingMessage(
+      makeImageMessage({
+        sessionId: 'group_skip@chatroom',
+        localId: '5001',
+        messageType: 49,
+        isGroup: true,
+        content: '<msg><appmsg><type>6</type><title>skip.pdf</title></appmsg></msg>'
+      })
+    )
+    service.handleIncomingMessage(
+      makeImageMessage({
+        sessionId: 'group_ok@chatroom',
+        localId: '5002',
+        messageType: 49,
+        isGroup: true,
+        content: '<msg><appmsg><type>5</type><title>link.html</title></appmsg></msg>'
+      })
+    )
+    service.handleIncomingMessage(
+      makeImageMessage({
+        sessionId: 'group_ok@chatroom',
+        localId: '5003',
+        messageType: 49,
+        isGroup: true,
+        content: '<msg><appmsg><type>6</type><title>report.pdf</title></appmsg></msg>'
+      })
+    )
+
+    await vi.waitFor(() => {
+      expect(downloadFileForMessage).toHaveBeenCalledTimes(1)
+      expect(onFileDownloaded).toHaveBeenCalledTimes(1)
+    })
+
+    const status = await service.getStatus()
+    expect(status.fileDownloadedCount).toBe(1)
+    expect(status.failedCount).toBe(0)
+  })
 })

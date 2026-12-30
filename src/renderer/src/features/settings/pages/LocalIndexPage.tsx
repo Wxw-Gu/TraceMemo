@@ -22,24 +22,28 @@ interface LocalIndexPageProps {
  */
 export function LocalIndexPage({ onNotice, dbReady }: LocalIndexPageProps): React.ReactElement {
   return (
-    <div className="local-index-page">
-      <header className="local-index-head">
-        <h2>本地索引</h2>
-        <p>
-          TraceMemo 的搜索、问问微信和图片文字识别依赖本地索引。
-          所有索引数据仅保存在本机，可随时从微信原始数据重新建立。
-        </p>
-      </header>
-      <div className="local-index-cards">
-        {/*
-          存储位置只对 Windows 开放：Issue #86 要解决的是 C 盘空间不足，
-          macOS 的索引本来就在用户目录里，没有这个问题。
-          隐藏只是第一层，主进程同样会拒绝相关 IPC（见 index.ts 的 INDEX_STORAGE_SUPPORTED）。
-        */}
-        {isWindows && <IndexStorageCard onNotice={onNotice} />}
-        <KnowledgeIndexCard dbReady={dbReady} onNotice={onNotice} />
-        <KnowledgeScopeCard dbReady={dbReady} onNotice={onNotice} />
-        <ImageTextIndexSummary dbReady={dbReady} onNotice={onNotice} />
+    <div className="settings-page">
+      <div className="settings-page-scroll">
+        <div className="local-index-page">
+          <header className="local-index-head">
+            <h2>本地索引</h2>
+            <p>
+              TraceMemo 的搜索、问问微信和图片文字识别依赖本地索引。
+              所有索引数据仅保存在本机，可随时从微信原始数据重新建立。
+            </p>
+          </header>
+          <div className="local-index-cards">
+            {/*
+              存储位置只对 Windows 开放：Issue #86 要解决的是 C 盘空间不足，
+              macOS 的索引本来就在用户目录里，没有这个问题。
+              隐藏只是第一层，主进程同样会拒绝相关 IPC（见 index.ts 的 INDEX_STORAGE_SUPPORTED）。
+            */}
+            {isWindows && <IndexStorageCard onNotice={onNotice} />}
+            <KnowledgeIndexCard dbReady={dbReady} onNotice={onNotice} />
+            <KnowledgeScopeCard dbReady={dbReady} onNotice={onNotice} />
+            <ImageTextIndexSummary dbReady={dbReady} onNotice={onNotice} />
+          </div>
+        </div>
       </div>
     </div>
   )

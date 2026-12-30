@@ -726,7 +726,6 @@ const buildThemeCss = (themeId: ReportV2ThemeId): string => {
 
 export interface RenderReportV2Options {
   themeId?: ReportV2ThemeId
-  showRepoUrlInFooter?: boolean
 }
 
 export const getReportV2ThemeDefinition = (themeId?: string): ReportV2ThemeDefinition =>
@@ -738,11 +737,6 @@ export const renderReportDocumentV2Html = (
   options: RenderReportV2Options = {}
 ): string => {
   const theme = getReportV2ThemeDefinition(options.themeId || doc.meta.generationConfig.themeId)
-  const showRepoUrl =
-    typeof options.showRepoUrlInFooter === 'boolean'
-      ? options.showRepoUrlInFooter
-      : doc.meta.generationConfig.showRepoUrlInFooter !== false
-
   const densityLabel =
     doc.meta.generationConfig.density === 'concise'
       ? '简洁'
@@ -824,11 +818,7 @@ export const renderReportDocumentV2Html = (
     <footer class="host-footer" data-host-brand="footer">
       <div class="footer-brand">
         <strong>Powered by TraceMemo</strong>
-        ${
-          showRepoUrl
-            ? `<a class="footer-repo" href="${TRACEMEMO_REPO_URL}" target="_blank" rel="noopener noreferrer">${TRACEMEMO_REPO_LABEL}</a>`
-            : ''
-        }
+        <a class="footer-repo" href="${TRACEMEMO_REPO_URL}" target="_blank" rel="noopener noreferrer">${TRACEMEMO_REPO_LABEL}</a>
       </div>
       <div class="footer-meta">${escapeHtml(doc.meta.footerNote)} · 主题：${escapeHtml(theme.name)} · 协议 v2</div>
     </footer>

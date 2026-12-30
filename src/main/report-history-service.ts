@@ -375,7 +375,6 @@ export async function deleteGeneratedReport(
 export async function updateGeneratedReportThemeV2(request: {
   reportId: string
   themeId: ReportV2ThemeId
-  showRepoUrlInFooter?: boolean
 }): Promise<UpdateGeneratedReportTemplateResult> {
   try {
     const jsonFiles = await walkJsonFiles(getReportsRoot())
@@ -403,18 +402,12 @@ export async function updateGeneratedReportThemeV2(request: {
             ...baseDoc.meta,
             generationConfig: {
               ...baseDoc.meta.generationConfig,
-              themeId: request.themeId,
-              ...(typeof request.showRepoUrlInFooter === 'boolean'
-                ? { showRepoUrlInFooter: request.showRepoUrlInFooter }
-                : {})
+              themeId: request.themeId
             }
           }
         }
 
-        const exported = await exportReportDocumentV2(nextDoc, {
-          themeId: request.themeId,
-          showRepoUrlInFooter: nextDoc.meta.generationConfig.showRepoUrlInFooter
-        })
+        const exported = await exportReportDocumentV2(nextDoc)
         if (!exported.success || !exported.htmlPath || !exported.pngPath) {
           return { success: false, error: exported.error || 'V2 主题重渲染失败' }
         }

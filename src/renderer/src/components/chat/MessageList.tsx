@@ -1,7 +1,11 @@
 import React from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Contact, Message } from '../../../../shared/types'
+import { isGroupExitEventMessage } from '../../../../shared/group-exit-event-message'
 import { MessageGroup } from './MessageGroup'
+
+const TOP_HARD_THRESHOLD_PX = 48
+const TOP_PREFETCH_THRESHOLD_PX = 240
 import type { ImageClickHandler } from '../ImageBubble'
 import { buildMessageGroups } from './messageGrouping'
 import { resolveMessageJumpTarget } from './messageJump'
@@ -50,7 +54,13 @@ export function MessageList({
   const groups = React.useMemo(() => buildMessageGroups(messages), [messages])
   const groupsRef = React.useRef(groups)
   const loadingOlderRef = React.useRef(false)
+  const lastScrollTopRef = React.useRef(0)
   groupsRef.current = groups
+
+  React.useEffect(() => {
+    lastScrollTopRef.current = 0
+    loadingOlderRef.current = false
+  }, [contact.md5])
   const virtualizer = useVirtualizer({
     count: groups.length,
     getScrollElement: () => listRef.current,
@@ -75,10 +85,20 @@ export function MessageList({
   const handleScroll = (event: React.UIEvent<HTMLDivElement>): void => {
     onScroll(event)
     const scrollElement = event.currentTarget
+    const currentScrollTop = scrollElement.scrollTop
+    const previousRecordedScrollTop = lastScrollTopRef.current
+    lastScrollTopRef.current = currentScrollTop
+    const scrollingUp = currentScrollTop < previousRecordedScrollTop
+    const hasOverflow = scrollElement.scrollHeight > scrollElement.clientHeight + 16
+    const nearTop =
+      currentScrollTop < TOP_HARD_THRESHOLD_PX ||
+      (scrollingUp && hasOverflow && currentScrollTop < TOP_PREFETCH_THRESHOLD_PX)
+
     if (
       (jumpToTime !== undefined && jumpToTime !== null) ||
       (jumpToMessageId !== undefined && jumpToMessageId !== null) ||
-      scrollElement.scrollTop >= 48 ||
+      messageHistoryStatus === 'end' ||
+      !nearTop ||
       loadingOlderRef.current ||
       isLoadingMessages ||
       !onReachTop
@@ -88,9 +108,25 @@ export function MessageList({
 
     loadingOlderRef.current = true
     const previousGroupCount = groups.length
-    const previousScrollTop = scrollElement.scrollTop
+    const previousScrollTop = currentScrollTop
     const previousScrollHeight = scrollElement.scrollHeight
-    const anchorMessageId = groups[0]?.messages[0]?.id
+    const firstVisibleItem = virtualizer
+      .getVirtualItems()
+      .find((item) => item.end > previousScrollTop)
+    const visibleGroupIndex = firstVisibleItem ? firstVisibleItem.index : 0
+    let anchorGroupIndex = visibleGroupIndex
+    if (groups[anchorGroupIndex]?.messages.every((message) => isGroupExitEventMessage(message))) {
+      const realGroupIndex = groups.findIndex(
+        (group, idx) =>
+          idx >= visibleGroupIndex &&
+          group.messages.some((message) => !isGroupExitEventMessage(message))
+      )
+      if (realGroupIndex >= 0) anchorGroupIndex = realGroupIndex
+    }
+    const anchorMessage =
+      groups[anchorGroupIndex]?.messages.find((message) => !isGroupExitEventMessage(message)) ||
+      groups[anchorGroupIndex]?.messages[0]
+    const anchorMessageId = anchorMessage?.id
     void (async () => {
       try {
         await onReachTop()
@@ -102,21 +138,24 @@ export function MessageList({
         const anchorIndex = groupsRef.current.findIndex((group) =>
           group.messages.some((message) => message.id === anchorMessageId)
         )
-        if (anchorIndex <= 0) return
+        if (anchorIndex <= anchorGroupIndex) return
         virtualizer.measure()
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
         const addedHeight = scrollElement.scrollHeight - previousScrollHeight
         if (addedHeight > 0) {
-          scrollElement.scrollTop = previousScrollTop + addedHeight
+          const nextScrollTop = previousScrollTop + addedHeight
+          scrollElement.scrollTop = nextScrollTop
+          lastScrollTopRef.current = nextScrollTop
         } else {
           virtualizer.scrollToIndex(anchorIndex, { align: 'start' })
+          lastScrollTopRef.current = scrollElement.scrollTop
         }
 
-        // Variable-height groups can finish measuring one frame later. Preserve
-        // the same message anchor after that final measurement as well.
+        // 变高消息组可能晚一帧完成测量，补一次锚点校验防止跳回顶部。
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
-        if (scrollElement.scrollTop < 48) {
+        if (scrollElement.scrollTop < TOP_HARD_THRESHOLD_PX) {
           virtualizer.scrollToIndex(anchorIndex, { align: 'start' })
+          lastScrollTopRef.current = scrollElement.scrollTop
         }
       } finally {
         window.setTimeout(() => {

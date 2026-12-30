@@ -262,4 +262,79 @@ describe('RichMessageBubble', () => {
     expect(open).toHaveBeenCalledWith('https://example.test/three', '_blank')
     open.mockRestore()
   })
+
+  it('downloads and opens a file attachment from ShareBubble', async () => {
+    const resolveFile = vi.fn().mockResolvedValue({ success: true, exists: false })
+    const downloadFile = vi.fn().mockResolvedValue({
+      success: true,
+      filePath: '/tmp/fixture-downloads/01234567_测试报告.md',
+      fileName: '测试报告.md',
+      fileSize: 13003,
+      md5: '0123456789abcdef0123456789abcdef',
+      byteIdentical: true,
+      verification: 'md5_verified',
+      source: 'downloaded'
+    })
+    const openLocalFile = vi.fn().mockResolvedValue({ success: true })
+    const revealLocalFile = vi.fn().mockResolvedValue({ success: true })
+    window.api = {
+      copyImage: vi.fn(),
+      resolveFile,
+      downloadFile,
+      openLocalFile,
+      revealLocalFile
+    } as unknown as typeof window.api
+
+    render(
+      <RichMessageBubble
+        contentData={{
+          type: 'share',
+          title: '测试报告.md',
+          url: '',
+          appname: '微信电脑版',
+          typeVal: '6',
+          fileExt: 'md',
+          fileSize: 13003,
+          fileMd5: '0123456789abcdef0123456789abcdef'
+        }}
+        sessionId="filehelper"
+        localId={1154}
+        createTime={1798429114}
+      />
+    )
+
+    await waitFor(() => expect(resolveFile).toHaveBeenCalledTimes(1))
+    expect(resolveFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'filehelper',
+        localId: 1154,
+        title: '测试报告.md',
+        fileSize: 13003,
+        fileMd5: '0123456789abcdef0123456789abcdef'
+      })
+    )
+
+    const dlBtn = await screen.findByRole('button', { name: '下载文件' })
+    await userEvent.click(dlBtn)
+
+    await waitFor(() => expect(downloadFile).toHaveBeenCalledTimes(1))
+    expect(downloadFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'filehelper',
+        localId: 1154,
+        title: '测试报告.md',
+        fileExt: 'md',
+        fileSize: 13003,
+        fileMd5: '0123456789abcdef0123456789abcdef',
+        forceDownload: true
+      })
+    )
+    expect(await screen.findByText('下载完成 · MD5 校验一致')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '打开文件' }))
+    expect(openLocalFile).toHaveBeenCalledWith('/tmp/fixture-downloads/01234567_测试报告.md')
+
+    await userEvent.click(screen.getByRole('button', { name: '在文件夹中显示' }))
+    expect(revealLocalFile).toHaveBeenCalledWith('/tmp/fixture-downloads/01234567_测试报告.md')
+  })
 })

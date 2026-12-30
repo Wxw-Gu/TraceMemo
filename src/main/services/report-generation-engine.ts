@@ -687,8 +687,7 @@ export class ReportGenerationEngine {
           textModelName: modelDisplayName,
           ...(visionDisplayName ? { visionModelName: visionDisplayName } : {}),
           segmentedAnalysis,
-          segmentCount,
-          showRepoUrlInFooter: effectiveConfig.showRepoUrlInFooter !== false
+          segmentCount
         }
 
         const assembleBase = {
@@ -764,10 +763,7 @@ export class ReportGenerationEngine {
         options.onProgress?.({ runId, stage: 'exportingReport', label: '导出 HTML 与 PNG' })
         const exported = await trackStage('导出 HTML 与 PNG', () => {
           if (protocolVersion === 2 && documentV2 && !this.deps.exportReport) {
-            return exportReportDocumentV2(documentV2, {
-              themeId: documentV2.meta.generationConfig.themeId,
-              showRepoUrlInFooter: documentV2.meta.generationConfig.showRepoUrlInFooter
-            })
+            return exportReportDocumentV2(documentV2)
           }
           const exportFn = this.deps.exportReport || exportGroupReport
           return exportFn({

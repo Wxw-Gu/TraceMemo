@@ -29,9 +29,12 @@ export interface Message {
   senderId?: string
   contentData?: ParsedContent
   media?: {
-    type: 'image'
+    type: 'image' | 'file'
     available: boolean
     url: string
+    fileName?: string
+    fileExt?: string
+    fileSize?: number
   }
   voiceDataUrl?: string
   voiceDuration?: number
@@ -96,6 +99,9 @@ type ShareContent = {
   url: string
   appname?: string
   typeVal?: string
+  fileExt?: string
+  fileSize?: number
+  fileMd5?: string
   articles?: ShareArticle[]
 }
 export type ForwardedMessageItem = {

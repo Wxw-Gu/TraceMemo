@@ -1,8 +1,9 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type {
+  GroupMemoryBackgroundTask,
   GroupMemoryDataChangedEvent,
   GroupMemoryPreflightProgress,
   GroupMemoryTaskNotification
@@ -38,11 +39,7 @@ function makeMsg(input: {
   }
 }
 
-async function waitUntil(
-  predicate: () => boolean,
-  timeoutMs = 6000,
-  stepMs = 15
-): Promise<void> {
+async function waitUntil(predicate: () => boolean, timeoutMs = 6000, stepMs = 15): Promise<void> {
   const started = Date.now()
   while (!predicate()) {
     if (Date.now() - started > timeoutMs) {
@@ -142,8 +139,7 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
           }
           if (payload.mode === 'group') {
             // 模拟推理模型返回 <think>{干扰花括号}</think> + markdown 代码块 + memories 别名 + 中文分类 + 数字 ID
-            const groupMsgIdx =
-              payload.messages.findIndex((m) => m.text.includes('封版')) + 1 || 1
+            const groupMsgIdx = payload.messages.findIndex((m) => m.text.includes('封版')) + 1 || 1
             return {
               success: true,
               data: `<think>先分析群聊共识 {temp: 1}</think>\n\`\`\`json\n{"memories":[{"category":"群内约定","content":"每周五 16:00 代码封版。","ids":[${groupMsgIdx}],"tags":["周五封版"]},{"kind":"群内术语","text":"群内术语「发车」指开始灰度发布。","messageIds":"M${groupMsgIdx}"}]}\n\`\`\``,
@@ -276,9 +272,7 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
             const tail: FormattedMessage[] = []
             for (let i = totalGroupMsgs - 5; i < totalGroupMsgs; i += 1) {
               const isTarget = i % 20 === 0
-              const content = isTarget
-                ? `我最近第 ${i} 次在调试分布式缓存与架构优化`
-                : '好的收到'
+              const content = isTarget ? `我最近第 ${i} 次在调试分布式缓存与架构优化` : '好的收到'
               tail.push({
                 id: `msg-${i + 1}`,
                 localId: i + 1,
@@ -368,13 +362,15 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
     const firstColdMs = Date.now() - t0
     const readyTask = service.getBackgroundTask(attached1.taskId)!
 
-    await expect(service.startBackgroundExtractTask({
-      preflightTaskId: readyTask.taskId,
-      request: {
-        conversationKey: 'md5-huge',
-        subject: { type: 'member', senderId: 'wxid_other' }
-      }
-    })).rejects.toThrow('预检目标')
+    await expect(
+      service.startBackgroundExtractTask({
+        preflightTaskId: readyTask.taskId,
+        request: {
+          conversationKey: 'md5-huge',
+          subject: { type: 'member', senderId: 'wxid_other' }
+        }
+      })
+    ).rejects.toThrow('预检目标')
     expect(iteratePassCount).toBe(1)
     expect(windowReadCalls).toBe(0) // 0 次 N+1 窗口重扫！
     expect(readyTask.preflight?.scannedMessages).toBe(totalGroupMsgs)
@@ -394,13 +390,15 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
     const cachedWarmMs = Date.now() - tCache
 
     expect(cachedPreflight.fromCache).toBe(true)
-    await expect(service.startBackgroundExtractTask({
-      preflightTaskId: readyTask.taskId,
-      request: {
-        conversationKey: 'md5-huge',
-        subject: { type: 'member', senderId: 'wxid_other' }
-      }
-    })).rejects.toThrow('预检目标')
+    await expect(
+      service.startBackgroundExtractTask({
+        preflightTaskId: readyTask.taskId,
+        request: {
+          conversationKey: 'md5-huge',
+          subject: { type: 'member', senderId: 'wxid_other' }
+        }
+      })
+    ).rejects.toThrow('预检目标')
     expect(iteratePassCount).toBe(1) // 依然只有 1 次全量扫描！
     expect(cachedPreflight.selectedForAiCount).toBe(120)
     // eslint-disable-next-line no-console
@@ -572,9 +570,7 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
       }
     })
 
-    await waitUntil(
-      () => svc1.getBackgroundTask(limitedTask.taskId)?.status === 'budget_exhausted'
-    )
+    await waitUntil(() => svc1.getBackgroundTask(limitedTask.taskId)?.status === 'budget_exhausted')
     const pausedSnap = svc1.getBackgroundTask(limitedTask.taskId)!
     expect(pausedSnap.callsUsed).toBe(1)
     expect(pausedSnap.remainingMessages).toBeGreaterThan(0)
@@ -716,7 +712,8 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
             messages: Array<{ id: string; text: string }>
           }
           if (payload.mode === 'group') {
-            const hit = payload.messages.find((m) => m.text.includes('每周二')) || payload.messages[0]
+            const hit =
+              payload.messages.find((m) => m.text.includes('每周二')) || payload.messages[0]
             return {
               success: true,
               data: JSON.stringify({
@@ -949,9 +946,7 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
         override: { strategy: 'smart' }
       }
     })
-    await waitUntil(
-      () => service.getBackgroundTask(tEmpty.taskId)?.status === 'completed_empty'
-    )
+    await waitUntil(() => service.getBackgroundTask(tEmpty.taskId)?.status === 'completed_empty')
     expect(service.getBackgroundTask(tEmpty.taskId)?.error).toBeUndefined()
 
     const repaired = service.repairZeroOutputHistory({
@@ -1083,7 +1078,10 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
       subject: { type: 'member' as const, senderId: 'wxid_speaker_b' }
     }
     const plan = await service.startOrAttachPreflightTask(request)
-    const started = await service.startBackgroundExtractTask({ request, preflightTaskId: plan.taskId })
+    const started = await service.startBackgroundExtractTask({
+      request,
+      preflightTaskId: plan.taskId
+    })
     expect(started.taskId).toBe(plan.taskId)
     await waitUntil(() => service.getBackgroundTask(started.taskId)?.status === 'completed')
 
@@ -1115,5 +1113,419 @@ describe('群记忆紧急修复与架构升级：21 项专项回归测试', () =
     expect(memberB?.pendingCount).toBe(2)
 
     service.close()
+  })
+})
+
+it.each(['limit', 'pause', 'tokens', 'retry', 'summary', 'shutdown'])(
+  '累计预算与断点 %s',
+  async (mode) => {
+    const n = mode === 'limit' ? 55 : mode === 'pause' ? 6 : 1
+    const dir = mkdtempSync(join(tmpdir(), 'gm-meter-'))
+    const db = join(dir, 'gm.sqlite')
+    const now = Date.now()
+    const messages = Array.from({ length: n }, (_, i) =>
+      makeMsg({
+        id: String(100 + i),
+        localId: i + 100,
+        senderId: 'wxid_m',
+        name: '张三',
+        sentAtMs: now - (n - i) * 3600000,
+        text: '我负责第' + i + '号工程的后端开发和数据库维护。'
+      })
+    )
+    const conversationKey = 'group'
+    let calls = 0,
+      scans = 0
+    let release = () => {}
+    const waiting = new Promise<void>((r) => {
+      release = r
+    })
+    const build = () =>
+      new GroupMemoryService({
+        store: new GroupMemoryStore(db),
+        identity: new GroupMemoryIdentityGuard({
+          resolveCurrentAccount: () => ({ accountKey: 'wxid_a' }),
+          resolveConversationRoomId: () => 'room@chatroom',
+          resolveConversationDisplayName: () => '测试群'
+        }),
+        reader: {
+          getCurrentMembers: async () => [
+            { senderId: 'wxid_m', displayName: '张三', groupNickname: '', avatar: '' }
+          ],
+          getMemberStats: async () => null,
+          async *iterateConversationPages() {
+            scans++
+            yield { messages, failedStores: [] }
+          },
+          readMessagesInWindow: async () => messages
+        },
+        ai: {
+          describeDestination: () => ({
+            configured: true,
+            isLocal: true,
+            willSendExternal: false,
+            providerName: 'mock',
+            modelName: 'mock'
+          }),
+          async chat({ messages: prompt }) {
+            calls++
+            if (mode === 'shutdown' && calls === 1) await waiting
+            if (mode === 'pause' && calls === 2) svc.pauseBackgroundTask(id)
+            if (mode === 'retry' && calls === 1) return { success: false, error: 'timeout' }
+            const payload = JSON.parse(prompt[1].content)
+            const result = payload.clusters
+              ? { impression: '负责后端开发。', sources: [0] }
+              : {
+                  items: [
+                    {
+                      kind: 'skill',
+                      summary: payload.messages[0].text,
+                      evidence: [payload.messages[0].id]
+                    }
+                  ]
+                }
+            return { success: true, data: JSON.stringify(result), usage: { total: 620 } }
+          }
+        },
+        now: () => now
+      })
+    let svc = build(),
+      id = ''
+    try {
+      svc.saveSettings({ scopeType: 'group', conversationKey, patch: { enabled: true } })
+      const original = svc.extractor.compilePlan.bind(svc.extractor)
+      vi.spyOn(svc.extractor, 'compilePlan').mockImplementation(async (...args) => {
+        const plan = await original(...args)
+        plan.targetBatches = plan.targetBatches.flatMap((b) =>
+          b.units.map((u) => ({ ...b, batchId: u.unitId, units: [u] }))
+        )
+        expect(plan.targetBatches).toHaveLength(n)
+        return plan
+      })
+      const task = await svc.startBackgroundExtractTask({
+        request: {
+          conversationKey,
+          subject: { type: 'member', senderId: 'wxid_m' },
+          summarize: mode === 'summary',
+          override: {
+            strategy: 'full',
+            taskBudget: {
+              requestIntervalMs: 0,
+              maxRetriesPerBatch: 1,
+              maxAiCalls: mode === 'limit' ? 2 : mode === 'summary' || mode === 'retry' ? 1 : 10,
+              maxTotalTokens: mode === 'tokens' ? 10 : null
+            }
+          }
+        }
+      })
+      id = task.taskId
+      const read = () => svc.getBackgroundTask(id)!
+      if (mode === 'shutdown') {
+        await waitUntil(() => calls === 1)
+        const reserved = read().tokensUsed
+        expect(reserved).toBeGreaterThan(0)
+        svc.close()
+        svc = build()
+        release()
+        expect(read()).toMatchObject({ status: 'interrupted', callsUsed: 1, tokensUsed: reserved })
+        await svc.resumeBackgroundTask({ taskId: id })
+        await waitUntil(() => read().status === 'completed')
+        expect(read()).toMatchObject({
+          processedBatches: 1,
+          callsUsed: 2,
+          tokensUsed: reserved + 620,
+          diagnostics: { unknownCalls: 1, measuredTokens: 620, estimatedTokens: reserved }
+        })
+        return
+      }
+      await waitUntil(() => read().status === (mode === 'pause' ? 'paused' : 'budget_exhausted'))
+      expect(calls).toBe(mode === 'tokens' ? 0 : mode === 'limit' || mode === 'pause' ? 2 : 1)
+      if (mode === 'summary') expect(read().diagnostics.summaries).toHaveLength(1)
+      const previousScans = scans
+      svc.close()
+      svc = build()
+      await svc.resumeBackgroundTask({
+        taskId: id,
+        additionalAiCalls: mode === 'limit' ? 50 : mode === 'pause' ? 0 : 1,
+        additionalTokens: mode === 'tokens' ? 5000 : 0
+      })
+      if (mode === 'limit') {
+        await waitUntil(() => read().status === 'budget_exhausted')
+        expect(read()).toMatchObject({
+          callsUsed: 52,
+          remainingMessages: 3,
+          processedBatches: 52,
+          totalBatches: 55
+        })
+        expect(calls).toBe(52)
+        await svc.resumeBackgroundTask({ taskId: id, additionalAiCalls: 3 })
+      }
+      await waitUntil(() => read().status === 'completed')
+      expect(scans).toBe(previousScans)
+      expect(calls).toBe(n + Number(mode === 'summary' || mode === 'retry'))
+      expect(read()).toMatchObject({
+        callsUsed: calls,
+        processedBatches: n,
+        totalBatches: n,
+        analyzedMessages: n,
+        plannedMessages: n,
+        remainingMessages: 0,
+        tokensUsed: mode === 'retry' ? expect.any(Number) : 620 * calls
+      })
+      if (mode === 'retry') expect(read().diagnostics.unknownCalls).toBe(1)
+      if (mode === 'pause') {
+        const req = {
+          conversationKey,
+          subject: { type: 'member' as const, senderId: 'wxid_m' },
+          override: { strategy: 'full' as const }
+        }
+        expect((await svc.extractor.compilePlan(req)).targetBatches).toHaveLength(0)
+        messages[1] = makeMsg({
+          id: '101',
+          localId: 101,
+          senderId: 'wxid_m',
+          name: '张三',
+          sentAtMs: now - 5 * 3600000,
+          text: '我现在负责新版本的离线存储和索引开发。'
+        })
+        const changed = await svc.extractor.compilePlan(req)
+        expect(changed.targetBatches.flatMap((b) => b.units)).toHaveLength(1)
+      }
+    } finally {
+      svc.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+)
+
+describe('成员话题授权', () => {
+  const accountKey = 'wxid_account'
+  const conversationKey = 'fixture-group'
+  const senderId = 'wxid_member_a'
+  const request = {
+    conversationKey,
+    subject: { type: 'group' as const },
+    override: {
+      strategy: 'full' as const,
+      taskBudget: { requestIntervalMs: 0, maxRetriesPerBatch: 1 }
+    }
+  }
+  const privateText = '成员甲讨论 BDSM 的群内用语。'
+  const allowedText = '我正在研究人像摄影的布光。'
+  const otherText = '成员乙分享了成人黑话的出处。'
+
+  function fixture(
+    db: string,
+    prompts: string[],
+    onCall?: () => void
+  ): {
+    service: GroupMemoryService
+    restrict(): void
+    states(): string[]
+  } {
+    const store = new GroupMemoryStore(db)
+    const now = Date.now()
+    const messages = [otherText, privateText, allowedText, '群里的成人话题讨论结束了。'].map(
+      (text, i) =>
+        makeMsg({
+          id: 'msg-' + i,
+          localId: i + 1,
+          senderId: i ? senderId : 'wxid_member_b',
+          name: i ? '张三' : '李四',
+          sentAtMs: now - [900, 600, 590, 200][i] * 1000,
+          text
+        })
+    )
+    const service = new GroupMemoryService({
+      store,
+      identity: new GroupMemoryIdentityGuard({
+        resolveCurrentAccount: () => ({ accountKey }),
+        resolveConversationRoomId: () => 'fixture@chatroom',
+        resolveConversationDisplayName: () => '产品测试群'
+      }),
+      reader: {
+        getCurrentMembers: async () => [],
+        getMemberStats: async () => null,
+        async *iterateConversationPages() {
+          yield { messages, failedStores: [] }
+        },
+        readMessagesInWindow: async () => messages
+      },
+      ai: {
+        describeDestination: () => ({
+          configured: true,
+          isLocal: true,
+          willSendExternal: false,
+          providerName: 'mock',
+          modelName: 'mock'
+        }),
+        async chat({ messages }) {
+          prompts.push(messages[1].content)
+          onCall?.()
+          return { success: true, data: '{"items":[]}', usage: { total: 30 } }
+        }
+      },
+      now: () => now
+    })
+    const restrict = (): void => {
+      service.saveSettings({
+        scopeType: 'member',
+        conversationKey,
+        senderId,
+        patch: { atlas: { slang: false } }
+      })
+    }
+    const states = (): string[] =>
+      [
+        ...store
+          .listMessageProcessStates({ accountKey, conversationKey, targetSubject: '__group__' })
+          .values()
+      ]
+        .filter((m) => m.senderId === senderId && m.status === 'analyzed')
+        .map((m) => m.messageId)
+    return { service, restrict, states }
+  }
+
+  it.each(['member', 'group', 'comprehensive'] as const)(
+    '群允许、成员关闭，%s 预检及请求按发言人分别过滤',
+    async (scopeMode) => {
+      const prompts: string[] = []
+      const { service, restrict } = fixture(':memory:', prompts)
+      try {
+        service.saveSettings({
+          scopeType: 'group',
+          conversationKey,
+          patch: { enabled: true, atlas: { slang: true } }
+        })
+        const req = {
+          ...request,
+          scopeMode,
+          subject: scopeMode === 'member' ? { type: 'member' as const, senderId } : request.subject,
+          override: {
+            ...request.override,
+            comprehensiveConfig: { minMessageCount: 1, includeGroupMemory: true }
+          }
+        }
+        const old = await service.extractor.compilePlan(req)
+        expect(JSON.stringify(old.preflight.previewCandidates)).toContain(privateText)
+        if (scopeMode !== 'comprehensive')
+          expect((await service.preflightExtract(req)).fromCache).toBe(true)
+        restrict()
+        const fresh = await service.preflightExtract(req)
+        expect(fresh.fromCache).toBe(false)
+        expect(JSON.stringify(fresh.previewCandidates)).not.toContain(privateText)
+        const result = await service.extractor.run(req, undefined, { precompiledPlan: old })
+        expect(result.status).toBe('completed')
+        expect(prompts.join('')).not.toContain(privateText)
+        expect(prompts.join('')).not.toContain('成人话题讨论')
+        expect(prompts.join('')).toContain(allowedText)
+        if (scopeMode !== 'member') expect(prompts[0]).toContain(otherText)
+        if (scopeMode === 'comprehensive') expect(prompts).toHaveLength(3)
+      } finally {
+        service.close()
+      }
+    }
+  )
+
+  it('公共提炼暂停后重启，重新检查合并单元中每条消息，保留可分析的部分', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gm-policy-'))
+    const db = join(dir, 'gm.sqlite')
+    const prompts: string[] = []
+    let id = ''
+    let h = fixture(db, prompts, () => h.service.pauseBackgroundTask(id))
+    try {
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { slang: true } }
+      })
+      const plan = await h.service.extractor.compilePlan(request)
+      expect(plan.targetBatches[0].units).toHaveLength(3)
+      plan.targetBatches = plan.targetBatches[0].units.map((u) => ({
+        ...plan.targetBatches[0],
+        batchId: u.unitId,
+        units: [u]
+      }))
+      vi.spyOn(h.service.extractor, 'compilePlan').mockResolvedValue(plan)
+      const preflight = await h.service.startOrAttachPreflightTask(request)
+      id = preflight.taskId
+      await h.service.startBackgroundExtractTask({ request, preflightTaskId: id })
+      const read = (): GroupMemoryBackgroundTask => h.service.getBackgroundTask(id)!
+      await waitUntil(() => read().status === 'paused')
+      h.restrict()
+      h.service.close()
+      h = fixture(db, prompts)
+      await h.service.resumeBackgroundTask({ taskId: id })
+      await waitUntil(() => read().status === 'completed_empty')
+      expect(prompts).toHaveLength(2)
+      expect(prompts[1]).not.toContain(privateText)
+      expect(prompts[1]).toContain(allowedText)
+      expect(h.states()).toEqual(['msg-2'])
+      expect(read()).toMatchObject({
+        processedBatches: 2,
+        totalBatches: 2,
+        callsUsed: 2,
+        analyzedMessages: 2,
+        plannedMessages: 2,
+        remainingMessages: 0,
+        tokensUsed: 60
+      })
+    } finally {
+      h.service.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('请求发出后变更授权时保留费用并暂停，用户恢复后只发送仍允许的消息', async () => {
+    const prompts: string[] = []
+    const h = fixture(':memory:', prompts, () => {
+      if (prompts.length === 1) h.restrict()
+    })
+    try {
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { slang: true } }
+      })
+      const { taskId } = await h.service.startBackgroundExtractTask({ request })
+      const read = (): GroupMemoryBackgroundTask => h.service.getBackgroundTask(taskId)!
+      await waitUntil(() => read().status === 'paused')
+      expect(read()).toMatchObject({ callsUsed: 1, tokensUsed: 30, analyzedMessages: 0 })
+      expect(h.states()).toEqual([])
+      await h.service.resumeBackgroundTask({ taskId })
+      await waitUntil(() => read().status === 'completed_empty')
+      expect(read()).toMatchObject({ callsUsed: 2, tokensUsed: 60, analyzedMessages: 2 })
+      expect(prompts[1]).not.toContain(privateText)
+      expect(prompts[1]).toContain(allowedText)
+      expect(h.states()).toEqual(['msg-2'])
+    } finally {
+      h.service.close()
+    }
+  })
+
+  it('首个请求超时后撤回成员授权，自动重试不复用旧请求正文', async () => {
+    const prompts: string[] = []
+    const h = fixture(':memory:', prompts, () => {
+      if (prompts.length === 1) {
+        h.restrict()
+        throw new Error('timeout')
+      }
+    })
+    try {
+      h.service.saveSettings({
+        scopeType: 'group',
+        conversationKey,
+        patch: { enabled: true, atlas: { slang: true } }
+      })
+      const result = await h.service.extractor.run(request)
+      expect(result.status).toBe('completed')
+      expect(prompts).toHaveLength(2)
+      expect(prompts[0]).toContain(privateText)
+      expect(prompts[1]).not.toContain(privateText)
+      expect(prompts[1]).toContain(allowedText)
+      expect(h.states()).toEqual(['msg-2'])
+    } finally {
+      h.service.close()
+    }
   })
 })

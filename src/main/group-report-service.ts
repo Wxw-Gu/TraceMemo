@@ -25,7 +25,7 @@ import {
   getReportV2ThemeDefinition,
   renderReportDocumentV2Html,
   type ReportDocumentV2,
-  type ReportV2ThemeId
+  type RenderReportV2Options
 } from '../shared/report-v2'
 
 const LEGACY_TEMPLATE_FILES: Record<string, string> = {
@@ -1164,7 +1164,7 @@ const collectV2AvatarNames = (doc: ReportDocumentV2): string[] => {
 
 export const exportReportDocumentV2 = async (
   doc: ReportDocumentV2,
-  options: { themeId?: ReportV2ThemeId; showRepoUrlInFooter?: boolean } = {}
+  options: RenderReportV2Options = {}
 ): Promise<GroupReportExportResult> => {
   try {
     const outputDir =
@@ -1203,10 +1203,7 @@ export const exportReportDocumentV2 = async (
     const pngPath = path.join(outputDir, `${baseName}.png`)
 
     const htmlStartedAt = new Date()
-    const html = renderReportDocumentV2Html(doc, {
-      themeId: theme.id,
-      showRepoUrlInFooter: options.showRepoUrlInFooter
-    })
+    const html = renderReportDocumentV2Html(doc, { themeId: theme.id })
     await fs.writeFile(htmlPath, html, 'utf8')
     const htmlEndedAt = new Date()
 

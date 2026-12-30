@@ -129,13 +129,18 @@ import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/imag
 import type {
   AutoDownloadOriginalImageScope,
   AutoDownloadOriginalImageStatus,
+  DownloadFileRequest,
+  DownloadFileResult,
   DownloadOriginalImageRequest,
   DownloadOriginalImageResult,
   DownloadVideoRequest,
   DownloadVideoResult,
+  FileDownloadedEvent,
   ImageMessageXmlRequest,
   ImageMessageXmlResult,
   OriginalImageDownloadedEvent,
+  ResolveFileRequest,
+  ResolveFileResult,
   SetAutoDownloadOriginalImageResult,
   VideoDownloadedEvent
 } from '../shared/image-message-xml'
@@ -214,6 +219,8 @@ const api = {
   revealAppLog: () => ipcRenderer.invoke('app-log:reveal'),
   getAppUpdateState: (): Promise<AppUpdateState> => ipcRenderer.invoke('app-update:getState'),
   checkAppUpdate: () => ipcRenderer.invoke('app-update:check'),
+  confirmAppUpdateStartup: () => ipcRenderer.send('app-update:ready'),
+  cancelAppUpdate: () => ipcRenderer.invoke('app-update:cancel'),
   downloadAppUpdate: () => ipcRenderer.invoke('app-update:download'),
   installAppUpdate: () => ipcRenderer.invoke('app-update:install'),
   openAppUpdateDownloadPage: () => ipcRenderer.invoke('app-update:openDownloadPage'),
@@ -286,6 +293,8 @@ const api = {
   getGroupSnapshot: (userMd5: string) => ipcRenderer.invoke('db:getGroupSnapshot', userMd5),
   getGroupMemberStats: (request: GroupMemberStatsQuery): Promise<GroupMemberStatsResult> =>
     ipcRenderer.invoke('group-stats:getMemberStats', request),
+  groupMemoryCard: (request: import('../shared/memory-atlas').FriendCardData) =>
+    ipcRenderer.invoke('group-memory:card', request),
   groupMemoryProfile: (request: import('../shared/memory-profile').ProfileAction) => ipcRenderer.invoke('group-memory:profile',request),
   groupMemoryGetOverview: (conversationKey: string): Promise<GroupMemoryOverview> =>
     ipcRenderer.invoke('group-memory:getOverview', conversationKey),
@@ -867,6 +876,9 @@ const api = {
   /** 切换自动下载视频开关（开启时主进程强校验发送能力）。 */
   setAutoDownloadVideo: (enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
     ipcRenderer.invoke('image:setAutoDownloadVideo', enabled),
+  /** 切换自动下载文件开关（开启时主进程强校验发送能力）。 */
+  setAutoDownloadFile: (enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
+    ipcRenderer.invoke('image:setAutoDownloadFile', enabled),
   /** 保存自动下载原图的群聊/联系人过滤范围。 */
   setAutoDownloadOriginalImageScope: (
     scope: AutoDownloadOriginalImageScope
@@ -888,9 +900,24 @@ const api = {
     ipcRenderer.on('video:downloaded', listener)
     return () => ipcRenderer.removeListener('video:downloaded', listener)
   },
+  /** 订阅后台自动下载文件完成事件，实时更新已渲染的文件气泡。 */
+  onFileDownloaded: (callback: (event: FileDownloadedEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: FileDownloadedEvent) =>
+      callback(payload)
+    ipcRenderer.on('file:downloaded', listener)
+    return () => ipcRenderer.removeListener('file:downloaded', listener)
+  },
   /** 触发微信进程下载聊天视频并刷新本地视频索引。 */
   downloadVideo: (request: DownloadVideoRequest): Promise<DownloadVideoResult> =>
     ipcRenderer.invoke('video:download', request),
+  resolveFile: (request: ResolveFileRequest): Promise<ResolveFileResult> =>
+    ipcRenderer.invoke('file:resolve', request),
+  downloadFile: (request: DownloadFileRequest): Promise<DownloadFileResult> =>
+    ipcRenderer.invoke('file:download', request),
+  openLocalFile: (filePath: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('file:open', filePath),
+  revealLocalFile: (filePath: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke('file:reveal', filePath),
   getVideo: (
     hashes: string[],
     options?: {
@@ -920,12 +947,10 @@ const api = {
   exportReportV2: (payload: {
     document: import('../shared/report-v2').ReportDocumentV2
     themeId?: import('../shared/report-v2').ReportV2ThemeId
-    showRepoUrlInFooter?: boolean
   }) => ipcRenderer.invoke('report:exportV2', payload),
   switchGeneratedReportThemeV2: (payload: {
     reportId: string
     themeId: import('../shared/report-v2').ReportV2ThemeId
-    showRepoUrlInFooter?: boolean
   }) => ipcRenderer.invoke('report:switchThemeV2', payload),
   onReportGenerationProgress: (callback: (progress: ReportEngineProgressEvent) => void) => {
     const listener = (_: Electron.IpcRendererEvent, progress: ReportEngineProgressEvent): void =>

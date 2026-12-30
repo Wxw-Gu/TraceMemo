@@ -7,6 +7,7 @@ import {
   type ProfileResult,
   type MemoryProfile
 } from '../../shared/memory-profile'
+import { slangPattern } from '../../shared/memory-atlas'
 import { profilePlan, organize, reassess, safeFact } from './profile'
 import path from 'node:path'
 import {
@@ -210,7 +211,15 @@ export class GroupMemoryService {
       nowMs: now,
       staleReviewDays: settings.staleReviewDays
     })
-    const plan = profilePlan(entries, scope, now, stored)
+    const plan = profilePlan(
+      entries,
+      scope,
+      now,
+      stored,
+      settings.atlas,
+      this.store.listTags(scope),
+      this.store
+    )
     const dest = this.ai.describeDestination(settings.extractProvider)
     const digest = JSON.stringify([
       plan.digest,
@@ -223,14 +232,15 @@ export class GroupMemoryService {
       generation
     ])
     const cost = formatEstimatedCostLabel({
-      inputTokens: Math.max(0, plan.tokens - 1200),
-      outputTokens: 1200,
+      inputTokens: Math.max(0, plan.tokens - plan.outputTokens),
+      outputTokens: plan.outputTokens,
       destination: dest
     })
     const info = {
       cost,
       count: entries.length,
       clusters: plan.clusters,
+      labels: plan.labels.length,
       tokens: plan.tokens,
       calls: plan.calls,
       digest,
@@ -255,7 +265,9 @@ export class GroupMemoryService {
           scope,
           now,
           () => this.identity.getCurrentContext()?.generation === generation,
-          plan.digest
+          plan.digest,
+          undefined,
+          this.extractor.quoteVerifier(accountKey, conversationKey)
         )
       }
     } finally {
@@ -292,6 +304,8 @@ export class GroupMemoryService {
         .filter(
           (e) =>
             e.review === 'confirmed' &&
+            !e.localOnly &&
+            !slangPattern.test(e.summary + (e.suggestedTag ?? '')) &&
             e.kind !== 'private_note' &&
             e.origin === 'extract' &&
             !e.isProposal &&
@@ -468,6 +482,7 @@ export class GroupMemoryService {
     }
 
     const members: GroupMemoryMemberSummary[] = []
+    const preferences = new Map<string, GroupMemorySettingsPatch['atlas']>()
 
     for (const item of directoryBySender.values()) {
       const counts = entryCounts.get(item.senderId) ?? { total: 0, pending: 0 }
@@ -477,6 +492,7 @@ export class GroupMemoryService {
         conversationKey,
         item.senderId
       )
+      preferences.set(item.senderId, memberSettings.atlas)
       members.push({
         senderId: item.senderId,
         displayName: item.displayName,
@@ -502,6 +518,7 @@ export class GroupMemoryService {
       const counts = entryCounts.get(sid) ?? { total: 0, pending: 0 }
       const isFormer = hasAuthoritativeRoster
       const memberSettings = this.store.getEffectiveSettings(accountKey, conversationKey, sid)
+      preferences.set(sid, memberSettings.atlas)
       members.push({
         senderId: sid,
         displayName: isFormer
@@ -524,14 +541,16 @@ export class GroupMemoryService {
     const profiles = this.store.profiles(accountKey, conversationKey)
     for (const member of members) {
       const stored = profiles.get(member.senderId)
-      if (!stored && !member.entryCount) continue
+      if (!stored && !member.entryCount && !member.tags.length) continue
       const subject = { type: 'member' as const, senderId: member.senderId }
       const scope = { accountKey, conversationKey, subject }
       const plan = profilePlan(
         entryCounts.get(member.senderId)?.entries ?? [],
         scope,
         nowMs,
-        stored
+        stored,
+        preferences.get(member.senderId),
+        member.tags
       )
       member.profile = { ...plan.profile, cards: [], sources: [] }
     }
@@ -589,7 +608,15 @@ export class GroupMemoryService {
     const stored = this.store
       .profiles(accountKey, conversationKey)
       .get(buildSubjectKey(subject).subjectId)
-    const { profile } = profilePlan(entries, scope, nowMs, stored)
+    const { profile } = profilePlan(
+      entries,
+      scope,
+      nowMs,
+      stored,
+      settings.effective.atlas,
+      tags,
+      this.store
+    )
     const impression =
       profile.manual || profile.impression
         ? {

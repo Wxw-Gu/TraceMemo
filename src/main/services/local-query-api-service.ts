@@ -262,13 +262,18 @@ function toQueryMessage(
   const content = message.contentData
   const attachment =
     kind === 'image' && content?.type === 'image'
-      ? { kind: 'image' as const }
+      ? { kind: 'image' as const, ...(message.media?.url ? { url: message.media.url } : {}) }
       : kind === 'video' && content?.type === 'video'
         ? { kind: 'video' as const, sizeBytes: content.byteLength }
         : kind === 'sticker' && content?.type === 'sticker'
           ? { kind: 'sticker' as const, url: content.url || content.thumbUrl }
           : kind === 'file'
-            ? { kind: 'file' as const, name: message.exportMediaName || (content?.type === 'share' ? content.title : undefined), url: content?.type === 'share' ? content.url : undefined }
+            ? {
+                kind: 'file' as const,
+                name: message.exportMediaName || (content?.type === 'share' ? content.title : undefined),
+                url: message.media?.url || (content?.type === 'share' ? content.url : undefined),
+                ...(content?.type === 'share' && content.fileSize ? { sizeBytes: content.fileSize } : {})
+              }
             : undefined
   const text = message.content?.trim() || message.voiceTranscript?.trim() || undefined
   const derived = kind === 'image' ? imageOcr : undefined

@@ -15,11 +15,7 @@ import {
   type GroupMemorySubject,
   type GroupMemoryTaskNotification
 } from '../../shared/group-memory'
-import type {
-  CompiledExtractionPlan,
-  GroupMemoryExtractor,
-  PlannedTargetBatch
-} from './extractor'
+import type { CompiledExtractionPlan, GroupMemoryExtractor, PlannedTargetBatch } from './extractor'
 import type { GroupMemoryIdentityGuard } from './identity'
 import type { GroupMemoryStore } from './store'
 
@@ -40,6 +36,7 @@ interface InMemoryTaskRuntime {
   failedBatches: PlannedTargetBatch[]
   preflightController?: AbortController
   preflightPromise?: Promise<GroupMemoryExtractPreflight>
+  retrySize?: number
   runPromise?: Promise<GroupMemoryExtractResult>
   lastEmitAtMs: number
 }
@@ -121,11 +118,7 @@ export class GroupMemoryTaskManager {
     }
   }
 
-  private emitNotification(
-    task: GroupMemoryBackgroundTask,
-    title: string,
-    message: string
-  ): void {
+  private emitNotification(task: GroupMemoryBackgroundTask, title: string, message: string): void {
     this.deps.onNotification?.({
       id: randomUUID(),
       taskId: task.taskId,
@@ -160,7 +153,10 @@ export class GroupMemoryTaskManager {
         this.deps.extractor.cancelTask(rt.task.taskId)
         rt.task.status = 'paused'
         rt.task.currentPhaseLabel = '已切换微信账号，原账号任务已暂停并保存断点'
-        rt.task.canResume = rt.pendingBatches.length > 0 || rt.failedBatches.length > 0
+        rt.task.canResume =
+          rt.pendingBatches.length > 0 ||
+          rt.failedBatches.length > 0 ||
+          !!rt.task.diagnostics.summaries?.length
         this.persistRuntime(rt)
       }
     }
@@ -182,7 +178,10 @@ export class GroupMemoryTaskManager {
         rt.task.status = 'interrupted'
         rt.task.currentPhaseLabel = '应用退出时已保存断点，重启后可继续'
         rt.task.updatedAtMs = now
-        rt.task.canResume = rt.pendingBatches.length > 0 || rt.failedBatches.length > 0
+        rt.task.canResume =
+          rt.pendingBatches.length > 0 ||
+          rt.failedBatches.length > 0 ||
+          !!rt.task.diagnostics.summaries?.length
         this.persistRuntime(rt)
       }
     }
@@ -377,10 +376,13 @@ export class GroupMemoryTaskManager {
           ? '已恢复本地预检缓存，确认后即可连续提炼'
           : '本地预检已完成，确认后即可连续提炼'
         rt.task.percent = 100
-        rt.task.totalBatches = plan.preflight.estimatedBatches
-        rt.task.plannedMessages = plan.preflight.selectedForAiCount
-        rt.task.remainingMessages = plan.preflight.selectedForAiCount
-        rt.task.unselectedHistoryMessages = plan.preflight.remainingUnanalyzedCount
+        rt.task.totalBatches = plan.targetBatches.length
+        rt.task.plannedMessages = plan.targetBatches.reduce((n, b) => n + b.units.length, 0)
+        rt.task.remainingMessages = rt.task.plannedMessages
+        rt.task.unselectedHistoryMessages = plan.deferredUnitsByTarget.reduce(
+          (n, g) => n + g.units.length,
+          0
+        )
         rt.task.maxCalls = plan.preflight.maxAiCallsPerRun
         rt.task.diagnostics.rawScannedCount = plan.preflight.scannedMessages
         rt.task.diagnostics.preliminaryFilteredCount = plan.preflight.memberTotalMessages
@@ -443,7 +445,8 @@ export class GroupMemoryTaskManager {
         target.conversationKey !== input.request.conversationKey ||
         target.scopeMode !== scopeMode ||
         target.subject.type !== input.request.subject.type ||
-        buildSubjectKey(target.subject).subjectId !== buildSubjectKey(input.request.subject).subjectId)
+        buildSubjectKey(target.subject).subjectId !==
+          buildSubjectKey(input.request.subject).subjectId)
     ) {
       throw new Error('预检目标与当前档案不一致，请重新预检')
     }
@@ -526,54 +529,17 @@ export class GroupMemoryTaskManager {
       return { ...rt.task }
     }
 
-    const batchesToRun = input.retryFailedOnly
-      ? [...rt.failedBatches]
-      : [...rt.failedBatches, ...rt.pendingBatches]
-
-    if (batchesToRun.length === 0) {
-      // 若持久化断点中没有保存批次对象，则自动走增量重编计划（已成功批次有 gm_runs 与 gm_scoped_message_states 保护，绝不重复扣费）
-      rt.compiledPlan = await this.deps.extractor.compilePlan(rt.request, {
-        taskId: rt.task.taskId
-      })
-      rt.pendingBatches = [...rt.compiledPlan.targetBatches]
-      rt.failedBatches = []
-    } else {
-      rt.pendingBatches = batchesToRun
-      rt.failedBatches = []
-    }
-
-    if (input.additionalAiCalls && input.additionalAiCalls > 0) {
-      const baseMax = rt.task.maxCalls ?? rt.task.callsUsed
-      const nextMax = baseMax + input.additionalAiCalls
-      rt.task.maxCalls = nextMax
-      rt.request = {
-        ...rt.request,
-        override: {
-          ...rt.request.override,
-          maxAiCallsPerRun: nextMax
-        }
-      }
-    }
-    if (input.additionalTokens && input.additionalTokens > 0) {
-      const baseTok = rt.task.maxTokens ?? rt.task.tokensUsed
-      const nextTok = baseTok + input.additionalTokens
-      rt.task.maxTokens = nextTok
-      rt.request = {
-        ...rt.request,
-        override: {
-          ...rt.request.override,
-          taskBudget: {
-            executeAllPlanned: true,
-            concurrency: 1,
-            requestIntervalMs: 150,
-            maxRetriesPerBatch: 2,
-            ...rt.request.override?.taskBudget,
-            maxTotalTokens: nextTok
-          }
-        }
-      }
-    }
-
+    if (rt.task.accountKey !== ctx.accountKey || !rt.task.canResume)
+      throw new Error('当前任务不可恢复')
+    const add = (value = 0) => (Number.isSafeInteger(value) && value > 0 ? value : 0)
+    if (input.retryFailedOnly && !rt.failedBatches.length) throw new Error('没有失败批次')
+    rt.retrySize = input.retryFailedOnly ? rt.failedBatches.length : undefined
+    rt.pendingBatches = [...rt.failedBatches, ...rt.pendingBatches]
+    rt.failedBatches = []
+    if (!rt.pendingBatches.length && !rt.task.diagnostics.summaries?.length)
+      throw new Error('没有可用断点')
+    if (rt.task.maxCalls != null) rt.task.maxCalls += add(input.additionalAiCalls)
+    if (rt.task.maxTokens != null) rt.task.maxTokens += add(input.additionalTokens)
     rt.task.status = 'queued'
     rt.task.error = undefined
     rt.task.failedBatchCount = 0
@@ -648,47 +614,11 @@ export class GroupMemoryTaskManager {
     const rt = this.runtimes.get(progress.taskId)
     if (!rt) return
     rt.task.currentPhaseLabel = progress.phaseLabel
-    rt.task.processedBatches = progress.processedBatches
-    rt.task.totalBatches = Math.max(rt.task.totalBatches, progress.totalBatches)
-    if (progress.analyzedMessages !== undefined) {
-      rt.task.analyzedMessages = progress.analyzedMessages
-    }
-    if (progress.plannedMessages !== undefined && progress.plannedMessages > 0) {
-      rt.task.plannedMessages = progress.plannedMessages
-    }
-    if (progress.remainingMessages !== undefined) {
-      rt.task.remainingMessages = progress.remainingMessages
-    }
-    rt.task.callsUsed = progress.callsUsed
-    rt.task.tokensUsed = progress.tokensUsed
-    rt.task.createdCount = progress.createdCount
-    rt.task.updatedCount = progress.updatedCount
-    rt.task.evolvedCount = progress.evolvedCount
-    rt.task.duplicateCount = progress.duplicateCount
-    rt.task.conflictCount = progress.conflictCount
-    rt.task.pendingReviewCount =
-      progress.createdCount + progress.evolvedCount + progress.conflictCount
-    if (progress.diagnostics) {
-      rt.task.diagnostics = progress.diagnostics
-    }
-    if (progress.estimatedRemainingMs !== undefined) {
-      rt.task.estimatedRemainingMs = progress.estimatedRemainingMs
-    }
-    if (rt.task.plannedMessages > 0) {
-      rt.task.percent = Math.min(
-        99,
-        Math.round((rt.task.analyzedMessages / rt.task.plannedMessages) * 1000) / 10
-      )
-    } else if (rt.task.totalBatches > 0) {
-      rt.task.percent = Math.min(
-        99,
-        Math.round((rt.task.processedBatches / rt.task.totalBatches) * 1000) / 10
-      )
-    }
     if (progress.phase === 'merging_memory' || progress.phase === 'ai_reducing') {
       rt.task.status = 'merging'
-    }
-    this.emitTaskUpdate(rt, false)
+      if (progress.phase === 'ai_reducing') rt.task.estimatedRemainingMs = null
+    } else if (progress.phase === 'extracting') rt.task.status = 'running'
+    this.emitTaskUpdate(rt, progress.phase === 'ai_reducing')
   }
 
   private async pumpQueue(): Promise<void> {
@@ -711,12 +641,18 @@ export class GroupMemoryTaskManager {
     rt.task.currentPhaseLabel = '正在启动 AI 分批提炼…'
     this.emitTaskUpdate(rt, true)
 
+    const prior = structuredClone(rt.task)
+    const held = rt.retrySize ? rt.pendingBatches.slice(rt.retrySize) : []
+    const run = rt.pendingBatches.slice(0, rt.retrySize)
+    rt.retrySize = undefined
     const prevAnalyzedBase = rt.task.analyzedMessages
     const prevCreatedBase = rt.task.createdCount
     const prevUpdatedBase = rt.task.updatedCount
     const prevEvolvedBase = rt.task.evolvedCount
     const prevDupBase = rt.task.duplicateCount
     const prevConflictBase = rt.task.conflictCount
+    const detached = () =>
+      this.runtimes.get(rt.task.taskId) !== rt || rt.task.status === 'interrupted'
     const prevTagBase = rt.task.newTagCount
     const prevCallsBase = rt.task.callsUsed
     const prevTokensBase = rt.task.tokensUsed
@@ -724,19 +660,29 @@ export class GroupMemoryTaskManager {
     try {
       const res = await this.deps.extractor.run(rt.request, rt.task.taskId, {
         precompiledPlan: rt.compiledPlan,
-        initialPendingBatches: rt.pendingBatches.length > 0 ? rt.pendingBatches : undefined,
+        prior,
+        initialPendingBatches: run,
+        deferSummaries: held.length > 0,
+        onMeter: (calls, tokens, diagnostics) => {
+          if (detached()) return
+          rt.task.callsUsed = prevCallsBase + calls
+          rt.task.tokensUsed = prevTokensBase + tokens + (diagnostics.reservedTokens ?? 0)
+          rt.task.diagnostics = diagnostics
+          rt.task.updatedAtMs = this.nowMs()
+          this.deps.store.saveTaskUsage(rt.task)
+          this.deps.onTaskUpdated?.({ ...rt.task })
+        },
         onBatchCommitted: (snap) => {
-          rt.pendingBatches = snap.remainingBatches
+          if (detached()) return
+          rt.pendingBatches = [...snap.remainingBatches, ...held]
           rt.failedBatches = snap.failedBatches
           rt.task.failedBatchCount = snap.failedBatches.length
-          rt.task.processedBatches = snap.processedBatches
-          rt.task.totalBatches = Math.max(rt.task.totalBatches, snap.totalBatches)
+          rt.task.processedBatches = prior.processedBatches + snap.processedBatches
+          rt.task.totalBatches = prior.processedBatches + snap.totalBatches + held.length
           rt.task.analyzedMessages = prevAnalyzedBase + snap.analyzedMessages
-          rt.task.plannedMessages = Math.max(
-            rt.task.plannedMessages,
-            prevAnalyzedBase + snap.plannedMessages
-          )
-          rt.task.remainingMessages = snap.remainingMessages
+          const heldMessages = held.reduce((n, b) => n + b.units.length, 0)
+          rt.task.plannedMessages = prevAnalyzedBase + snap.plannedMessages + heldMessages
+          rt.task.remainingMessages = snap.remainingMessages + heldMessages
           rt.task.createdCount = prevCreatedBase + snap.createdCount
           rt.task.updatedCount = prevUpdatedBase + snap.updatedCount
           rt.task.evolvedCount = prevEvolvedBase + snap.evolvedCount
@@ -749,10 +695,15 @@ export class GroupMemoryTaskManager {
           rt.task.tokensUsed = prevTokensBase + snap.tokensUsed
           rt.task.diagnostics = snap.diagnostics
           if (rt.task.plannedMessages > 0) {
-            rt.task.percent =
-              Math.round((rt.task.analyzedMessages / rt.task.plannedMessages) * 1000) / 10
+            rt.task.percent = Math.max(
+              rt.task.percent ?? 0,
+              Math.min(
+                99,
+                Math.round((rt.task.analyzedMessages / rt.task.plannedMessages) * 1000) / 10
+              )
+            )
           }
-          const elapsed = Math.max(1, this.nowMs() - rt.task.startedAtMs)
+          const elapsed = Math.max(1, this.nowMs() - prior.updatedAtMs)
           rt.task.estimatedRemainingMs =
             snap.analyzedMessages > 0 && snap.remainingMessages > 0
               ? Math.round((elapsed / snap.analyzedMessages) * snap.remainingMessages)
@@ -761,7 +712,12 @@ export class GroupMemoryTaskManager {
         }
       })
 
-      if (res.diagnostics) {
+      if (detached()) return
+      if (held.length && res.status === 'completed') {
+        res.status = 'paused'
+        res.error = '失败批次已重试，可继续剩余批次'
+      }
+      if (res.diagnostics && res.aiCallsUsed >= rt.task.callsUsed - prevCallsBase) {
         rt.task.diagnostics = res.diagnostics
       }
       rt.task.callsUsed = Math.max(rt.task.callsUsed, prevCallsBase + res.aiCallsUsed)
@@ -789,7 +745,10 @@ export class GroupMemoryTaskManager {
         rt.task.currentPhaseLabel = '提炼已取消，已保留已生成的记忆'
       } else if (res.status === 'paused_budget') {
         rt.task.status = 'budget_exhausted'
-        rt.task.currentPhaseLabel = '已达设定的预算上限，可追加预算后继续'
+        rt.task.currentPhaseLabel =
+          (!rt.pendingBatches.length && rt.task.diagnostics.summaries?.length
+            ? '档案整理已暂停，'
+            : '') + '剩余预算不足，可追加预算后继续'
       } else if (res.status === 'paused') {
         rt.task.status = 'paused'
         rt.task.currentPhaseLabel = res.error || '任务已暂停，可从断点继续'
@@ -804,13 +763,14 @@ export class GroupMemoryTaskManager {
         rt.task.remainingMessages = 0
         rt.task.percent = 100
         rt.task.status = 'completed_empty'
-        rt.task.currentPhaseLabel = `已分析 ${rt.task.analyzedMessages} 条有效消息，未发现符合当前分类要求的长期记忆`
+        rt.task.currentPhaseLabel = `已分析 ${rt.task.analyzedMessages} 个消息单元，未发现符合当前分类要求的长期记忆`
       } else {
         rt.pendingBatches = []
         rt.task.remainingMessages = 0
         rt.task.percent = 100
         rt.task.status = 'completed'
-        rt.task.currentPhaseLabel = res.error || `提炼完成，共生成 ${rt.task.pendingReviewCount} 条候选记忆`
+        rt.task.currentPhaseLabel =
+          res.error || `提炼完成，共生成 ${rt.task.pendingReviewCount} 条候选记忆`
       }
 
       rt.task.estimatedRemainingMs = 0
@@ -819,7 +779,10 @@ export class GroupMemoryTaskManager {
           rt.task.status === 'budget_exhausted' ||
           rt.task.status === 'partial' ||
           rt.task.status === 'failed') &&
-        (rt.pendingBatches.length > 0 || rt.failedBatches.length > 0 || res.canResume)
+        (rt.pendingBatches.length > 0 ||
+          rt.failedBatches.length > 0 ||
+          !!rt.task.diagnostics.summaries?.length ||
+          res.canResume)
       rt.task.canRetryFailed = rt.failedBatches.length > 0
 
       this.emitTaskUpdate(rt, true)
@@ -848,10 +811,14 @@ export class GroupMemoryTaskManager {
         )
       }
     } catch (err) {
+      if (detached()) return
       rt.task.status = 'failed'
       rt.task.error = err instanceof Error ? err.message : '后台提炼异常'
       rt.task.currentPhaseLabel = rt.task.error
-      rt.task.canResume = rt.pendingBatches.length > 0 || rt.failedBatches.length > 0
+      rt.task.canResume =
+        rt.pendingBatches.length > 0 ||
+        rt.failedBatches.length > 0 ||
+        !!rt.task.diagnostics.summaries?.length
       rt.task.canRetryFailed = rt.failedBatches.length > 0
       this.emitTaskUpdate(rt, true)
     }

@@ -279,7 +279,9 @@ describe('production runtime packaging', () => {
       'ffmpeg-static',
       'fs-extra',
       'jsonrepair',
-      'koffi'
+      'koffi',
+      'semver',
+      'unzipper'
     ]
     for (const packageName of packages) {
       const packagePath = join(source, 'node_modules', ...packageName.split('/'))

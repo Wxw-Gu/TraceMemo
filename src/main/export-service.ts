@@ -20,7 +20,11 @@ import { ImageKeyConfigService } from './services/image-key-config-service'
 import { VideoAssetService } from './video-asset-service'
 import { StickerService } from './sticker-service'
 import { getImageExportAttempts } from '../shared/export-media'
-import { FileAssetService } from './file-asset-service'
+import {
+  buildDownloadedFileTargetName,
+  extractFileAttachMeta,
+  FileAssetService
+} from './file-asset-service'
 import { mergeCachedSelfInfo, type CachedSelfInfo } from './services/bootstrap-cache'
 import type { VoiceRecognitionUseCase } from './voice-pipeline/voice-recognition-use-case'
 import { imageFileQuality } from '../shared/image-quality'
@@ -1091,7 +1095,8 @@ async function runSingleExport(
           : null
       const videoService = client ? new VideoAssetService(client) : null
       const stickerService = client ? new StickerService(client) : null
-      const fileService = client ? new FileAssetService(client) : null
+      const downloadedFilesDir = join(app.getPath('userData'), 'downloaded-files')
+      const fileService = client ? new FileAssetService(client, [downloadedFilesDir]) : null
       const exportedAvatars = new Map<string, string>()
       const previousAvatarVersions = previousArchive.avatarVersions || {}
       const avatarVersions: Record<string, HtmlExportAvatarVersion> = {
@@ -2195,7 +2200,55 @@ async function runSingleExport(
           if (!fileService) {
             keepMediaError(request, message, '数据库未连接，无法定位本地文件附件')
           } else {
-            const resolved = fileService.resolve(message.contentData.title, message.createTime)
+            const rawXml =
+              client && message.sessionId && message.localId
+                ? client.getRawMessageContent(message.sessionId, message.localId, message.createTime)
+                : null
+            const dbMeta = rawXml ? extractFileAttachMeta(rawXml) : null
+            const md5 = dbMeta?.md5 || message.contentData.fileMd5 || ''
+            const totalLen = dbMeta?.fileSize || message.contentData.fileSize || 0
+            let resolved = fileService.resolve(message.contentData.title, message.createTime, {
+              fileMd5: md5 || undefined,
+              fileSize: totalLen > 0 ? totalLen : undefined
+            })
+            if ((!resolved.success || !resolved.filePath) && shouldDownloadOriginalMedia && dbMeta) {
+              const cdnUrl = dbMeta.cdnAttachUrl || ''
+              const aesKey = dbMeta.aesKey || ''
+              const ext = dbMeta.fileExt || message.contentData.fileExt
+              if (cdnUrl && aesKey) {
+                const displayName = message.contentData.title || dbMeta.title || `file.${ext || 'bin'}`
+                const targetName = buildDownloadedFileTargetName(
+                  displayName,
+                  md5,
+                  message.createTime
+                )
+                const downloaded = await macWechatRuntimeManager
+                  .downloadFile({
+                    fileid: cdnUrl,
+                    aeskey: aesKey,
+                    ...(md5 ? { md5 } : {}),
+                    ...(ext ? { file_ext: ext } : {}),
+                    ...(totalLen > 0 ? { declared_length: totalLen } : {}),
+                    save_dir: downloadedFilesDir,
+                    target_file_name: targetName,
+                    timeout_ms: 60_000
+                  })
+                  .catch(() => ({ success: false as const }))
+                if (
+                  downloaded.success &&
+                  downloaded.file_path &&
+                  (await pathExists(downloaded.file_path))
+                ) {
+                  resolved = {
+                    success: true,
+                    filePath: downloaded.file_path,
+                    fileName: displayName,
+                    fileSize: downloaded.file_size,
+                    source: 'downloaded'
+                  }
+                }
+              }
+            }
             if (!resolved.success || !resolved.filePath || !resolved.fileName) {
               keepMediaError(request, message, resolved.error || '本地文件附件缺失')
             } else {

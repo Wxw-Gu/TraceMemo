@@ -8,6 +8,7 @@ import { AboutPage } from '../../src/renderer/src/features/settings/pages/AboutP
 let updateListener: ((state: AppUpdateState) => void) | undefined
 const api = {
   checkAppUpdate: vi.fn(),
+  cancelAppUpdate: vi.fn(),
   downloadAppUpdate: vi.fn(),
   getAppUpdateState: vi.fn(),
   installAppUpdate: vi.fn(),
@@ -190,6 +191,74 @@ describe('app update UI', () => {
 
     expect(api.installAppUpdate).toHaveBeenCalledOnce()
     expect(onNotice).toHaveBeenCalledWith('开发模拟模式：更新安装动作已模拟，未实际退出应用。')
+  })
+
+  it('keeps cancellation and resume available when the initial state arrives late', async () => {
+    const user = userEvent.setup()
+    const state: AppUpdateState = {
+      status: 'downloading',
+      delivery: 'automatic',
+      currentVersion: '1.0.0',
+      version: '1.1.0',
+      total: 4096,
+      transferred: 1024,
+      canCancel: true
+    }
+    let resolveInitial!: (state: AppUpdateState) => void
+    api.getAppUpdateState.mockReturnValueOnce(
+      new Promise<AppUpdateState>((resolve) => {
+        resolveInitial = resolve
+      })
+    )
+    render(<AboutPage onNotice={vi.fn()} />)
+    act(() => updateListener?.(state))
+    await act(async () => resolveInitial({ ...state, status: 'available', canCancel: false }))
+    expect(await screen.findByText('剩余 3.0 KB')).toBeVisible()
+    await user.click(screen.getByText('取消下载'))
+    expect(api.cancelAppUpdate).toHaveBeenCalledOnce()
+    act(() => updateListener?.({ ...state, status: 'available', canCancel: false }))
+    await user.click(screen.getByRole('button', { name: '下载更新' }))
+    expect(api.downloadAppUpdate).toHaveBeenCalledOnce()
+    expect(api.checkAppUpdate).not.toHaveBeenCalled()
+  })
+
+  it('reports manual fallback failures and checks again before allowing a retry', async () => {
+    const user = userEvent.setup()
+    api.getAppUpdateState.mockResolvedValue({
+      status: 'error',
+      currentVersion: '1.0.0',
+      delivery: 'release-page',
+      error: '签名验证失败'
+    })
+    api.openAppUpdateDownloadPage.mockResolvedValueOnce({
+      success: false,
+      error: '无法打开下载页面'
+    })
+    const onNotice = vi.fn()
+    render(<AboutPage onNotice={onNotice} />)
+    expect(await screen.findByText('签名验证失败')).toBeVisible()
+    await user.click(screen.getByText('手动下载'))
+    expect(api.openAppUpdateDownloadPage).toHaveBeenCalledOnce()
+    expect(onNotice).toHaveBeenCalledWith('无法打开下载页面')
+    await user.click(screen.getByRole('button', { name: '重试' }))
+    expect(api.checkAppUpdate).toHaveBeenCalledOnce()
+    expect(api.downloadAppUpdate).not.toHaveBeenCalled()
+    expect(api.installAppUpdate).not.toHaveBeenCalled()
+  })
+
+  it('keeps native updater diagnostics and macOS fallback controls off the Windows card', async () => {
+    api.getAppUpdateState.mockResolvedValue({
+      status: 'error',
+      currentVersion: '1.0.0',
+      delivery: 'automatic',
+      message: '下载更新失败',
+      error: 'fixture-diagnostic'
+    })
+    render(<AboutPage onNotice={vi.fn()} />)
+    await screen.findByText('下载更新失败')
+    expect(screen.queryByText('fixture-diagnostic')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '手动下载' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeVisible()
   })
 
   it('opens the latest release page instead of downloading in unsigned macOS mode', async () => {

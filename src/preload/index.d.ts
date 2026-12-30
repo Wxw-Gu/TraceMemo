@@ -100,13 +100,18 @@ import type { ImageDebugInfoRequest, ImageDebugInfoResult } from '../shared/imag
 import type {
   AutoDownloadOriginalImageScope,
   AutoDownloadOriginalImageStatus,
+  DownloadFileRequest,
+  DownloadFileResult,
   DownloadOriginalImageRequest,
   DownloadOriginalImageResult,
   DownloadVideoRequest,
   DownloadVideoResult,
+  FileDownloadedEvent,
   ImageMessageXmlRequest,
   ImageMessageXmlResult,
   OriginalImageDownloadedEvent,
+  ResolveFileRequest,
+  ResolveFileResult,
   SetAutoDownloadOriginalImageResult,
   VideoDownloadedEvent
 } from '../shared/image-message-xml'
@@ -316,6 +321,8 @@ declare global {
       revealAppLog: () => Promise<void>
       getAppUpdateState: () => Promise<AppUpdateState>
       checkAppUpdate: () => Promise<AppUpdateCheckResult>
+      confirmAppUpdateStartup: () => void
+      cancelAppUpdate: () => Promise<void>
       downloadAppUpdate: () => Promise<AppUpdateCheckResult>
       installAppUpdate: () => Promise<AppUpdateInstallResult>
       openAppUpdateDownloadPage: () => Promise<AppUpdateOpenDownloadPageResult>
@@ -580,6 +587,7 @@ declare global {
         enabled: boolean
       ) => Promise<SetAutoDownloadOriginalImageResult>
       setAutoDownloadVideo: (enabled: boolean) => Promise<SetAutoDownloadOriginalImageResult>
+      setAutoDownloadFile: (enabled: boolean) => Promise<SetAutoDownloadOriginalImageResult>
       setAutoDownloadOriginalImageScope: (
         scope: AutoDownloadOriginalImageScope
       ) => Promise<SetAutoDownloadOriginalImageResult>
@@ -587,7 +595,12 @@ declare global {
         callback: (event: OriginalImageDownloadedEvent) => void
       ) => () => void
       onVideoDownloaded: (callback: (event: VideoDownloadedEvent) => void) => () => void
+      onFileDownloaded: (callback: (event: FileDownloadedEvent) => void) => () => void
       downloadVideo: (request: DownloadVideoRequest) => Promise<DownloadVideoResult>
+      resolveFile: (request: ResolveFileRequest) => Promise<ResolveFileResult>
+      downloadFile: (request: DownloadFileRequest) => Promise<DownloadFileResult>
+      openLocalFile: (filePath: string) => Promise<{ success: boolean; error?: string }>
+      revealLocalFile: (filePath: string) => Promise<{ success: boolean; error?: string }>
       getVideo: (
         hashes: string[],
         options?: {
@@ -621,12 +634,10 @@ declare global {
       exportReportV2?: (payload: {
         document: import('../shared/report-v2').ReportDocumentV2
         themeId?: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }) => Promise<GroupReportExportResult>
       switchGeneratedReportThemeV2?: (payload: {
         reportId: string
         themeId: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }) => Promise<UpdateGeneratedReportTemplateResult>
       onReportGenerationProgress?: (
         callback: (progress: ReportEngineProgressEvent) => void
@@ -751,6 +762,8 @@ declare global {
           ttsModel: import('../shared/text-to-speech').TextToSpeechModel
           windowsWechatPort: string
           autoDownloadOriginalImage?: boolean
+          autoDownloadVideo?: boolean
+          autoDownloadFile?: boolean
           reportImagePostfixText: string
           imageXorKey: string
           imageAesKey: string
@@ -794,6 +807,8 @@ declare global {
           ttsModel: import('../shared/text-to-speech').TextToSpeechModel
           windowsWechatPort: string
           autoDownloadOriginalImage?: boolean
+          autoDownloadVideo?: boolean
+          autoDownloadFile?: boolean
           reportImagePostfixText: string
           imageXorKey: string
           imageAesKey: string
@@ -820,6 +835,8 @@ declare global {
           ttsModel: import('../shared/text-to-speech').TextToSpeechModel
           windowsWechatPort: string
           autoDownloadOriginalImage?: boolean
+          autoDownloadVideo?: boolean
+          autoDownloadFile?: boolean
           reportImagePostfixText: string
           imageXorKey: string
           imageAesKey: string
@@ -842,6 +859,8 @@ declare global {
           closeAction: 'ask' | 'tray' | 'quit'
           windowsWechatPort: string
           autoDownloadOriginalImage?: boolean
+          autoDownloadVideo?: boolean
+          autoDownloadFile?: boolean
           imageXorKey: string
           imageAesKey: string
         }
@@ -1090,6 +1109,7 @@ declare global {
         ignoreScope?: boolean
       }) => Promise<ExtensionRouteRecord>
       onExtensionChanged: (callback: (event: ExtensionChangedEvent) => void) => () => void
+      groupMemoryCard: (request: import('../shared/memory-atlas').FriendCardData) => Promise<string>
       groupMemoryProfile: (request: import('../shared/memory-profile').ProfileAction) => Promise<import('../shared/memory-profile').ProfileResult>
       groupMemoryGetOverview: (conversationKey: string) => Promise<GroupMemoryOverview>
       groupMemoryGetSubjectDetail: (payload: {

@@ -61,6 +61,7 @@ nsis:
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
 mac:
+  identity: null
   icon: icon.icns
   target:
     - dmg
@@ -91,5 +92,5 @@ publish:
   owner: Wxw-Gu
   repo: TraceMemo
   # 一律先上传为草稿 再到 GitHub 上手动 Publish。
-  # 需要预发布时用 `pnpm release:beta`（EP_PRE_RELEASE 会覆盖这里的 draft）。
+  # 预发布版同样保留为草稿，避免上传期间对外可见。
   releaseType: draft

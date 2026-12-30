@@ -117,4 +117,42 @@ describe('mergeGroupExitEvents', () => {
       'group-exit:e2'
     ])
   })
+
+  it('默认过滤早于当前已加载最早真实消息的历史退群事件，不堆在消息顶部', () => {
+    const messages = [
+      makeMessage('m1', Math.floor(at(2026, 12, 29, 18, 20) / 1000)),
+      makeMessage('m2', Math.floor(at(2026, 12, 29, 18, 28) / 1000))
+    ]
+    const events = [
+      makeEvent({ id: 'old-1', detectedAt: at(2026, 10, 29, 14, 25), memberName: '张三' }),
+      makeEvent({ id: 'old-2', detectedAt: at(2026, 12, 23, 10, 41), memberName: '李四' }),
+      makeEvent({ id: 'in-window', detectedAt: at(2026, 12, 29, 18, 25), memberName: '王五' }),
+      makeEvent({ id: 'after-latest', detectedAt: at(2026, 12, 29, 18, 30), memberName: '测试成员' })
+    ]
+
+    const merged = mergeGroupExitEvents(messages, events)
+
+    expect(merged.map((message) => message.id)).toEqual([
+      'm1',
+      'group-exit:in-window',
+      'm2',
+      'group-exit:after-latest'
+    ])
+  })
+
+  it('仅含早于窗口起点的历史事件时原样返回原数组引用', () => {
+    const messages = [makeMessage('m1', Math.floor(at(2026, 12, 29, 18, 20) / 1000))]
+    const events = [makeEvent({ id: 'old-1', detectedAt: at(2026, 11, 20, 16, 58) })]
+
+    expect(mergeGroupExitEvents(messages, events)).toBe(messages)
+  })
+
+  it('到达历史尽头或关键词搜索开启 includeBeforeEarliest 时保留更早事件', () => {
+    const messages = [makeMessage('m1', Math.floor(at(2026, 12, 29, 18, 20) / 1000))]
+    const events = [makeEvent({ id: 'old-1', detectedAt: at(2026, 11, 20, 16, 58) })]
+
+    const merged = mergeGroupExitEvents(messages, events, { includeBeforeEarliest: true })
+
+    expect(merged.map((message) => message.id)).toEqual(['group-exit:old-1', 'm1'])
+  })
 })

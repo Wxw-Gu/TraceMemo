@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { mkdirSync } from 'fs'
 import { resolve } from 'path'
+import type { GroupMemoryBackgroundTask } from '../../src/shared/group-memory'
 import { launchTestApp } from './support/electron'
 
 const fixedNow = Date.parse('2026-12-24T10:00:00+08:00')
@@ -159,6 +160,7 @@ test('group memory background task architecture, live progress, navigation & pro
     await page.getByTestId('gm-toggle-candidates-btn').click()
     await saveShot(page, '09-preflight-plan-light-1400x800.png')
 
+    await page.evaluate(() => window.electron.ipcRenderer.invoke('e2e:holdGroupMemoryRuns'))
     await page.getByTestId('gm-start-refine-btn').click()
     await expect(page.getByTestId('gm-refine-running-step')).toBeVisible()
     await expect(
@@ -166,24 +168,52 @@ test('group memory background task architecture, live progress, navigation & pro
     ).toBeVisible()
     await saveShot(page, '10-ai-continuous-progress-light-1400x800.png')
 
+    await page.getByTestId('gm-pause-running-btn').click()
+    await expect(page.getByTestId('gm-refine-result-step')).toContainText('已暂停')
+    await saveShot(page, 'atlas-pause.png')
+    await page.getByTestId('gm-resume-task-btn').click()
+    await expect(page.getByTestId('gm-refine-running-step')).toContainText('已从断点恢复')
+    await saveShot(page, 'atlas-resume.png')
     await page.getByTestId('gm-run-in-background-btn').click()
     await page.getByTestId('gm-switch-member-btn').click()
     await pick('张三')
     await expect(page.getByRole('heading', { name: '张三' })).toBeVisible()
 
-    await expect(page.getByTestId('gm-global-task-center-btn')).toBeVisible()
-    await page.getByTestId('gm-global-task-center-btn').click()
-    await expect(page.getByTestId('gm-task-center-dialog')).toBeVisible()
+    await page.getByText('周末徒步测试群', { exact: true }).click()
+    await expect(page.getByRole('heading', { name: '张三' })).toBeHidden()
+    const listTasks = (): Promise<GroupMemoryBackgroundTask[]> =>
+      page.evaluate(() => window.api.groupMemoryListBackgroundTasks())
+    const tasks = await listTasks()
+    const running = tasks.filter((t) => t.status === 'running')
+    expect(running).toHaveLength(1)
+    const task = running[0]
+    expect(task).toMatchObject({ conversationKey: 'group-regular-md5', callsUsed: 7 })
+    const center = page.getByTestId('gm-task-center-dialog')
+    const openCenter = (): Promise<void> => page.getByTestId('gm-global-task-center-btn').click()
+    const item = center.getByTestId('gm-task-item-' + task.taskId)
+    await openCenter()
+    await item.getByRole('button', { name: '诊断统计' }).click()
+    await expect(item.getByTestId('gm-task-diagnostics')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(center).toBeHidden()
+    await openCenter()
+    await expect(item).toContainText('AI 提炼中')
+    expect(await listTasks()).toEqual(tasks)
     await saveShot(page, '11-background-task-center-light-1400x800.png')
 
-    await expect(page.getByTestId('gm-task-center-dialog').getByText('已完成').first()).toBeVisible(
-      { timeout: 5000 }
+    const runCount = await page.evaluate(() =>
+      window.electron.ipcRenderer.invoke('e2e:finishGroupMemoryRuns')
     )
-    await page
-      .getByTestId('gm-task-center-dialog')
-      .getByRole('button', { name: '查看结果' })
-      .first()
-      .click()
+    expect(runCount).toBe(1)
+    await expect(item.getByText('已完成', { exact: true })).toBeVisible()
+    const finished = await listTasks()
+    expect(finished).toHaveLength(tasks.length)
+    expect(finished.find((t) => t.taskId === task.taskId)).toMatchObject({
+      processedBatches: 18,
+      totalBatches: 18,
+      callsUsed: 18
+    })
+    await item.getByRole('button', { name: '查看结果' }).click()
 
     await expect(page.getByRole('heading', { name: '李四' })).toBeVisible()
     await expect(page.getByTestId('gm-review-filter-bar')).toContainText('待确认 2')
@@ -254,4 +284,60 @@ test('group memory background task architecture, live progress, navigation & pro
   }
 
   expect(pageErrors).toEqual([])
+})
+
+test('群友图鉴动态栏目、群文化与离线名片导出', async () => {
+  test.setTimeout(150000)
+  const fixture = await launchTestApp({
+    now: fixedNow,
+    appearanceTheme: 'light',
+    groupMemoryDemo: true,
+    atlasDemo: true
+  })
+  try {
+    const { page } = fixture
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.getByText('产品测试群', { exact: true }).click()
+    await page.getByTestId('chat-header-group-memory-btn').click()
+    await page.getByTestId('gm-enable-group-btn').click()
+    await dismissToasts(page)
+    for (let i = 0; i < 10; i++) {
+      await page.getByTestId('gm-directory').locator('.gp-person').nth(i).click()
+      await expect(page.getByTestId('gm-impression-bar')).toContainText('趣味称号')
+      await expect(page.getByTestId('gm-atlas-block')).toHaveCount(2)
+      await saveShot(page, 'atlas-member-' + (i + 1) + '.png')
+      if (!i) {
+        await page.getByTestId('gm-card').click()
+        for (const [n, name] of ['清爽人物图鉴', '趣味游戏角色卡', '抽象社群名片'].entries()) {
+          await page.getByRole('button', { name }).click()
+          const img = page.getByAltText('名片预览')
+          await expect(img).toBeVisible()
+          await img.evaluate((el) => (el as HTMLImageElement).decode())
+          await saveShot(page, 'atlas-theme-' + n + '.png')
+          const file = resolve(screenshotDir, 'atlas-export-' + n + '.png')
+          await fixture.app.evaluate(({ session }, path) => {
+            session.defaultSession.once('will-download', (_, item) => item.setSavePath(path))
+          }, file)
+          await page.getByRole('button', { name: '保存图片' }).click()
+          await expect
+            .poll(async () => {
+              const fs = await import('node:fs')
+              return (
+                fs.existsSync(file) &&
+                fs.readFileSync(file).toString('base64') ===
+                  (await img.getAttribute('src'))?.split(',')[1]
+              )
+            })
+            .toBe(true)
+        }
+        await page.keyboard.press('Escape')
+      }
+      await page.getByTestId('gm-switch-member-btn').click()
+    }
+    await page.getByRole('tab', { name: '本群记忆' }).click()
+    await expect(page.getByTestId('gm-atlas-block').first()).toBeVisible()
+    await saveShot(page, 'atlas-group.png')
+  } finally {
+    await fixture.close()
+  }
 })

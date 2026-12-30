@@ -289,7 +289,7 @@ describe('report-v2 protocol, prompt compiler and safety', () => {
     ])
   })
 
-  it('renders all four official V2 themes with host branding, toggleable repo URL and zero scripts', () => {
+  it('keeps the project link in all four V2 themes even for old reports that hid it', () => {
     const config = createDefaultReportGenerationConfig('tech_intel')
     const renderSnapshot: ReportGenerationConfigSnapshot = {
       strategyId: 'tech_intel',
@@ -300,8 +300,7 @@ describe('report-v2 protocol, prompt compiler and safety', () => {
       effectiveAllowedBlocks: ['tech_intel'],
       contentPromptSnapshot: '技术情报默认提示词',
       contentPromptHash: 'hash_render',
-      themeId: 'v2-dark',
-      showRepoUrlInFooter: true
+      themeId: 'v2-dark'
     }
     const doc = parseAndAssembleReportV2({
       id: 'render_test',
@@ -332,17 +331,14 @@ describe('report-v2 protocol, prompt compiler and safety', () => {
       })
     })
 
+    Object.assign(doc.meta.generationConfig, { showRepoUrlInFooter: false })
     for (const themeId of ['v2-clean', 'v2-editorial', 'v2-dark', 'v2-wide-intel'] as const) {
-      const htmlWithRepo = renderReportDocumentV2Html(doc, { themeId, showRepoUrlInFooter: true })
-      expect(htmlWithRepo).toContain(`data-theme="${themeId}"`)
-      expect(htmlWithRepo).toContain('data-host-brand="header"')
-      expect(htmlWithRepo).toContain('Powered by TraceMemo')
-      expect(htmlWithRepo).toContain('github.com/Wxw-Gu/TraceMemo')
-      expect(htmlWithRepo).not.toContain('<script')
-
-      const htmlNoRepo = renderReportDocumentV2Html(doc, { themeId, showRepoUrlInFooter: false })
-      expect(htmlNoRepo).toContain('Powered by TraceMemo')
-      expect(htmlNoRepo).not.toContain('github.com/Wxw-Gu/TraceMemo')
+      const html = renderReportDocumentV2Html(doc, { themeId })
+      expect(html).toContain(`data-theme="${themeId}"`)
+      expect(html).toContain('data-host-brand="header"')
+      expect(html).toContain('Powered by TraceMemo')
+      expect(html).toContain('class="footer-repo" href="https://github.com/Wxw-Gu/TraceMemo"')
+      expect(html).not.toContain('<script')
     }
   })
 })

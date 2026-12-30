@@ -286,6 +286,19 @@ export const skillResourceService = {
     return readSkillDocument(status.filePath)
   },
 
+  getReaderFiles(): SkillBundleFile[] {
+    const status = this.getStatus()
+    if (!status.available || !status.filePath) return []
+    const skillDir = dirname(status.filePath)
+    const scriptPath = join(skillDir, 'scripts', 'quick_fetch.py')
+    if (!existsSync(scriptPath)) return []
+    try {
+      return [{ path: 'scripts/quick_fetch.py', content: readFileSync(scriptPath, 'utf-8') }]
+    } catch {
+      return []
+    }
+  },
+
   getMusicFinderBundle(): SkillBundleDocument | null {
     return resolveMusicFinderSkillBundle()
   },

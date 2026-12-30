@@ -106,6 +106,22 @@ type Wcdb4MessageStore = {
   senderTableName?: string
 }
 
+type MessageStoreOrderStrategy = 'create_time' | 'sort_seq' | 'none'
+
+type MessageStoreQueryMeta = {
+  orderStrategy: MessageStoreOrderStrategy
+  sortSeqUsesMillis: boolean
+}
+
+type CachedMessageStores = {
+  dirSignature: string
+  cachedAt: number
+  stores: Wcdb4MessageStore[]
+}
+
+const MESSAGE_STORE_CACHE_TTL_MS = 60_000
+const SORT_SEQ_RANGE_PADDING_SEC = 86_400
+
 export interface Wcdb4GroupMember {
   m_nsUsrName: string
   nickname: string
@@ -182,6 +198,15 @@ export interface Wcdb4ImageHardlink {
 export interface Wcdb4VideoHardlink {
   resolved_md5?: string
   [key: string]: unknown
+}
+
+export interface Wcdb4FileHardlink {
+  md5: string
+  file_name: string
+  file_size?: number
+  dir1?: string
+  dir2?: string
+  full_path: string
 }
 
 type KoffiModule = {
@@ -766,6 +791,9 @@ export class Wcdb4Client {
   private monitorReconnectTimer: ReturnType<typeof setTimeout> | null = null
   private monitorPipePath = ''
   private monitorStarted = false
+  private messageStoreCache?: Map<string, CachedMessageStores>
+  private senderTableNameCache?: Map<string, string | null>
+  private messageStoreQueryMetaCache?: Map<string, MessageStoreQueryMeta>
 
   constructor(key: string, accountRoot?: string) {
     this.key = key.replace(/^0x/i, '').trim()
@@ -1132,6 +1160,9 @@ export class Wcdb4Client {
     this.avatarCache.clear()
     this.sessionStatusCache.clear()
     this.groupNicknameCache.clear()
+    this.messageStoreCache?.clear()
+    this.senderTableNameCache?.clear()
+    this.messageStoreQueryMetaCache?.clear()
   }
 
   private waitForNativeCalls(timeoutMs: number): Promise<boolean> {
@@ -1460,6 +1491,7 @@ export class Wcdb4Client {
     this.sessionStatusesUpdatedAt = 0
     this.sessionDisplayNamesHydrated = false
     this.contactIdentityCache?.clear()
+    this.messageStoreCache?.clear()
   }
 
   invalidateAvatarCache(usernames?: string[]): void {
@@ -1500,11 +1532,27 @@ export class Wcdb4Client {
     console.log(
       `[WCDB4] getMessages begin username=${username} start=${startTime || 0} end=${endTime || 0} limit=${maxRows || 0}`
     )
+    const canScanMessageTables = Boolean(this.wcdbGetMessageTableStats && this.wcdbExecQuery)
+    const preferTableScan =
+      canScanMessageTables && (Boolean(endTime) || maxRows !== undefined || Boolean(startTime))
+    if (preferTableScan) {
+      const tableRows = this.getMessagesByTableScan(username, startTime, endTime, maxRows)
+      const recoveredMessages = this.recallJournalEnabled
+        ? this.readRecallJournal(username, startTime, endTime)
+        : []
+      const mergedMessages = this.mergeMessageRows(tableRows, recoveredMessages, maxRows)
+      if (mergedMessages.length > 0 || Boolean(endTime)) {
+        console.log(
+          `[WCDB4] getMessages table scan ok username=${username} rows=${mergedMessages.length} recovered=${recoveredMessages.length} cost=${Date.now() - startedAt}ms`
+        )
+        return mergedMessages
+      }
+    }
     try {
       const cursorMessages = this.getMessagesByCursor(username, startTime, endTime, maxRows)
       if (cursorMessages && cursorMessages.length > 0) {
         const tableMessages =
-          maxRows !== undefined && this.wcdbExecQuery
+          !preferTableScan && maxRows !== undefined && this.wcdbExecQuery
             ? this.getMessagesByTableScan(username, startTime, endTime, maxRows)
             : []
         /*
@@ -1589,42 +1637,66 @@ export class Wcdb4Client {
     wcdbDebugLog(
       `[${requestId}] WCDB getMessagesAsync start username=${username} maxRows=${maxRows || 0} start=${startTime || 0} end=${endTime || 0}`
     )
-    let cursorMessages: Wcdb4Message[] = []
-    try {
-      cursorMessages = await this.getMessagesByCursorAsync(
-        username,
-        startTime,
-        endTime,
-        maxRows,
-        requestId
-      )
-    } catch (error) {
-      console.warn(`[WCDB4] async cursor messages failed username=${username}:`, error)
-    }
-
     if (endTime && (!this.wcdbGetMessageTableStats || !this.wcdbExecQuery)) {
       throw new Error('当前数据服务无法检查历史消息分片，请更新应用或核对微信数据版本')
     }
 
-    // Older pages may live in message shards that the native cursor does not
-    // enumerate, and a limited cursor stops after reading maxRows from its first
-    // shard. Inspect all matching stores whenever bounded by endTime or limit.
-    let tableMessages: Wcdb4Message[] = []
-    const canScanMessageTables = Boolean(this.wcdbGetMessageTableStats && this.wcdbExecQuery)
-    let tableScanExecuted = false
     if (
-      Boolean(endTime) ||
-      cursorMessages.length === 0 ||
-      (maxRows !== undefined && canScanMessageTables)
+      username.endsWith('@chatroom') &&
+      this.wcdbGetGroupNicknames &&
+      this.isNativeHandleOpen() &&
+      !this.groupNicknameCache.has(username)
     ) {
+      await this.getGroupNicknamesAsync(username).catch(() => undefined)
+    }
+
+    // 有界或限条查询优先直走索引感知分片 SQL，避免原生 cursor 固定多列排序触发全表扫描。
+    const canScanMessageTables = Boolean(this.wcdbGetMessageTableStats && this.wcdbExecQuery)
+    const preferTableScan =
+      canScanMessageTables && (Boolean(endTime) || maxRows !== undefined || Boolean(startTime))
+    let cursorMessages: Wcdb4Message[] = []
+    let tableMessages: Wcdb4Message[] = []
+    let tableScanExecuted = false
+
+    if (preferTableScan) {
       tableScanExecuted = true
-      tableMessages = await this.getMessagesByTableScanAsync(
-        username,
-        startTime,
-        endTime,
-        maxRows,
-        requestId
-      )
+      try {
+        tableMessages = await this.getMessagesByTableScanAsync(
+          username,
+          startTime,
+          endTime,
+          maxRows,
+          requestId
+        )
+      } catch (error) {
+        if (endTime) throw error
+        console.warn(`[WCDB4] async table scan failed, fallback to cursor username=${username}:`, error)
+        tableScanExecuted = false
+      }
+    }
+
+    if (!tableScanExecuted) {
+      try {
+        cursorMessages = await this.getMessagesByCursorAsync(
+          username,
+          startTime,
+          endTime,
+          maxRows,
+          requestId
+        )
+      } catch (error) {
+        console.warn(`[WCDB4] async cursor messages failed username=${username}:`, error)
+      }
+      if (cursorMessages.length === 0 && canScanMessageTables) {
+        tableScanExecuted = true
+        tableMessages = await this.getMessagesByTableScanAsync(
+          username,
+          startTime,
+          endTime,
+          maxRows,
+          requestId
+        )
+      }
     }
     wcdbDebugLog(
       `[${requestId}] WCDB message source decision tableScanExecuted=${tableScanExecuted} cursorRows=${cursorMessages.length} tableRows=${tableMessages.length}`
@@ -1960,17 +2032,13 @@ export class Wcdb4Client {
     const allRows: Record<string, unknown>[] = []
     const begin = this.normalizeTimestamp(startTime || 0)
     const end = this.normalizeTimestamp(endTime || 0)
-    const where = [
-      begin > 0 ? `"create_time" >= ${begin}` : '',
-      end > 0 ? `"create_time" <= ${end}` : ''
-    ].filter(Boolean)
-    const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : ''
 
     for (const table of tables) {
       try {
-        const order = limit ? 'DESC' : 'ASC'
-        const rowLimit = limit || 5000
-        const sql = `${this.messageTableSelect(table)}${whereSql} ORDER BY "create_time" ${order}, "local_id" ${order} LIMIT ${rowLimit}`
+        const meta = this.isNativeHandleOpen()
+          ? this.resolveMessageStoreQueryMeta(table)
+          : { orderStrategy: 'none' as const, sortSeqUsesMillis: false }
+        const sql = this.buildMessageTableScanSql(table, meta, begin, end, limit, 0, false)
         const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
           this.wcdbExecQuery!(handle, 'message', table.dbPath, sql, outJson)
         )
@@ -2110,22 +2178,17 @@ export class Wcdb4Client {
 
     const begin = this.normalizeTimestamp(startTime || 0)
     const end = this.normalizeTimestamp(endTime || 0)
-    const where = [
-      begin > 0 ? `"create_time" >= ${begin}` : '',
-      end > 0 ? `"create_time" <= ${end}` : ''
-    ].filter(Boolean)
-    const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : ''
-    const rowLimit = limit || 5000
-    const order = limit ? 'DESC' : 'ASC'
+    const pageLimit = limit || 5000
 
     const allRows: Record<string, unknown>[] = []
     for (const table of tables) {
       let offset = 0
       try {
+        const meta = this.isNativeHandleOpen()
+          ? await this.resolveMessageStoreQueryMetaAsync(table)
+          : { orderStrategy: 'none' as const, sortSeqUsesMillis: false }
         while (true) {
-          // An omitted limit means the complete range, not the first 5,000 rows.
-          // Stable ordering also keeps equal-timestamp messages across pages.
-          const sql = `${this.messageTableSelect(table)}${whereSql} ORDER BY "create_time" ${order}, "local_id" ${order} LIMIT ${rowLimit} OFFSET ${offset}`
+          const sql = this.buildMessageTableScanSql(table, meta, begin, end, limit, offset, true)
           const queryStartedAt = Date.now()
           const rows = await this.callJsonAsync<Record<string, unknown>[]>(
             this.wcdbExecQuery as unknown as KoffiAsyncFunction,
@@ -2135,13 +2198,14 @@ export class Wcdb4Client {
           )
           if (!Array.isArray(rows)) throw new Error('消息分片返回格式无效')
           wcdbDebugLog(
-            `[${requestId}] WCDB exec_query table=${table.tableName} db=${table.dbPath} rows=${rows.length} offset=${offset} cost=${Date.now() - queryStartedAt}ms`
+            `[${requestId}] WCDB exec_query table=${table.tableName} db=${table.dbPath} strategy=${meta.orderStrategy} rows=${rows.length} offset=${offset} cost=${Date.now() - queryStartedAt}ms`
           )
           allRows.push(...rows)
-          if (limit || rows.length < rowLimit) break
-          offset += rowLimit
+          if (limit || rows.length < pageLimit) break
+          offset += pageLimit
         }
       } catch (error) {
+        this.messageStoreCache?.delete(username)
         console.warn(
           `[WCDB4] async message table scan failed username=${username} db=${table.dbPath} table=${table.tableName}:`,
           error
@@ -2319,7 +2383,272 @@ export class Wcdb4Client {
     return { installed, failed }
   }
 
+  private isNativeHandleOpen(): boolean {
+    return typeof this.handle === 'number' && this.handle > 0
+  }
+
+  private messageDirSignature(username: string): string {
+    if (!this.dbStoragePath) return ''
+    try {
+      return this.getMessageDatabasePaths(username).join('|')
+    } catch {
+      return ''
+    }
+  }
+
+  private readCachedMessageStores(username: string): Wcdb4MessageStore[] | null {
+    const cached = this.messageStoreCache?.get(username)
+    if (!cached) return null
+    if (Date.now() - cached.cachedAt >= MESSAGE_STORE_CACHE_TTL_MS) {
+      this.messageStoreCache?.delete(username)
+      return null
+    }
+    if (cached.dirSignature !== this.messageDirSignature(username)) {
+      this.messageStoreCache?.delete(username)
+      return null
+    }
+    return cached.stores
+  }
+
+  private writeCachedMessageStores(username: string, stores: Wcdb4MessageStore[]): void {
+    if (stores.length === 0) return
+    if (!this.messageStoreCache) this.messageStoreCache = new Map()
+    this.messageStoreCache.set(username, {
+      dirSignature: this.messageDirSignature(username),
+      cachedAt: Date.now(),
+      stores
+    })
+  }
+
+  private resolveSenderTableName(dbPath: string): string | undefined {
+    if (!this.wcdbExecQuery || !this.isNativeHandleOpen()) return undefined
+    if (!this.senderTableNameCache) this.senderTableNameCache = new Map()
+    if (this.senderTableNameCache.has(dbPath)) {
+      return this.senderTableNameCache.get(dbPath) || undefined
+    }
+    try {
+      const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(
+          handle,
+          'message',
+          dbPath,
+          "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Name2Id%' ORDER BY name DESC LIMIT 1",
+          outJson
+        )
+      )
+      const name = Array.isArray(rows) ? this.pickString(rows[0] || {}, ['name']) : ''
+      this.senderTableNameCache.set(dbPath, name || null)
+      return name || undefined
+    } catch {
+      this.senderTableNameCache.set(dbPath, null)
+      return undefined
+    }
+  }
+
+  private async resolveSenderTableNameAsync(dbPath: string): Promise<string | undefined> {
+    if (!this.wcdbExecQuery || !this.isNativeHandleOpen()) return undefined
+    if (!this.senderTableNameCache) this.senderTableNameCache = new Map()
+    if (this.senderTableNameCache.has(dbPath)) {
+      return this.senderTableNameCache.get(dbPath) || undefined
+    }
+    try {
+      const rows = await this.callJsonAsync<Record<string, unknown>[]>(
+        this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+        'message',
+        dbPath,
+        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Name2Id%' ORDER BY name DESC LIMIT 1"
+      )
+      const name = Array.isArray(rows) ? this.pickString(rows[0] || {}, ['name']) : ''
+      this.senderTableNameCache.set(dbPath, name || null)
+      return name || undefined
+    } catch {
+      this.senderTableNameCache.set(dbPath, null)
+      return undefined
+    }
+  }
+
+  private extractLeadingIndexColumn(ddl: string): string {
+    const match = /\(([^)]+)\)/.exec(String(ddl || ''))
+    if (!match) return ''
+    const firstItem = match[1].split(',')[0]?.trim() || ''
+    const token = firstItem.split(/\s+/)[0]?.trim() || ''
+    return token.replace(/^["'`[\s]+|["'`\]\s]+$/g, '').toLowerCase()
+  }
+
+  private detectOrderStrategyFromIndexRows(
+    rows: Record<string, unknown>[]
+  ): MessageStoreOrderStrategy {
+    let hasSortSeq = false
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const leading = this.extractLeadingIndexColumn(this.pickString(row, ['sql']))
+      if (leading === 'create_time') return 'create_time'
+      if (leading === 'sort_seq') hasSortSeq = true
+    }
+    return hasSortSeq ? 'sort_seq' : 'none'
+  }
+
+  private isMillisScaleSortSeqRow(row: Record<string, unknown> | undefined): boolean {
+    if (!row) return false
+    const createTime = this.pickNumber(row, ['create_time', 'createTime'])
+    // 不能用 pickNumber：它把 >1e12 的整数按毫秒除以 1000，会抹平 sort_seq 量级。
+    const rawSortSeq = this.pickValue(row, ['sort_seq', 'sortSeq'])
+    const sortSeq =
+      typeof rawSortSeq === 'number'
+        ? rawSortSeq
+        : typeof rawSortSeq === 'bigint'
+          ? Number(rawSortSeq)
+          : typeof rawSortSeq === 'string'
+            ? Number(rawSortSeq)
+            : NaN
+    if (!Number.isFinite(sortSeq) || createTime <= 1_000_000_000 || sortSeq <= 1_000_000_000_000) {
+      return false
+    }
+    const minExpected = (createTime - SORT_SEQ_RANGE_PADDING_SEC) * 1000
+    const maxExpected = (createTime + SORT_SEQ_RANGE_PADDING_SEC) * 1000
+    return sortSeq >= minExpected && sortSeq <= maxExpected
+  }
+
+  private resolveMessageStoreQueryMeta(store: Wcdb4MessageStore): MessageStoreQueryMeta {
+    const fallback: MessageStoreQueryMeta = { orderStrategy: 'none', sortSeqUsesMillis: false }
+    if (!this.wcdbExecQuery || !this.isNativeHandleOpen()) return fallback
+    if (!this.messageStoreQueryMetaCache) this.messageStoreQueryMetaCache = new Map()
+    const key = `${store.dbPath}\u0000${store.tableName}`
+    const cached = this.messageStoreQueryMetaCache.get(key)
+    if (cached) return cached
+
+    try {
+      const escapedTable = store.tableName.replace(/'/g, "''")
+      const indexRows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(
+          handle,
+          'message',
+          store.dbPath,
+          `SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='${escapedTable}' AND sql IS NOT NULL`,
+          outJson
+        )
+      )
+      const orderStrategy = this.detectOrderStrategyFromIndexRows(indexRows)
+      let sortSeqUsesMillis = false
+      if (orderStrategy === 'sort_seq') {
+        const quotedTable = this.quoteSqlIdentifier(store.tableName)
+        const minRows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+          this.wcdbExecQuery!(
+            handle,
+            'message',
+            store.dbPath,
+            `SELECT "create_time", "sort_seq" FROM ${quotedTable} ORDER BY "sort_seq" ASC, "local_id" ASC LIMIT 1`,
+            outJson
+          )
+        )
+        const maxRows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+          this.wcdbExecQuery!(
+            handle,
+            'message',
+            store.dbPath,
+            `SELECT "create_time", "sort_seq" FROM ${quotedTable} ORDER BY "sort_seq" DESC, "local_id" DESC LIMIT 1`,
+            outJson
+          )
+        )
+        if (minRows.length === 0 && maxRows.length === 0) {
+          return { orderStrategy, sortSeqUsesMillis: false }
+        }
+        sortSeqUsesMillis =
+          this.isMillisScaleSortSeqRow(minRows[0]) && this.isMillisScaleSortSeqRow(maxRows[0])
+      }
+      const meta: MessageStoreQueryMeta = { orderStrategy, sortSeqUsesMillis }
+      this.messageStoreQueryMetaCache.set(key, meta)
+      return meta
+    } catch {
+      this.messageStoreQueryMetaCache.set(key, fallback)
+      return fallback
+    }
+  }
+
+  private async resolveMessageStoreQueryMetaAsync(
+    store: Wcdb4MessageStore
+  ): Promise<MessageStoreQueryMeta> {
+    const fallback: MessageStoreQueryMeta = { orderStrategy: 'none', sortSeqUsesMillis: false }
+    if (!this.wcdbExecQuery || !this.isNativeHandleOpen()) return fallback
+    if (!this.messageStoreQueryMetaCache) this.messageStoreQueryMetaCache = new Map()
+    const key = `${store.dbPath}\u0000${store.tableName}`
+    const cached = this.messageStoreQueryMetaCache.get(key)
+    if (cached) return cached
+
+    try {
+      const escapedTable = store.tableName.replace(/'/g, "''")
+      const indexRows = await this.callJsonAsync<Record<string, unknown>[]>(
+        this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+        'message',
+        store.dbPath,
+        `SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='${escapedTable}' AND sql IS NOT NULL`
+      )
+      const orderStrategy = this.detectOrderStrategyFromIndexRows(indexRows)
+      let sortSeqUsesMillis = false
+      if (orderStrategy === 'sort_seq') {
+        const quotedTable = this.quoteSqlIdentifier(store.tableName)
+        const minRows = await this.callJsonAsync<Record<string, unknown>[]>(
+          this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+          'message',
+          store.dbPath,
+          `SELECT "create_time", "sort_seq" FROM ${quotedTable} ORDER BY "sort_seq" ASC, "local_id" ASC LIMIT 1`
+        )
+        const maxRows = await this.callJsonAsync<Record<string, unknown>[]>(
+          this.wcdbExecQuery as unknown as KoffiAsyncFunction,
+          'message',
+          store.dbPath,
+          `SELECT "create_time", "sort_seq" FROM ${quotedTable} ORDER BY "sort_seq" DESC, "local_id" DESC LIMIT 1`
+        )
+        if (minRows.length === 0 && maxRows.length === 0) {
+          return { orderStrategy, sortSeqUsesMillis: false }
+        }
+        sortSeqUsesMillis =
+          this.isMillisScaleSortSeqRow(minRows[0]) && this.isMillisScaleSortSeqRow(maxRows[0])
+      }
+      const meta: MessageStoreQueryMeta = { orderStrategy, sortSeqUsesMillis }
+      this.messageStoreQueryMetaCache.set(key, meta)
+      return meta
+    } catch {
+      this.messageStoreQueryMetaCache.set(key, fallback)
+      return fallback
+    }
+  }
+
+  private buildMessageTableScanSql(
+    table: Wcdb4MessageStore,
+    meta: MessageStoreQueryMeta,
+    begin: number,
+    end: number,
+    limit: number | undefined,
+    offset: number,
+    includeOffset: boolean
+  ): string {
+    const useSortSeq = meta.orderStrategy === 'sort_seq'
+    const where: string[] = []
+    if (useSortSeq && meta.sortSeqUsesMillis) {
+      if (begin > 0) {
+        const minSortSeq = Math.max(0, (begin - SORT_SEQ_RANGE_PADDING_SEC) * 1000)
+        where.push(`"sort_seq" >= ${minSortSeq}`)
+      }
+      if (end > 0) {
+        const maxSortSeq = (end + SORT_SEQ_RANGE_PADDING_SEC) * 1000
+        where.push(`"sort_seq" <= ${maxSortSeq}`)
+      }
+    }
+    if (begin > 0) where.push(`"create_time" >= ${begin}`)
+    if (end > 0) where.push(`"create_time" <= ${end}`)
+    const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : ''
+    const order = limit ? 'DESC' : 'ASC'
+    const orderColumn = useSortSeq ? '"sort_seq"' : '"create_time"'
+    const rowLimit = limit ? (useSortSeq ? Math.min(5000, limit + 16) : limit) : 5000
+    const offsetSql = includeOffset ? ` OFFSET ${offset}` : ''
+    return `${this.messageTableSelect(table)}${whereSql} ORDER BY ${orderColumn} ${order}, "local_id" ${order} LIMIT ${rowLimit}${offsetSql}`
+  }
+
   private listMessageStores(username: string): Wcdb4MessageStore[] {
+    if (this.isNativeHandleOpen()) {
+      const cached = this.readCachedMessageStores(username)
+      if (cached) return cached
+    }
     let stores: Wcdb4MessageStore[] = []
     if (this.wcdbGetMessageTableStats) {
       try {
@@ -2333,13 +2662,33 @@ export class Wcdb4Client {
         if (!this.isBizSession(username)) throw error
       }
     }
-    return stores.length > 0 ? stores : this.listFallbackMessageStores(username)
+    if (stores.length > 0 && this.isNativeHandleOpen()) {
+      if (!this.isEnterpriseSession(username)) {
+        stores = stores.map((store) => {
+          if (store.senderTableName) return store
+          const senderTableName = this.resolveSenderTableName(store.dbPath)
+          return senderTableName ? { ...store, senderTableName } : store
+        })
+      }
+      this.writeCachedMessageStores(username, stores)
+      return stores
+    }
+    if (stores.length > 0) return stores
+    const fallbackStores = this.listFallbackMessageStores(username)
+    if (fallbackStores.length > 0 && this.isNativeHandleOpen()) {
+      this.writeCachedMessageStores(username, fallbackStores)
+    }
+    return fallbackStores
   }
 
   private async listMessageStoresAsync(
     username: string,
     strict = false
   ): Promise<Wcdb4MessageStore[]> {
+    if (this.isNativeHandleOpen()) {
+      const cached = this.readCachedMessageStores(username)
+      if (cached) return cached
+    }
     let stores: Wcdb4MessageStore[] = []
     if (this.wcdbGetMessageTableStats) {
       try {
@@ -2355,7 +2704,28 @@ export class Wcdb4Client {
         if (!this.isBizSession(username)) throw error
       }
     }
-    return stores.length > 0 ? stores : this.listFallbackMessageStoresAsync(username, strict)
+    if (stores.length > 0 && this.isNativeHandleOpen()) {
+      if (!this.isEnterpriseSession(username)) {
+        const enriched: Wcdb4MessageStore[] = []
+        for (const store of stores) {
+          if (store.senderTableName) {
+            enriched.push(store)
+            continue
+          }
+          const senderTableName = await this.resolveSenderTableNameAsync(store.dbPath)
+          enriched.push(senderTableName ? { ...store, senderTableName } : store)
+        }
+        stores = enriched
+      }
+      this.writeCachedMessageStores(username, stores)
+      return stores
+    }
+    if (stores.length > 0) return stores
+    const fallbackStores = await this.listFallbackMessageStoresAsync(username, strict)
+    if (fallbackStores.length > 0 && this.isNativeHandleOpen()) {
+      this.writeCachedMessageStores(username, fallbackStores)
+    }
+    return fallbackStores
   }
 
   private parseMessageStores(rows: Record<string, unknown>[]): Wcdb4MessageStore[] {
@@ -4237,6 +4607,71 @@ export class Wcdb4Client {
       )
     } catch (error) {
       console.warn('[WCDB4] resolve video hardlink failed:', error)
+      return null
+    }
+  }
+
+  resolveFileHardlink(md5: string): Wcdb4FileHardlink | null {
+    if (!this.wcdbExecQuery || this.handle === null) return null
+    const normalizedMd5 = String(md5 || '')
+      .trim()
+      .toLowerCase()
+    if (!/^[a-f0-9]{32}$/.test(normalizedMd5)) return null
+
+    const hardlinkDb = this.findHardlinkDb()
+    if (!hardlinkDb) return null
+
+    try {
+      const escaped = normalizedMd5.replace(/'/g, "''")
+      const sql =
+        `SELECT f.md5, f.file_name, f.file_size, f.modify_time, ` +
+        `IFNULL(d1.username, '') AS dir1, IFNULL(d2.username, '') AS dir2 ` +
+        `FROM file_hardlink_info_v4 f ` +
+        `LEFT JOIN dir2id d1 ON d1.rowid = f.dir1 ` +
+        `LEFT JOIN dir2id d2 ON d2.rowid = f.dir2 ` +
+        `WHERE lower(f.md5) = '${escaped}' ` +
+        `ORDER BY f.modify_time DESC`
+      const rows = this.callJson<Record<string, unknown>[]>((handle, outJson) =>
+        this.wcdbExecQuery!(handle, 'media', hardlinkDb, sql, outJson)
+      )
+      if (!Array.isArray(rows) || rows.length === 0) return null
+
+      const fileRoot = path.resolve(this.accountRoot, 'msg', 'file')
+      if (!fs.existsSync(fileRoot)) return null
+      const realRoot = fs.realpathSync(fileRoot)
+
+      for (const row of rows) {
+        const fileName = path.basename(String(row.file_name || '').trim().replace(/\\/g, '/'))
+        if (!fileName) continue
+        const dir1 = String(row.dir1 || '').trim()
+        const dir2 = String(row.dir2 || '').trim()
+        const candidates: string[] = []
+        if (dir1 && dir2) candidates.push(path.resolve(realRoot, dir1, dir2, fileName))
+        if (dir1) candidates.push(path.resolve(realRoot, dir1, fileName))
+        candidates.push(path.resolve(realRoot, fileName))
+
+        for (const candidate of candidates) {
+          if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${path.sep}`)) continue
+          try {
+            if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) continue
+            const realPath = fs.realpathSync(candidate)
+            if (realPath !== realRoot && !realPath.startsWith(`${realRoot}${path.sep}`)) continue
+            const parsedSize = Number(row.file_size)
+            return {
+              md5: normalizedMd5,
+              file_name: fileName,
+              file_size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : undefined,
+              dir1: dir1 || undefined,
+              dir2: dir2 || undefined,
+              full_path: realPath
+            }
+          } catch {
+            continue
+          }
+        }
+      }
+      return null
+    } catch {
       return null
     }
   }

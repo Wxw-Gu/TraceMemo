@@ -161,6 +161,22 @@ describe('message parser', () => {
     }
   )
 
+  it('extracts fileExt, fileSize, and fileMd5 from file appmsg XML', () => {
+    const parsed = parseMessageContent(
+      '<msg><appmsg><type>6</type><title>测试报告.md</title><appname>微信电脑版</appname><appattach><totallen>13003</totallen><fileext>md</fileext><cdnattachurl>3057_fixture</cdnattachurl><aeskey>11111111111111111111111111111111</aeskey></appattach><md5>0123456789abcdef0123456789abcdef</md5></appmsg></msg>',
+      49
+    )
+    expect(parsed).toMatchObject({
+      type: 'share',
+      title: '测试报告.md',
+      appname: '微信电脑版',
+      typeVal: '6',
+      fileExt: 'md',
+      fileSize: 13003,
+      fileMd5: '0123456789abcdef0123456789abcdef'
+    })
+  })
+
   it('decodes XML entities in file titles used for attachment lookup', () => {
     const parsed = parseMessageContent(
       '<appmsg><type>6</type><title>Check-in Voucher （Samabe Bali Suites &amp; Villas）.pdf</title></appmsg>',

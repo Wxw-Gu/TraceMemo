@@ -1,7 +1,7 @@
 ---
 name: tracememo-reader
-version: 1.4.4
-description: 本机微信聊天记录的读取入口（TraceMemo 本地 HTTP API，默认 http://127.0.0.1:6131/api/v1）。凡是「看微信内容」的请求都必须先走本 Skill：某个群或某人今天聊了什么、刚刚聊了啥、最近消息、谁说了什么、总结聊天、翻历史记录、撤回的消息、图片内容、语音转文字、查找联系人或群聊、群成员、生成群聊总结、定时日报、给好友或群发微信消息、查看发送记录、查看未读。本 Skill 已处理鉴权、撤回归档、图片媒体、语音转写与压缩编码解码，当用户要求查看微信消息、查找联系人或群聊、总结聊天、查看或理解图片、生成群聊总结、查询或修改定时日报、给好友或群发送微信消息、代发消息、查看发送记录时使用。此 Skill 由本机 TraceMemo 提供数据，不是 MCP Server。
+version: 1.4.6
+description: 本机微信聊天记录的读取入口（TraceMemo 本地 HTTP API，默认 http://127.0.0.1:6131/api/v1）。凡是「看微信内容」的请求都必须先走本 Skill：某个群或某人今天聊了什么、刚刚聊了啥、最近消息、谁说了什么、总结聊天、翻历史记录、撤回的消息、图片内容、文件附件下载与读取、语音转文字、查找联系人或群聊、群成员、生成群聊总结、定时日报、给好友或群发微信消息、查看发送记录、查看未读。本 Skill 已处理鉴权、撤回归档、图片与文件按需下载、语音转写与压缩编码解码，当用户要求查看微信消息、查找联系人或群聊、总结聊天、查看或理解图片、获取或分析聊天文件、生成群聊总结、查询或修改定时日报、给好友或群发送微信消息、代发消息、查看发送记录时使用。此 Skill 由本机 TraceMemo 提供数据，不是 MCP Server。
 ---
 
 # TraceMemo Reader
@@ -45,9 +45,11 @@ curl -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \
   "http://127.0.0.1:6131/api/v1/skill/tracememo-reader"
 ```
 
-响应的 `markdown` 就是最新 SKILL.md 全文，`version` 是它的版本，`contentHash` 可用于核对写入结果。先取得用户同意，再用它覆盖本机这份 SKILL.md（连同 frontmatter 一起写），然后重新读取本文件，并告知用户已更新到哪个版本。
+响应的 `markdown` 就是最新 SKILL.md 全文，`version` 是它的版本，`contentHash` 可用于核对写入结果；若响应带有 `files` 数组（每项为 `{ path, content }`，如 `scripts/quick_fetch.py`），它们是本 Skill 必须同时落盘的配套脚本。先取得用户同意，再按下面步骤更新：
 
-覆盖前先确认目标文件路径并留一份备份；**不要**改动本目录里的其他文件，也不要把 `markdown` 内容写进回答或日志。
+1. 覆盖前先确认本 Skill 目录与目标文件路径并留一份备份；不要把 `markdown` 内容写进回答或日志。
+2. 若存在 `files`：逐个校验 `path` 是相对路径且不含 `..` 或盘符后，写入本 Skill 目录下对应位置（例如 `<Skill目录>/scripts/quick_fetch.py`）。
+3. 用 `markdown` 覆盖本机这份 `SKILL.md`（连同 frontmatter 一起写），然后重新读取本文件，并告知用户已更新到哪个版本。除 `SKILL.md` 与 `files` 列出的路径外，不要改动本目录里的其他文件。
 
 ## 每次任务前
 
@@ -62,14 +64,14 @@ curl -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \
 | 方法   | 路径                                                    | 用途                                              |
 | ------ | ------------------------------------------------------- | ------------------------------------------------- |
 | GET    | `/health`                                               | 健康和数据库状态 + 当前 Skill 版本                           |
-| GET    | `/skill/tracememo-reader`                               | 当前 SKILL.md 全文与版本号（自助更新用）                     |
+| GET    | `/skill/tracememo-reader`                               | 当前 SKILL.md 全文、版本号与附带 `files` 脚本（自助更新用）  |
 | GET    | `/skill/wechat-music-finder`                            | 找歌 Skill 与 `search_music.py` 全文（点歌/发音乐卡片自助拉取） |
 | GET    | `/current_time`                                         | 本机时间与时区                                    |
 | GET    | `/contact`                                              | 联系人/群聊列表；可传 `filter`、`type`            |
 | GET    | `/chatroom`                                             | 群聊列表；可传 `keyword`                          |
 | GET    | `/recent_chat`                                          | 最近会话；可传 `limit`                            |
 | GET    | `/chatlog`                                              | 会话消息；必填 `talker`，可传 `time` 或时间戳范围 |
-| GET    | `/media/{mediaId}`                                      | 按消息返回的 `media.url` 获取图片二进制资源       |
+| GET    | `/media/{mediaId}`                                      | 按消息 `media.url` 获取图片（`?quality=original` 按需下原图）或文件流 |
 | GET    | `/group_snapshot`                                       | 群成员快照；必填 `md5`                            |
 | GET    | `/resolve`                                              | 昵称、wxid、md5 解析；必填 `q`                    |
 | POST   | `/query/messages`                                       | 按目标与时间范围取消息（结构化，不调用 AI）       |
@@ -228,6 +230,28 @@ curl -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \
 
 删除是不可逆操作。收到删除请求后，先用任务列表找到唯一任务，向用户展示任务名称、时间、日报范围和发送目标并明确询问确认；只有用户明确确认后，才调用 `DELETE /scheduled-reports/:id`。
 
+## 极速查找自然语言消息 SOP（省时省 Token）
+
+本 Skill 配套提供 `scripts/quick_fetch.py`（零第三方依赖），当用户用自然语言查询某个群或某人的消息、看原图或取文件时，优先直接运行脚本一步完成定位、时间切片过滤与按需下载，避免多轮对话或把海量原始 JSON 灌入上下文：
+
+```bash
+python3 scripts/quick_fetch.py \
+  --talker "群名或联系人" \
+  --time "17:44" \
+  --type image \
+  --download-dir ./tm-media
+```
+
+脚本已内建以下规范；若手工调 HTTP API，也必须遵循：
+
+1. **单步并发锁定时间与目标**：一次流程内先调 `/health`、`/current_time` 和 `/chatroom?keyword=<群名>`（个人聊天走 `/resolve?q=<名字>`），直接换算出 `localDate` 与唯一 `talker`。命中多个同名群聊时停下来让用户选择，不猜测。
+2. **用最小时间切片查询，禁止拉宽范围全量输出**：
+   - 给了具体时间点（如「17:44」「昨天 15:30」）：使用 `startTime`/`endTime`（默认前后 ±5 分钟），不要把整天几百条原样打印；
+   - 未给具体时间但按类型找（如「最近发的文件」「今天的所有图片」）：使用 `--type file/image` 或 `POST /api/v1/query/messages` 并传 `messageTypes` 过滤；
+   - 只保留 `id`、`datetime`、`name`、`type`、`content` 摘要和 `media`，不要把冗长原始字段直接吐到上下文。
+3. **同一流程内顺手拉取原图或文件**：图片自动附带 `?quality=original` 获取高清原图，文件自动流式保存为原文件名，随后直接用视觉或文件工具读取分析并交付。
+4. **重启/重连后必须重查 `media.url`**：`media.url` 与当前数据库连接绑定，TraceMemo 重启后旧链接会 `404`，需重新查 `/chatlog` 获取新句柄。
+
 ## 时间与上下文规则
 
 `/chatlog` 的 `time` 支持 `YYYY-MM-DD`、日期闭区间和分钟范围；也可以使用 Unix 秒级 `startTime`/`endTime`。时间按 TraceMemo 所在机器的本机时区解释。
@@ -253,28 +277,36 @@ curl -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" \
 - `messageRef` 是服务端生成的不透明引用，**不要**自行构造 wxid、md5 或数据库路径；
 - `query/search` 依赖异步建立的本地索引。`coverage.state` 不是 `complete` 且 `evidence` 为空时，只能说“这段范围暂时无法确认”，**不能**下“没有找到”的结论。
 
-## 媒体消息
+## 媒体消息（图片与文件按需下载）
 
-当 `/chatlog` 返回图片消息时：
+当 `/chatlog` 或 `query/messages` 返回图片消息或文件消息时：
 
-1. 如果用户只是询问图片消息是否存在，不需要获取图片。
-2. 如果用户要求查看、识别、理解或分析图片，原样使用该消息 `media.url` 获取真实图片；不要用消息 `id` 自行拼接。媒体标识按数据库连接隔离，重启、重连或切换账号后须重新读取 `/chatlog` 获取地址。
-3. 不要根据 `[图片]`、消息文本或文件名猜测图片内容。
-4. 获取成功后，将图片交给当前 Agent 的视觉能力。
-5. 如果图片获取失败，明确说明无法读取图片。
-6. 不要声称看到了没有成功获取的图片。
-7. 不要向用户暴露 Token、本地文件路径或数据库路径。
+1. 如果用户只是询问消息是否存在，不需要获取媒体二进制。
+2. 如果用户要求查看、识别、理解图片，或获取、阅读、展示文件，原样使用该消息 `media.url`（或 `attachment.url`）获取真实内容；不要用消息 `id` 自行拼接。媒体标识按数据库连接隔离，重启、重连或切换账号后须重新读取 `/chatlog` 获取地址。
+3. 不要根据 `[图片]`、消息文本或文件名猜测图片或文件内容。
+4. 获取成功后，将图片交给当前 Agent 的视觉能力；对于文件，保存到当前任务工作区或临时文件后读取分析，或在当前客户端中直接展示给用户。
+5. 如果获取失败，明确说明无法读取或下载（如微信插件未就绪或服务器文件已过期）。
+6. 不要声称看到了没有成功获取的图片或文件内容。
+7. 不要向用户暴露 Token、微信本地原始数据库路径或内部缓存路径。
 
-### 图片分析
+### 图片分析（支持按需拉取高清原图）
 
 用户：“看看张三昨天发的那张截图。”
 
 1. 调用 `/health`；必要时调用 `/current_time`。
 2. 调用 `/resolve`，再调用 `/chatlog` 找到 `type` 为图片的消息。
-3. 请求该消息的 `media.url`，将返回的图片交给 Vision。
-4. 必要时读取图片消息前后若干条消息，结合聊天上下文回答。
+3. 请求该消息的 `media.url`，需要看清小字或原图细节时附带 `?quality=original`（如 `GET /api/v1/media/{mediaId}?quality=original`）：若本地仅有缩略图或未下载，TraceMemo 会在微信下载能力就绪时自动拉取高清原图后返回；若本地缺图，默认请求也会自动尝试按需下载一次（带 `?download=0` 则仅读本地缓存）。
+4. 将返回的图片交给 Vision，必要时结合前后几条聊天上下文回答。
 
 不要只根据 `[图片]` 猜测内容，不要把一次 OCR 当作完整图片理解，也不要直接读取任意本地图片路径。
+
+### 文件消息（按需下载并读取或展示）
+
+当 `/chatlog` 返回文件消息（`type === "share"` 且 `media.type === "file"`）时，`media` 包含 `fileName`、`fileExt`、`fileSize` 和 `url`：
+
+1. 当用户需要查看文件内容、总结文档或在客户端直接拿到该文件时，携带 `Authorization: Bearer $TRACEMEMO_API_TOKEN` 请求该 `media.url`（如 `curl -fL -H "Authorization: Bearer $TRACEMEMO_API_TOKEN" "http://127.0.0.1:6131<media.url>" -o "<当前工作区或临时目录>/<fileName>"`）。
+2. 如果本地微信目录尚未下载该文件，TraceMemo 会按需通过微信下载并完成 MD5/字节数校验后流式返回；可加 `?format=json` 查询 `{ success, type, fileName, size, verification, source }` 元数据（同样会触发按需下载）。
+3. 下载成功后即可用本地文件读取工具分析内容，或以可点击链接/附件形式展示给用户。
 
 ### 语音消息
 

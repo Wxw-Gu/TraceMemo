@@ -68,8 +68,6 @@ export interface ReportGenerationConfig {
   themeId: ReportV2ThemeId
   presetId?: string
   presetName?: string
-  /** 默认展示底部开源仓库地址，允许用户在设置中关闭。 */
-  showRepoUrlInFooter?: boolean
   mediaAnalysis?: ReportMediaAnalysisConfig
 }
 
@@ -90,7 +88,6 @@ export interface ReportGenerationConfigSnapshot {
   visionModelName?: string
   segmentedAnalysis?: boolean
   segmentCount?: number
-  showRepoUrlInFooter?: boolean
 }
 
 export interface ReportPreset {

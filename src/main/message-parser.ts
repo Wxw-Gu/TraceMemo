@@ -21,6 +21,9 @@ type ShareContent = {
   url: string
   appname?: string
   typeVal?: string
+  fileExt?: string
+  fileSize?: number
+  fileMd5?: string
   articles?: ShareArticle[]
 }
 type ForwardedMessageItem = {
@@ -568,6 +571,23 @@ function parseShareMessage(content: string): ParsedContent {
         extractXmlValue(content, 'appInfo')
     ) || ''
   const typeVal = extractXmlValue(content, 'type') || ''
+  const contentWithoutRefer = isFileMessage
+    ? content.replace(/<refermsg\b[^>]*>[\s\S]*?<\/refermsg>/gi, '')
+    : ''
+  const attachScope = isFileMessage
+    ? /<appattach\b[^>]*>([\s\S]*?)<\/appattach>/i.exec(contentWithoutRefer)?.[1] || ''
+    : ''
+  const readFileXmlField = (tag: string): string =>
+    (attachScope ? extractXmlValue(attachScope, tag) : '') ||
+    extractXmlValue(contentWithoutRefer, tag)
+  const fileExt = isFileMessage
+    ? readFileXmlField('fileext').trim().replace(/^\.+/, '').toLowerCase() || undefined
+    : undefined
+  const parsedFileSize = isFileMessage
+    ? Number.parseInt(readFileXmlField('totallen') || '0', 10)
+    : 0
+  const fileSize = parsedFileSize > 0 ? parsedFileSize : undefined
+  const fileMd5 = isFileMessage ? normalizeMd5(readFileXmlField('md5')) : undefined
 
   if (!title && !url) {
     return { type: 'unknown', raw: content }
@@ -580,6 +600,9 @@ function parseShareMessage(content: string): ParsedContent {
     url,
     appname,
     typeVal,
+    ...(fileExt ? { fileExt } : {}),
+    ...(fileSize ? { fileSize } : {}),
+    ...(fileMd5 ? { fileMd5 } : {}),
     articles: articles.length > 1 ? articles : undefined
   }
 }

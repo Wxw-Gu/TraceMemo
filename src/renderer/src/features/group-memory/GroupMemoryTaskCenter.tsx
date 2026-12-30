@@ -1,3 +1,4 @@
+import { TaskUsage, Resume } from './TaskUsage'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import type {
   GroupMemoryBackgroundTask,
@@ -36,10 +37,7 @@ export const TASK_STATUS_LABELS: Record<GroupMemoryBackgroundTaskStatus, string>
 
 export function isTaskActiveStatus(status: GroupMemoryBackgroundTaskStatus): boolean {
   return (
-    status === 'prechecking' ||
-    status === 'queued' ||
-    status === 'running' ||
-    status === 'merging'
+    status === 'prechecking' || status === 'queued' || status === 'running' || status === 'merging'
   )
 }
 
@@ -183,10 +181,7 @@ export function GroupMemoryGlobalTaskBar({
     })
   }, [])
 
-  const activeTasks = useMemo(
-    () => tasks.filter((t) => isTaskActiveStatus(t.status)),
-    [tasks]
-  )
+  const activeTasks = useMemo(() => tasks.filter((t) => isTaskActiveStatus(t.status)), [tasks])
   const attentionTasks = useMemo(
     () =>
       tasks.filter(
@@ -276,8 +271,6 @@ export function GroupMemoryGlobalTaskBar({
               <p className="gm-muted-text">当前没有后台提炼任务记录。</p>
             ) : (
               tasks.map((task) => {
-                const produced =
-                  task.createdCount + task.updatedCount + task.evolvedCount + task.conflictCount
                 const active = isTaskActiveStatus(task.status)
                 const scopeLabel =
                   task.scopeMode === 'comprehensive'
@@ -328,19 +321,7 @@ export function GroupMemoryGlobalTaskBar({
 
                     <p className="gm-task-phase">{task.currentPhaseLabel}</p>
 
-                    <div className="gm-task-metrics">
-                      <span>
-                        批次 {task.processedBatches}/{task.totalBatches}
-                      </span>
-                      <span>
-                        已分析 {task.analyzedMessages}/{task.plannedMessages} 条
-                      </span>
-                      <span>生成记忆 {produced} 条</span>
-                      <span>AI 调用 {task.callsUsed} 次</span>
-                      <span>Token {task.tokensUsed.toLocaleString()}</span>
-                      <span>耗时 {formatTaskDuration(task.elapsedMs)}</span>
-                    </div>
-
+                    <TaskUsage task={task} />
                     {expandedDiagTaskId === task.taskId ? (
                       <TaskDiagnosticsPanel diagnostics={task.diagnostics} />
                     ) : null}
@@ -390,25 +371,14 @@ export function GroupMemoryGlobalTaskBar({
                         </Button>
                       ) : null}
 
-                      {task.canResume && !active ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          data-testid={`gm-task-resume-${task.taskId}`}
-                          onClick={async () => {
-                            await window.api.groupMemoryResumeBackgroundTask({
-                              taskId: task.taskId,
-                              ...(task.status === 'budget_exhausted'
-                                ? { additionalAiCalls: 50 }
-                                : {})
-                            })
-                            await reloadTasks()
-                          }}
-                        >
-                          {task.status === 'budget_exhausted' ? '追加预算并继续' : '继续'}
-                        </Button>
-                      ) : null}
-
+                      {task.canResume && !active && (
+                        <Resume
+                          key={task.taskId}
+                          id={'gm-task-resume-' + task.taskId}
+                          task={task}
+                          done={() => void reloadTasks()}
+                        />
+                      )}
                       {active || task.canResume ? (
                         <Button
                           size="sm"

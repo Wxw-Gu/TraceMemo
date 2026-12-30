@@ -130,6 +130,28 @@ export function AutoDownloadOriginalImagePage({
     }
   }
 
+  const handleToggleFile = async (checked: boolean): Promise<void> => {
+    setSaving(true)
+    setError(null)
+    try {
+      const result = await window.api.setAutoDownloadFile(checked)
+      setStatus(result.status)
+      if (!result.success) {
+        const message = result.error || '未检测到已授权的微信发送能力，无法开启自动下载文件'
+        setError(message)
+        onNotice(message)
+        return
+      }
+      onNotice(checked ? '已开启自动下载文件' : '已关闭自动下载文件')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : '切换自动下载文件失败'
+      setError(message)
+      onNotice(message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const handleSaveScope = async (): Promise<void> => {
     setSavingScope(true)
     setError(null)
@@ -203,7 +225,8 @@ export function AutoDownloadOriginalImagePage({
   const canEnable = status?.canEnable === true
   const effectiveEnabled = status?.effectiveEnabled === true
   const effectiveVideoEnabled = status?.effectiveVideoEnabled === true
-  const anyEffectiveEnabled = effectiveEnabled || effectiveVideoEnabled
+  const effectiveFileEnabled = status?.effectiveFileEnabled === true
+  const anyEffectiveEnabled = effectiveEnabled || effectiveVideoEnabled || effectiveFileEnabled
   const badgeText = loading
     ? '检测中'
     : anyEffectiveEnabled
@@ -223,8 +246,10 @@ export function AutoDownloadOriginalImagePage({
     <div className="settings-page">
       <header className="settings-page-header">
         <div>
-          <h1>下载原图</h1>
-          <p>收到新图片或视频消息时自动请求微信下载到本地并缓存，打开会话即可直接查看原图或播放视频。</p>
+          <h1>下载原图视频文件</h1>
+          <p>
+            收到新图片、视频或文件消息时自动请求微信下载到本地并缓存，打开会话即可直接查看原图、播放视频或打开文件。
+          </p>
         </div>
         <span className={`settings-status-badge ${badgeClass}`}>{badgeText}</span>
       </header>
@@ -235,7 +260,7 @@ export function AutoDownloadOriginalImagePage({
             <Skeleton className="h-32 w-full" />
           ) : (
             <>
-              <h2 className="settings-section-heading">自动下载原图</h2>
+              <h2 className="settings-section-heading">下载原图视频文件</h2>
               <section className="settings-card grid gap-4">
                 <div className="flex items-start justify-between gap-4">
                   <div className="grid gap-1">
@@ -273,6 +298,25 @@ export function AutoDownloadOriginalImagePage({
                   />
                 </div>
 
+                <div
+                  className="flex items-start justify-between gap-4 border-t border-border-subtle pt-4"
+                  style={{ borderTop: '1px solid var(--wxex-border)', paddingTop: 14 }}
+                >
+                  <div className="grid gap-1">
+                    <span className="settings-card-kicker">文件缓存</span>
+                    <strong className="text-base">收到新文件时自动下载文件</strong>
+                    <p className="text-sm text-muted-foreground">
+                      默认关闭。开启后，收到新文件消息时，TraceMemo 会下载文件并写入本地缓存，直接可打开；同样遵循下方群聊/联系人过滤范围。
+                    </p>
+                  </div>
+                  <Switch
+                    checked={effectiveFileEnabled}
+                    disabled={saving || (!effectiveFileEnabled && !canEnable)}
+                    onCheckedChange={(checked) => void handleToggleFile(checked)}
+                    aria-label="开启自动下载文件"
+                  />
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle px-3 py-2.5 text-sm">
                   <div className="grid gap-0.5">
                     <span className="text-xs text-muted-foreground">依赖能力：微信发送</span>
@@ -305,9 +349,10 @@ export function AutoDownloadOriginalImagePage({
                 {status &&
                 (status.downloadedCount > 0 ||
                   status.videoDownloadedCount > 0 ||
+                  status.fileDownloadedCount > 0 ||
                   status.inFlightCount > 0 ||
                   status.failedCount > 0) ? (
-                  <div className="grid grid-cols-4 gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                     <div className="rounded-lg border border-border-subtle px-3 py-2">
                       <span className="block text-xs text-muted-foreground">已自动下载原图</span>
                       <strong className="mt-1 block text-sm">{status.downloadedCount} 张</strong>
@@ -315,6 +360,10 @@ export function AutoDownloadOriginalImagePage({
                     <div className="rounded-lg border border-border-subtle px-3 py-2">
                       <span className="block text-xs text-muted-foreground">已自动下载视频</span>
                       <strong className="mt-1 block text-sm">{status.videoDownloadedCount} 个</strong>
+                    </div>
+                    <div className="rounded-lg border border-border-subtle px-3 py-2">
+                      <span className="block text-xs text-muted-foreground">已自动下载文件</span>
+                      <strong className="mt-1 block text-sm">{status.fileDownloadedCount} 个</strong>
                     </div>
                     <div className="rounded-lg border border-border-subtle px-3 py-2">
                       <span className="block text-xs text-muted-foreground">队列 / 下载中</span>

@@ -7,6 +7,7 @@ vi.mock('../../src/main/services/recall-archive-service', () => ({
 }))
 
 import {
+  getFileMessageReference,
   getImageMessageReference,
   listMessages,
   listMessagesAsync,
@@ -148,5 +149,37 @@ describe('chat service image media handles', () => {
     expect(message.id).toBe('56')
     expect(message.media).toBeUndefined()
     expect(getImageMessageReference('56')).toBeNull()
+  })
+
+  it('registers isolated file media handles for file appmsg messages', () => {
+    connect({
+      first: [
+        image(IMAGE_A, {
+          messageType: '49',
+          msgContent:
+            '<msg><appmsg><title>spec.md</title><type>6</type><appattach><totallen>512</totallen><fileext>md</fileext><md5>cccccccccccccccccccccccccccccccc</md5></appattach></appmsg></msg>'
+        })
+      ]
+    })
+    const message = listMessages('first')[0]
+    expect(message.media).toMatchObject({
+      type: 'file',
+      available: true,
+      fileName: 'spec.md',
+      fileExt: 'md',
+      fileSize: 512
+    })
+    const fileId = decodeURIComponent(message.media!.url.slice('/api/v1/media/'.length))
+    expect(fileId).toMatch(/^file:[a-f0-9]{64}$/)
+    expect(getFileMessageReference(fileId)).toMatchObject({
+      sessionId: 'wxid_first',
+      localId: 56,
+      title: 'spec.md',
+      fileExt: 'md',
+      fileSize: 512,
+      fileMd5: 'cccccccccccccccccccccccccccccccc'
+    })
+    setChatDb(null)
+    expect(getFileMessageReference(fileId)).toBeNull()
   })
 })

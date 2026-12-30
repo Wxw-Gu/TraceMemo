@@ -20,7 +20,7 @@ import {
   screen
 } from 'electron'
 import { dirname, extname, join } from 'path'
-import { existsSync, promises as fsPromises } from 'fs'
+import { existsSync, promises as fsPromises, realpathSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import trayTemplateIcon from '../../resources/trayTemplate.png?asset'
@@ -29,6 +29,11 @@ import { createTrayImage } from './tray-icon'
 import { bootstrapWcdbNativeAsync, Wcdb4Client } from './wcdb4-client'
 import { VoiceService } from './voice-service'
 import { StickerService } from './sticker-service'
+import {
+  buildDownloadedFileTargetName,
+  extractFileAttachMeta,
+  FileAssetService
+} from './file-asset-service'
 import { collectForwardBundleImages, parseMessageContent } from './message-parser'
 import {
   ImageDecryptService,
@@ -101,6 +106,11 @@ import {
   setLocalVoiceTranscriptSnapshotProvider,
   setMessageEventBroker
 } from './http-server'
+import {
+  setDownloadedFilesDirProvider,
+  setFileMediaDownloader,
+  setOriginalImageMediaDownloader
+} from './http-media-service'
 import { skillResourceService } from './services/skill-resource-service'
 import { buildLocalApiCurlCommand, testLocalApiRequest } from './services/local-api-test-service'
 import { isWechatRunning } from './services/wechat-process-status'
@@ -121,13 +131,18 @@ import {
   normalizeAutoDownloadOriginalImageScope,
   type AutoDownloadOriginalImageScope,
   type AutoDownloadOriginalImageStatus,
+  type DownloadFileRequest,
+  type DownloadFileResult,
   type DownloadOriginalImageRequest,
   type DownloadOriginalImageResult,
   type DownloadVideoRequest,
   type DownloadVideoResult,
+  type FileDownloadedEvent,
   type ImageMessageXmlRequest,
   type ImageMessageXmlResult,
   type OriginalImageDownloadedEvent,
+  type ResolveFileRequest,
+  type ResolveFileResult,
   type SetAutoDownloadOriginalImageResult,
   type VideoDownloadedEvent
 } from '../shared/image-message-xml'
@@ -635,6 +650,7 @@ function nextGetMessagesRequestId(): string {
 }
 import type { AppLogEntry } from '../shared/app-log'
 import { appUpdateService } from './services/app-update-service'
+import { startupConfirmation } from './services/mac-update/installation'
 import { clearCache, getCacheSummary, openKnowledgeDirectory } from './services/cache-service'
 import { imageTextIndexService } from './services/image-text-index-service'
 import {
@@ -1176,6 +1192,7 @@ async function rebindActiveDatabaseServices(
 }
 let isQuitting = false
 const BUILD_MARK = 'wechat4-local-http-api-2026-07-03'
+const confirmUpdate = startupConfirmation()
 const TRAY_MODE =
   process.argv.includes('--tray') || (process.env['WXE_TRAY'] || '').toString() === '1'
 
@@ -2069,7 +2086,7 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   })
   createWindow()
   app.on('activate', () => showMainWindow(false))
-  void initExtensionSystem({
+  const extensionStartup = initExtensionSystem({
     readMemory: (id,account,req)=>{
       const contact=chat.listContacts().find(c=>c.m_nsUsrName===req.conversationId)
       if(!contact||!groupMemoryService) throw new Error('无法读取群记忆')
@@ -2114,11 +2131,26 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   ipcMain.handle('app-log:getPath', () => appLogger.logPath)
   ipcMain.handle('app-log:reveal', () => appLogger.reveal())
   ipcMain.handle('app-update:getState', () => appUpdateService.getState())
+  ipcMain.on('app-update:ready', (event) => {
+    if (
+      event.sender === primaryWindow?.webContents &&
+      event.senderFrame === event.sender.mainFrame
+    ) {
+      confirmUpdate('renderer')
+    }
+  })
+  ipcMain.handle('app-update:cancel', () => appUpdateService.cancelDownload())
   ipcMain.handle('app-update:check', () => appUpdateService.check())
   ipcMain.handle('app-update:download', () => appUpdateService.download())
-  appUpdateService.setBeforeQuitAndInstall(() =>
-    runQuitCleanup({ dbDrainTimeoutMs: 2_000, totalTimeoutMs: 4_000 })
-  )
+  appUpdateService.setBeforeQuitAndInstall(async () => {
+    if (process.platform !== 'darwin') {
+      return runQuitCleanup({ dbDrainTimeoutMs: 2_000, totalTimeoutMs: 4_000 })
+    }
+    await runQuitCleanup({ dbDrainTimeoutMs: 5_000, totalTimeoutMs: 15_000 })
+    if (!quitCleanupSucceeded) {
+      throw new Error('部分服务未能安全退出，已停止安装。请退出并重新打开 TraceMemo 后重试')
+    }
+  })
   ipcMain.handle('app-update:install', () => appUpdateService.install())
   ipcMain.handle('app-update:openDownloadPage', () => appUpdateService.openDownloadPage())
   ipcMain.handle('app-update:getIgnoredVersion', () => loadSettings().skippedUpdateVersion)
@@ -3393,6 +3425,64 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
           win.webContents.send('video:downloaded', event)
         }
       }
+    },
+    downloadFileForMessage: async (message) => {
+      const localIdNum = Math.trunc(Number(message.localId) || 0)
+      if (!message.sessionId || localIdNum <= 0) return { skipped: true }
+
+      const client = chat.getChatDb()?.getWcdb4Client()
+      if (!client) return { skipped: true }
+
+      const dbMeta = readAuthoritativeFileMetaFromDb(
+        client,
+        message.sessionId,
+        localIdNum,
+        message.createTime || undefined
+      )
+      const xml = dbMeta?.xml || message.content || ''
+      if (!/<type>\s*6\s*<\/type>/i.test(xml)) return { skipped: true }
+      const meta = dbMeta?.xml ? dbMeta : extractFileAttachMeta(xml)
+      const title = meta.title || (meta.fileExt ? `file.${meta.fileExt}` : '')
+      if (!meta.cdnAttachUrl || !meta.aesKey || !title) return { skipped: true }
+
+      const fileService = getSharedFileAssetService(client)
+      const existing = fileService.resolve(title, message.createTime || undefined, {
+        fileMd5: meta.md5,
+        fileSize: meta.fileSize
+      })
+      if (existing.success && existing.filePath) {
+        return { skipped: true }
+      }
+
+      const result = await downloadAndCacheFile({
+        sessionId: message.sessionId,
+        localId: localIdNum,
+        createTime: message.createTime,
+        title,
+        fileExt: meta.fileExt,
+        fileSize: meta.fileSize,
+        fileMd5: meta.md5
+      })
+      if (!result.success || !result.filePath) {
+        return { result }
+      }
+      const event: FileDownloadedEvent = {
+        sessionId: message.sessionId,
+        localId: localIdNum,
+        filePath: result.filePath,
+        fileName: result.fileName || title,
+        fileSize: result.fileSize,
+        md5: result.md5,
+        source: 'downloaded'
+      }
+      return { result, event }
+    },
+    onFileDownloaded: (event) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send('file:downloaded', event)
+        }
+      }
     }
   })
 
@@ -3415,6 +3505,12 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   )
 
   ipcMain.handle(
+    'image:setAutoDownloadFile',
+    async (_, enabled: boolean): Promise<SetAutoDownloadOriginalImageResult> =>
+      autoDownloadOriginalImageService.setFileEnabled(Boolean(enabled))
+  )
+
+  ipcMain.handle(
     'image:setAutoDownloadOriginalScope',
     async (_, scope: AutoDownloadOriginalImageScope): Promise<SetAutoDownloadOriginalImageResult> =>
       autoDownloadOriginalImageService.setScope(scope)
@@ -3434,6 +3530,256 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
     'video:download',
     async (_, request: DownloadVideoRequest): Promise<DownloadVideoResult> =>
       downloadAndRegisterVideo(request)
+  )
+
+  const getDownloadedFilesDir = (): string => join(app.getPath('userData'), 'downloaded-files')
+  // 跨 IPC 复用同一实例，避免每次 file:resolve 都重新遍历全部月份的 msg/file 目录。
+  let sharedFileAssetService: { client: Wcdb4Client; service: FileAssetService } | undefined
+  const getSharedFileAssetService = (client: Wcdb4Client): FileAssetService => {
+    if (!sharedFileAssetService || sharedFileAssetService.client !== client) {
+      sharedFileAssetService = {
+        client,
+        service: new FileAssetService(client, [getDownloadedFilesDir()])
+      }
+    }
+    return sharedFileAssetService.service
+  }
+
+  const isAllowedLocalFilePath = (candidatePath: string): string | null => {
+    const trimmed = String(candidatePath || '').trim()
+    if (!trimmed || !existsSync(trimmed)) return null
+    let resolvedTarget: string
+    try {
+      resolvedTarget = realpathSync(trimmed)
+    } catch {
+      return null
+    }
+    const allowedRoots: string[] = []
+    const dlDir = getDownloadedFilesDir()
+    if (existsSync(dlDir)) {
+      try {
+        allowedRoots.push(realpathSync(dlDir))
+      } catch {}
+    }
+    const accountRoot = chat.getChatDb()?.getWcdb4Client()?.getAccountRoot()
+    if (accountRoot) {
+      const wechatFileRoot = join(accountRoot, 'msg', 'file')
+      if (existsSync(wechatFileRoot)) {
+        try {
+          allowedRoots.push(realpathSync(wechatFileRoot))
+        } catch {}
+      }
+    }
+    const allowed = allowedRoots.some(
+      (root) => resolvedTarget === root || resolvedTarget.startsWith(`${root}${path.sep}`)
+    )
+    return allowed ? resolvedTarget : null
+  }
+
+  const readAuthoritativeFileMetaFromDb = (
+    client: Wcdb4Client,
+    sessionId?: string,
+    localId?: number,
+    createTime?: number
+  ) => {
+    const sid = String(sessionId || '').trim()
+    const lid = Math.trunc(Number(localId) || 0)
+    if (!sid || lid <= 0) return null
+    const raw = client.getRawMessageContent(sid, lid, createTime || undefined)
+    if (!raw) return null
+    const xml = raw.trim().includes('<') ? raw.trim() : unescapeXmlText(raw.trim())
+    return extractFileAttachMeta(xml)
+  }
+
+  ipcMain.handle(
+    'file:resolve',
+    async (_, request: ResolveFileRequest): Promise<ResolveFileResult> => {
+      const client = chat.getChatDb()?.getWcdb4Client()
+      if (!client) return { success: false, exists: false, error: '数据库尚未连接' }
+      const title = String(request?.title || '').trim()
+      if (!title) return { success: false, exists: false, error: '文件名为空' }
+
+      let expectedMd5 = String(request?.fileMd5 || '').trim().toLowerCase() || undefined
+      let expectedSize =
+        typeof request?.fileSize === 'number' && request.fileSize > 0
+          ? Math.trunc(request.fileSize)
+          : undefined
+      // 渲染层命中历史消息缓存时可能缺少 fileMd5/fileSize，回读原始 XML 获取权威指纹。
+      if ((!expectedMd5 || !expectedSize) && request?.sessionId && request?.localId) {
+        const dbMeta = readAuthoritativeFileMetaFromDb(
+          client,
+          request.sessionId,
+          request.localId,
+          request.createTime
+        )
+        expectedMd5 = expectedMd5 || dbMeta?.md5
+        expectedSize = expectedSize || dbMeta?.fileSize
+      }
+
+      const fileService = getSharedFileAssetService(client)
+      const resolved = fileService.resolve(title, request?.createTime, {
+        fileMd5: expectedMd5,
+        fileSize: expectedSize
+      })
+      if (!resolved.success || !resolved.filePath) {
+        return {
+          success: true,
+          exists: false,
+          ...(expectedSize ? { fileSize: expectedSize } : {})
+        }
+      }
+      return {
+        success: true,
+        exists: true,
+        filePath: resolved.filePath,
+        fileName: resolved.fileName || title,
+        fileSize: resolved.fileSize || expectedSize,
+        source: resolved.source
+      }
+    }
+  )
+
+  const downloadAndCacheFile = async (
+    request: DownloadFileRequest
+  ): Promise<DownloadFileResult> => {
+    const sessionId = String(request?.sessionId || '').trim()
+    const localId = Math.trunc(Number(request?.localId) || 0)
+    const createTime = Math.trunc(Number(request?.createTime) || 0)
+    const title = String(request?.title || '').trim()
+    const forceDownload = request?.forceDownload === true
+    const client = chat.getChatDb()?.getWcdb4Client()
+    if (!client) {
+      return { success: false, errorCode: 'DB_NOT_READY', error: '数据库尚未连接' }
+    }
+
+    const dbMeta = readAuthoritativeFileMetaFromDb(client, sessionId, localId, createTime)
+    const md5 = dbMeta?.md5 || String(request?.fileMd5 || '').trim().toLowerCase()
+    const totalLen = dbMeta?.fileSize || Math.trunc(Number(request?.fileSize) || 0)
+    const fileExt =
+      dbMeta?.fileExt ||
+      String(request?.fileExt || '').replace(/^\.+/, '').toLowerCase() ||
+      extname(title).replace(/^\.+/, '').toLowerCase()
+
+    const downloadedDir = getDownloadedFilesDir()
+    if (!forceDownload && title) {
+      const fileService = getSharedFileAssetService(client)
+      const existing = fileService.resolve(title, createTime || undefined, {
+        fileMd5: md5 || undefined,
+        fileSize: totalLen > 0 ? totalLen : undefined
+      })
+      if (existing.success && existing.filePath) {
+        return {
+          success: true,
+          filePath: existing.filePath,
+          fileName: existing.fileName || title,
+          fileSize: existing.fileSize,
+          source: existing.source || 'wechat'
+        }
+      }
+    }
+
+    if (!sessionId || localId <= 0) {
+      return {
+        success: false,
+        errorCode: 'MISSING_DOWNLOAD_PARAMS',
+        error: '缺少会话或消息序号，无法定位文件下载参数'
+      }
+    }
+
+    if (!dbMeta?.xml) {
+      return {
+        success: false,
+        errorCode: 'MISSING_DOWNLOAD_PARAMS',
+        error: '未能读取该文件消息的原始 XML'
+      }
+    }
+    const cdnAttachUrl = dbMeta.cdnAttachUrl || ''
+    const aesKey = dbMeta.aesKey || ''
+
+    if (!cdnAttachUrl || !aesKey) {
+      return {
+        success: false,
+        errorCode: 'MISSING_DOWNLOAD_PARAMS',
+        error: '该文件消息缺少 CDN 下载参数，无法下载'
+      }
+    }
+
+    const rawDisplayName = path.basename(
+      (title || dbMeta.title || `file.${fileExt || 'bin'}`).replace(/\\/g, '/')
+    )
+    const targetFileName = buildDownloadedFileTargetName(rawDisplayName, md5, createTime)
+
+    await fsPromises.mkdir(downloadedDir, { recursive: true })
+    const hostResult = await macWechatRuntimeManager.downloadFile({
+      fileid: cdnAttachUrl,
+      aeskey: aesKey,
+      ...(md5 ? { md5 } : {}),
+      ...(fileExt ? { file_ext: fileExt } : {}),
+      ...(totalLen > 0 ? { declared_length: totalLen } : {}),
+      save_dir: downloadedDir,
+      target_file_name: targetFileName,
+      timeout_ms: 180_000
+    })
+
+    if (!hostResult.success || !hostResult.file_path || !existsSync(hostResult.file_path)) {
+      const errorCode = hostResult.error_code || 'DOWNLOAD_FAILED'
+      const friendlyErrorMap: Record<string, string> = {
+        NO_MANAGER_YET: '微信下载组件尚未就绪，请先在微信内任意点开一个文件或图片后再试',
+        RUNTIME_NOT_READY: '微信下载组件尚未就绪，请确认微信已登录后再试',
+        LICENSE_REQUIRED: '微信插件未授权，请先在授权管理器中激活授权',
+        HOST_UNREACHABLE: '文件下载服务无响应，请确认微信已启动并加载插件',
+        WECHAT_NOT_RUNNING: '微信未运行，请先启动并登录微信',
+        NOT_BOUND: '尚未绑定当前微信，请先绑定微信运行时',
+        TIMEOUT: '微信下载文件超时（该文件可能已在服务器过期）',
+        DECRYPT_FAILED: '文件下载校验失败，请确认微信插件已更新到支持文件下载的版本'
+      }
+      return {
+        success: false,
+        errorCode,
+        error: friendlyErrorMap[errorCode] || hostResult.error || '文件下载失败'
+      }
+    }
+
+    return {
+      success: true,
+      filePath: hostResult.file_path,
+      fileName: rawDisplayName,
+      fileSize: hostResult.file_size,
+      md5: hostResult.md5 || md5 || undefined,
+      byteIdentical: hostResult.byte_identical,
+      verification: hostResult.verification,
+      source: 'downloaded'
+    }
+  }
+
+  ipcMain.handle(
+    'file:download',
+    async (_, request: DownloadFileRequest): Promise<DownloadFileResult> =>
+      downloadAndCacheFile(request)
+  )
+
+  setDownloadedFilesDirProvider(getDownloadedFilesDir)
+  setOriginalImageMediaDownloader(downloadAndCacheOriginalImage)
+  setFileMediaDownloader(downloadAndCacheFile)
+
+  ipcMain.handle(
+    'file:open',
+    async (_, filePath: string): Promise<{ success: boolean; error?: string }> => {
+      const safePath = isAllowedLocalFilePath(filePath)
+      if (!safePath) return { success: false, error: '文件不存在或不在允许访问的目录内' }
+      const errorMessage = await shell.openPath(safePath)
+      return errorMessage ? { success: false, error: errorMessage } : { success: true }
+    }
+  )
+
+  ipcMain.handle(
+    'file:reveal',
+    async (_, filePath: string): Promise<{ success: boolean; error?: string }> => {
+      const safePath = isAllowedLocalFilePath(filePath)
+      if (!safePath) return { success: false, error: '文件不存在或不在允许访问的目录内' }
+      shell.showItemInFolder(safePath)
+      return { success: true }
+    }
   )
 
   ipcMain.handle('image:getStatus', async () =>
@@ -3588,7 +3934,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
           startTime,
           endTime,
           options,
-          requestId
+          requestId,
+          'archive'
         )
         if (chat.isReady()) {
           saveCachedMessages(chat.getCurrentAccountRoot(), userMd5, startTime, endTime, messages)
@@ -4254,13 +4601,9 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       payload: {
         document: import('../shared/report-v2').ReportDocumentV2
         themeId?: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }
     ) => {
-      return exportReportDocumentV2(payload.document, {
-        themeId: payload.themeId,
-        showRepoUrlInFooter: payload.showRepoUrlInFooter
-      })
+      return exportReportDocumentV2(payload.document, { themeId: payload.themeId })
     }
   )
 
@@ -4271,7 +4614,6 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       payload: {
         reportId: string
         themeId: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }
     ) => {
       return updateGeneratedReportThemeV2(payload)
@@ -4865,6 +5207,9 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       if (patch.autoDownloadVideo === true) {
         delete (patch as { autoDownloadVideo?: boolean }).autoDownloadVideo
       }
+      if (patch.autoDownloadFile === true) {
+        delete (patch as { autoDownloadFile?: boolean }).autoDownloadFile
+      }
       if ('autoDownloadOriginalImageScope' in patch) {
         patch.autoDownloadOriginalImageScope = normalizeAutoDownloadOriginalImageScope(
           patch.autoDownloadOriginalImageScope
@@ -5260,6 +5605,10 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
   setupTray()
   if (TRAY_MODE) app.dock?.hide()
+  void Promise.all([extensionStartup, wcdbBootstrapPromise]).then(
+    () => confirmUpdate('services'),
+    () => console.warn('[Startup] 后台组件初始化未完成')
+  )
 })
 
 // 除 macOS 外，所有窗口关闭时退出应用。在 macOS 上，
@@ -5276,6 +5625,7 @@ app.on('window-all-closed', () => {
 
 let quitCleanupPromise: Promise<void> | null = null
 let quitCleanupComplete = false
+let quitCleanupSucceeded = false
 
 function runQuitCleanup(options?: {
   dbDrainTimeoutMs?: number
@@ -5307,8 +5657,8 @@ function runQuitCleanup(options?: {
     let timedOut = false
     let nativeCallsDrained = true
     const cleanupAll = Promise.allSettled([
-      disposeExtensionSystem().catch(() => undefined),
-      apiServer.stop().catch(() => undefined),
+      disposeExtensionSystem(),
+      apiServer.stop(),
       chat.closeChatDbForQuit(dbDrainTimeoutMs).then(
         (drained) => {
           nativeCallsDrained = drained
@@ -5317,8 +5667,8 @@ function runQuitCleanup(options?: {
           nativeCallsDrained = false
         }
       ),
-      voiceRecognition?.dispose().catch(() => undefined),
-      knowledgeSearchService?.dispose().catch(() => undefined)
+      voiceRecognition?.dispose(),
+      knowledgeSearchService?.dispose()
       /*
        * Deliberately do NOT stop the macOS native runtime here.
        *
@@ -5337,7 +5687,7 @@ function runQuitCleanup(options?: {
 
     let timer: ReturnType<typeof setTimeout> | null = null
     try {
-      await Promise.race([
+      const results = await Promise.race([
         cleanupAll,
         new Promise<void>((resolve) => {
           timer = setTimeout(() => {
@@ -5346,6 +5696,8 @@ function runQuitCleanup(options?: {
           }, totalTimeoutMs)
         })
       ])
+      quitCleanupSucceeded =
+        !!results && nativeCallsDrained && results.every((result) => result.status === 'fulfilled')
     } finally {
       if (timer) clearTimeout(timer)
     }
@@ -5354,6 +5706,8 @@ function runQuitCleanup(options?: {
       console.warn(`[Shutdown] cleanup timed out after ${totalTimeoutMs}ms`)
     } else if (!nativeCallsDrained) {
       console.warn('[Shutdown] WCDB async calls did not fully drain before quit')
+    } else if (!quitCleanupSucceeded) {
+      console.warn('[Shutdown] one or more services failed to stop')
     }
     console.log('[Shutdown] cleanup completed')
   })()

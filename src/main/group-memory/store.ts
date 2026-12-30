@@ -1,3 +1,4 @@
+import { preferenceKey } from './fact-key'
 import {
   cleanAliases,
   type MemoryProfile,
@@ -40,7 +41,7 @@ import {
   type GroupMemoryTaskDiagnostics
 } from '../../shared/group-memory'
 
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
 
 export class GroupMemoryRevisionError extends Error {
   constructor(message = '该记忆已被其他操作修改，请刷新后重试') {
@@ -58,6 +59,7 @@ export class GroupMemoryStorageError extends Error {
 
 export interface UpsertExtractedEntryInput {
   references?: string[]
+  localOnly?: boolean
   scope: GroupMemoryScope
   kind: GroupMemoryKind
   summary: string
@@ -596,10 +598,22 @@ export class GroupMemoryStore {
         this.db.exec("ALTER TABLE gm_entries ADD COLUMN people_json TEXT NOT NULL DEFAULT '[]'")
       }
       for (const event of ['DELETE', 'UPDATE']) {
-        this.db.exec(`CREATE TRIGGER IF NOT EXISTS gm_profile_${event} AFTER ${event} ON gm_entries
-          BEGIN UPDATE gm_profiles SET data=json_remove(data,'$.digest','$.cards','$.tags','$.sources','$.impression')
+        this.db.exec(`CREATE TRIGGER IF NOT EXISTS gm_tag_profile_${event} AFTER ${event} ON gm_tags
+          WHEN OLD.source='manual'
+          BEGIN UPDATE gm_profiles SET data=json_remove(data,'$.digest','$.cards','$.tags','$.sources','$.impression','$.atlas')
+          WHERE account_key=OLD.account_key AND conversation_key=OLD.conversation_key AND subject_id=OLD.subject_id; END`)
+        this.db
+          .exec(`DROP TRIGGER IF EXISTS gm_profile_${event}; CREATE TRIGGER gm_profile_${event} AFTER ${event} ON gm_entries
+          BEGIN UPDATE gm_profiles SET data=json_remove(data,'$.digest','$.cards','$.tags','$.sources','$.impression','$.atlas')
           WHERE account_key=OLD.account_key AND conversation_key=OLD.conversation_key AND subject_id=OLD.subject_id; END`)
       }
+      if (
+        !this.db
+          .prepare('PRAGMA table_info(gm_entries)')
+          .all()
+          .some((c) => c.name === 'local_only')
+      )
+        this.db.exec('ALTER TABLE gm_entries ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0')
       this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`)
     })
   }
@@ -936,6 +950,9 @@ export class GroupMemoryStore {
       },
       kind: String(row.kind) as GroupMemoryKind,
       summary: cleanAliases(String(row.summary), subjectType === 'member' ? 'self' : undefined),
+      // local_only 位掩码：bit0=本地敏感词条（localOnly），bit1=摘要被手动改过（edited），二者可叠加。
+      localOnly: (Number(row.local_only) & 1) !== 0,
+      edited: (Number(row.local_only) & 2) !== 0,
       references: JSON.parse(String(row.people_json ?? '[]')) as string[],
       origin: String(row.origin) as GroupMemoryOrigin,
       review: String(row.review) as GroupMemoryReviewState,
@@ -1032,7 +1049,7 @@ export class GroupMemoryStore {
     const rows = this.db
       .prepare(
         `SELECT id, account_key, conversation_key, subject_type, subject_id, kind, summary,
-                origin, review, allow_reply, locked, pinned, is_proposal, needs_expiry_date,
+                local_only, origin, review, allow_reply, locked, pinned, is_proposal, needs_expiry_date,
                 last_evidence_at_ms, expires_at_ms, conflict_with_id, suggested_tag,
                 reviewed_at_ms, revision, created_at_ms, updated_at_ms
          FROM gm_entries
@@ -1160,13 +1177,25 @@ export class GroupMemoryStore {
       }
 
       const normalizedSummary = normalizeMemoryText(summary)
+      const key =
+        input.scope.subject.type === 'member' && !input.expiresAtMs && !input.isProposal
+          ? preferenceKey(summary)
+          : ''
       const existingEntries = this.listEntries(input.scope)
 
       // 1) 等义或同证据命中：合并证据，绝不覆盖人工修改/锁定内容或更改授权状态。
       const duplicate = existingEntries.find(
         (item) =>
           item.kind === input.kind &&
+          Boolean(item.localOnly) === Boolean(input.localOnly) &&
           (normalizeMemoryText(item.summary) === normalizedSummary ||
+            (key &&
+              !item.locked &&
+              item.origin === 'extract' &&
+              !item.expiresAtMs &&
+              !item.isProposal &&
+              ['pending', 'confirmed'].includes(item.review) &&
+              preferenceKey(item.summary) === key) ||
             (item.locked &&
               item.evidence.some((ev) =>
                 input.evidence.some((e) => e.anchorMessageId === ev.anchorMessageId)
@@ -1228,6 +1257,7 @@ export class GroupMemoryStore {
         input.scope.subject.type === 'member'
           ? eligible.find(
               (item) =>
+                item.origin === 'extract' &&
                 detectMemoryEvolution(item.summary, summary) &&
                 (item.lastEvidenceAtMs ?? 0) <= Math.max(...input.evidence.map((e) => e.sentAtMs))
             )
@@ -1235,7 +1265,12 @@ export class GroupMemoryStore {
       const conflicting = evolving
         ? undefined
         : eligible.find((item) => memoryConflict(item, { ...input, summary }))
-      if (evolving && !evolving.locked) {
+      if (
+        evolving &&
+        !evolving.locked &&
+        !evolving.edited &&
+        Boolean(evolving.localOnly) === Boolean(input.localOnly)
+      ) {
         this.db
           .prepare(
             "UPDATE gm_entries SET review='expired',allow_reply=0,revision=revision+1,updated_at_ms=? WHERE id=?"
@@ -1296,6 +1331,7 @@ export class GroupMemoryStore {
           )
       }
 
+      if (input.localOnly) this.db.prepare('UPDATE gm_entries SET local_only=local_only|1 WHERE id=?').run(id)
       if (input.references?.length) {
         this.db
           .prepare('UPDATE gm_entries SET people_json=? WHERE id=?')
@@ -1439,13 +1475,14 @@ export class GroupMemoryStore {
       this.db
         .prepare(
           `UPDATE gm_entries
-           SET kind = ?, summary = ?, normalized_summary = ?,
+           SET local_only=CASE WHEN ? THEN local_only|2 ELSE local_only END,kind = ?, summary = ?, normalized_summary = ?,
                review = ?, allow_reply = ?, locked = ?, pinned = ?,
                expires_at_ms = ?, needs_expiry_date = ?,
                reviewed_at_ms = ?, revision = revision + 1, updated_at_ms = ?
            WHERE id = ? AND revision = ?`
         )
         .run(
+          summaryChanged ? 1 : 0,
           nextKind,
           nextSummary,
           normalizeMemoryText(nextSummary),
@@ -2229,6 +2266,23 @@ export class GroupMemoryStore {
     }
   }
 
+  saveTaskUsage(task: GroupMemoryBackgroundTask): void {
+    this.assertOpen()
+    const row = this.db
+      .prepare(
+        'UPDATE gm_background_tasks SET calls_used=?,tokens_used=?,diagnostics_json=?,updated_at_ms=? WHERE task_id=? AND account_key=?'
+      )
+      .run(
+        task.callsUsed,
+        task.tokensUsed,
+        JSON.stringify(task.diagnostics),
+        task.updatedAtMs,
+        task.taskId,
+        task.accountKey
+      )
+    if (!row.changes) throw new GroupMemoryStorageError('无法保存任务用量，已停止调用模型')
+  }
+
   saveBackgroundTask(record: PersistedBackgroundTaskRow): void {
     this.assertOpen()
     const t = record.task
@@ -2396,6 +2450,10 @@ export class GroupMemoryStore {
       Number(row.evolved_count || 0) +
       Number(row.conflict_count || 0)
 
+    const diagnostics = safeParse<GroupMemoryTaskDiagnostics>(
+      row.diagnostics_json,
+      createEmptyTaskDiagnostics()
+    )
     const task: GroupMemoryBackgroundTask = {
       taskId: String(row.task_id),
       accountKey: String(row.account_key),
@@ -2435,10 +2493,7 @@ export class GroupMemoryStore {
       elapsedMs: Math.max(0, updatedAtMs - startedAtMs),
       estimatedRemainingMs: null,
       preflight: safeParse<GroupMemoryExtractPreflight | null>(row.preflight_json, null),
-      diagnostics: safeParse<GroupMemoryTaskDiagnostics>(
-        row.diagnostics_json,
-        createEmptyTaskDiagnostics()
-      ),
+      diagnostics,
       ...(row.error_message ? { error: String(row.error_message) } : {}),
       canResume:
         (status === 'paused' ||
@@ -2446,7 +2501,7 @@ export class GroupMemoryStore {
           status === 'interrupted' ||
           status === 'partial' ||
           status === 'failed') &&
-        (remainingMessages > 0 || failedBatchCount > 0),
+        (remainingMessages > 0 || failedBatchCount > 0 || !!diagnostics.summaries?.length),
       canRetryFailed: failedBatchCount > 0
     }
     return {
@@ -2782,6 +2837,11 @@ export class GroupMemoryStore {
 }
 
 function detectMemoryEvolution(a: string, b: string): boolean {
+  if (
+    /^(以前|曾经|之前)在[\u4e00-\u9fa5]{2,4}[。！]?$/.test(a) &&
+    /^(现在|目前)在[\u4e00-\u9fa5]{2,4}[。！]?$/.test(b)
+  )
+    return true
   if (
     !/(换成|换了|改用|戒了|戒掉|不再|不用.*了|以前.*现在|之前.*现在|已转向|改吃|不喝.*了|搬到|迁居|转行)/.test(
       b

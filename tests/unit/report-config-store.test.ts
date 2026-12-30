@@ -22,13 +22,13 @@ describe('ReportConfigStore persistence and priority resolution', () => {
     expect(initial.lastUsed.strategyId).toBe('general')
     expect(initial.lastUsed.density).toBe('standard')
     expect(initial.lastUsed.themeId).toBe('v2-clean')
-    expect(initial.lastUsed.showRepoUrlInFooter).toBe(true)
 
-    await store.saveLastUsed({
+    const legacyConfig = {
       strategyId: 'morning_news',
       density: 'concise',
       showRepoUrlInFooter: false
-    })
+    } as const
+    await store.saveLastUsed(legacyConfig)
     const { preset } = await store.savePreset({
       name: '技术深度模板',
       description: '用于研发群',
@@ -57,7 +57,7 @@ describe('ReportConfigStore persistence and priority resolution', () => {
     })
     expect(forOtherGroup.strategyId).toBe('morning_news')
     expect(forOtherGroup.density).toBe('concise')
-    expect(forOtherGroup.showRepoUrlInFooter).toBe(false)
+    expect(forOtherGroup).not.toHaveProperty('showRepoUrlInFooter')
 
     const withOverride = await store.resolveEffectiveConfig({
       groupId: 'fixture-group-tech@chatroom',

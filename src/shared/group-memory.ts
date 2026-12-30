@@ -137,6 +137,8 @@ export type GroupMemoryReviewState =
 
 export interface GroupMemoryEntry {
   references?: string[]
+  edited?: boolean
+  localOnly?: boolean
   id: string
   scope: GroupMemoryScope
   kind: GroupMemoryKind
@@ -328,6 +330,7 @@ export interface GroupMemoryProviderSelection {
 }
 
 export interface GroupMemorySettingsPatch {
+  atlas?: Partial<import('./memory-atlas').AtlasOptions>
   enabled?: boolean
   rangePreset?: GroupMemoryRangePreset
   customStartMs?: number | null
@@ -354,6 +357,7 @@ export interface GroupMemorySettingsPatch {
 export type GroupMemorySettingSource = 'builtin' | 'account' | 'group' | 'member' | 'run'
 
 export interface GroupMemoryEffectiveSettings {
+  atlas?: Partial<import('./memory-atlas').AtlasOptions>
   settingsVersion: number
   enabled: boolean
   rangePreset: GroupMemoryRangePreset
@@ -632,6 +636,15 @@ export type GroupMemoryBackgroundTaskStatus =
   | 'interrupted'
 
 export interface GroupMemoryTaskDiagnostics {
+  measuredTokens?: number
+  estimatedTokens?: number
+  unknownCalls?: number
+  reservedTokens?: number
+  nextTokens?: number
+  summaries?: GroupMemorySubject[]
+  summariesDone?: number
+  summaryTotal?: number
+  retryCount?: number
   rawScannedCount: number
   preliminaryFilteredCount: number
   submittedToAiCount: number
@@ -1093,6 +1106,7 @@ export function resolveEffectiveGroupMemorySettings(input: {
       : GROUP_MEMORY_SMART_SELECT_BUDGETS[depth.value]
 
   return {
+    atlas: Object.assign({}, ...layers.slice().reverse().map((layer) => layer.patch?.atlas ?? {})),
     settingsVersion: input.settingsVersion ?? 1,
     enabled: effectiveEnabled,
     rangePreset: rangePreset.value,

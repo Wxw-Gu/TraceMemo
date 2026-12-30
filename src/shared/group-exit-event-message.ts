@@ -52,20 +52,39 @@ export function toGroupExitEventMessage(event: GroupExitMonitorEvent): Message {
   }
 }
 
+export interface MergeGroupExitEventsOptions {
+  /** 是否保留早于当前已加载最早真实消息的事件（到达历史尽头或关键词过滤时开启）。 */
+  includeBeforeEarliest?: boolean
+}
+
 /**
- * 把退群事件合并进档案消息流，按时间升序排列（与 `MessageList` 的预期一致）。
- *
- * 已存在的同 id 消息不重复插入，所以重复调用是幂等的 ——
- * `getState` 会随着广播反复刷新，没有这层去重就会越插越多。
+ * 把退群事件按时间升序并入消息流（同 id 幂等去重）。
+ * 默认过滤早于当前窗口最早真实消息的事件，避免历史事件堆在未加载区间上方。
  */
 export function mergeGroupExitEvents(
   messages: Message[],
-  events: GroupExitMonitorEvent[]
+  events: GroupExitMonitorEvent[],
+  options?: MergeGroupExitEventsOptions
 ): Message[] {
+  let earliestRealTime: number | null = null
+  if (!options?.includeBeforeEarliest) {
+    for (const message of messages) {
+      if (isGroupExitEventMessage(message)) continue
+      const time = Number(message.createTime) || 0
+      if (time > 0 && (earliestRealTime === null || time < earliestRealTime)) {
+        earliestRealTime = time
+      }
+    }
+  }
+
   const existingIds = new Set(messages.map((message) => message.id))
-  const extra = events
-    .map(toGroupExitEventMessage)
-    .filter((message) => !existingIds.has(message.id))
+  const extra = events.map(toGroupExitEventMessage).filter((message) => {
+    if (existingIds.has(message.id)) return false
+    if (earliestRealTime !== null && (Number(message.createTime) || 0) < earliestRealTime) {
+      return false
+    }
+    return true
+  })
   if (!extra.length) return messages
 
   const combined = [...messages, ...extra]

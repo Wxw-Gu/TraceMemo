@@ -1,3 +1,5 @@
+import { resolveEffectiveGroupMemorySettings } from '../../../../shared/group-memory'
+import { AtlasFields } from './AtlasFields'
 import { AccessSettings } from './ProfileView'
 import React, { useEffect, useMemo, useState } from 'react'
 import type { AIProviderSummary } from '../../../../shared/ai-provider'
@@ -323,6 +325,22 @@ export function GroupMemorySettingsDialog({
   onCleared: (scope: 'group' | 'member') => Promise<void>
 }): React.ReactElement {
   const [scopeTab, setScopeTab] = useState<'group' | 'account' | 'member' | 'access'>('group')
+  const [atlas, setAtlas] = useState<
+    Partial<import('../../../../shared/memory-atlas').AtlasOptions>
+  >({})
+  useEffect(() => {
+    if (open && scopeTab !== 'access') setAtlas(snapshot[scopeTab]?.atlas ?? {})
+  }, [scopeTab, snapshot, open])
+  const fields = (
+    <AtlasFields
+      value={atlas}
+      change={setAtlas}
+      base={{
+        ...(scopeTab !== 'account' ? snapshot.account.atlas : {}),
+        ...(scopeTab === 'member' ? snapshot.group.atlas : {})
+      }}
+    />
+  )
   const [enabled, setEnabled] = useState(snapshot.effective.enabled)
   const [rangePreset, setRangePreset] = useState<GroupMemoryRangePreset>(
     snapshot.effective.rangePreset
@@ -342,14 +360,18 @@ export function GroupMemorySettingsDialog({
 
   useEffect(() => {
     if (!open) return
-    setEnabled(snapshot.effective.enabled)
-    setRangePreset(snapshot.effective.rangePreset)
-    setDepth(snapshot.effective.depth)
-    setMemberModules(snapshot.effective.memberModules)
-    setGroupModules(snapshot.effective.groupModules)
+    const base = resolveEffectiveGroupMemorySettings({
+      account: snapshot.account,
+      group: scopeTab === 'account' ? undefined : snapshot.group
+    })
+    setEnabled(base.enabled)
+    setRangePreset(base.rangePreset)
+    setDepth(base.depth)
+    setMemberModules(base.memberModules)
+    setGroupModules(base.groupModules)
     setExtractProviderKey(
-      snapshot.effective.extractProvider?.providerId
-        ? `${snapshot.effective.extractProvider.providerId}::${snapshot.effective.extractProvider.modelId || ''}`
+      base.extractProvider?.providerId
+        ? `${base.extractProvider.providerId}::${base.extractProvider.modelId || ''}`
         : ''
     )
     setExcludeMember(snapshot.effective.excludeFromAnalysis)
@@ -359,7 +381,7 @@ export function GroupMemorySettingsDialog({
         if (res?.success) setProviders(res.providers)
       })
       .catch(() => undefined)
-  }, [open, snapshot])
+  }, [open, snapshot, scopeTab])
 
   const modelChoices = useMemo(() => {
     const items: Array<{ key: string; label: string; providerId: string; modelId: string }> = []
@@ -411,11 +433,12 @@ export function GroupMemorySettingsDialog({
           extractProvider: parseModelKey(extractProviderKey)
         }
       }
+      if (scopeTab === 'account') patch = { enabled, rangePreset, depth }
       const next = await window.api.groupMemorySaveSettings({
         scopeType: scopeTab,
         conversationKey,
         senderId: scopeTab === 'member' ? activeMember?.senderId : undefined,
-        patch
+        patch: { ...patch, atlas }
       })
       onSaved(next)
       onOpenChange(false)
@@ -456,6 +479,7 @@ export function GroupMemorySettingsDialog({
             </TabsContent>
 
             <TabsContent value="group" className="gm-settings-body">
+              {fields}
               <div className="gm-setting-row">
                 <div>
                   <strong>启用本群记忆</strong>
@@ -610,6 +634,7 @@ export function GroupMemorySettingsDialog({
             </TabsContent>
 
             <TabsContent value="account" className="gm-settings-body">
+              {fields}
               <p className="gm-muted-text">
                 以下设置将作为当前登录账号下新群的默认模板；已单独覆盖的群保留自身配置。
               </p>
@@ -652,6 +677,7 @@ export function GroupMemorySettingsDialog({
 
             {activeMember ? (
               <TabsContent value="member" className="gm-settings-body">
+                {fields}
                 <p className="gm-muted-text">成员：{activeMember.displayName}</p>
                 <div className="gm-setting-row">
                   <div>
