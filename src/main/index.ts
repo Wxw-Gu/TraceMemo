@@ -3917,7 +3917,8 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
           startTime,
           endTime,
           options,
-          requestId
+          requestId,
+          'archive'
         )
         if (chat.isReady()) {
           saveCachedMessages(chat.getCurrentAccountRoot(), userMd5, startTime, endTime, messages)

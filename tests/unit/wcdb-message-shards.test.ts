@@ -489,4 +489,198 @@ describe('WCDB message shard pagination', () => {
       for (const db of dbs.values()) db.close()
     }
   })
+
+  it('uses sort_seq index, Name2Id join, store cache, and skips native cursor on indexed shards', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wxe-indexed-shards-'))
+    temporaryDirectories.push(root)
+    const dbStoragePath = path.join(root, 'db_storage')
+    const messageRoot = path.join(dbStoragePath, 'message')
+    fs.ensureDirSync(messageRoot)
+
+    const username = 'fixture-indexed@chatroom'
+    const tableName = `Msg_${crypto.createHash('md5').update(username).digest('hex')}`
+    const shard0Path = path.join(messageRoot, 'message_0.db')
+    const shard1Path = path.join(messageRoot, 'message_1.db')
+    const dbs = new Map<string, DatabaseSync>()
+
+    const createIndexedShard = (dbPath: string, baseSec: number, count: number): void => {
+      const db = new DatabaseSync(dbPath)
+      dbs.set(dbPath, db)
+      db.exec(`
+        CREATE TABLE "Name2Id" ("user_name" TEXT);
+        INSERT INTO "Name2Id" (rowid, "user_name") VALUES (1, 'wxid_self'), (2, 'wxid_fixture_member');
+        CREATE TABLE "${tableName}" (
+          "local_id" INTEGER PRIMARY KEY,
+          "server_id" TEXT,
+          "local_type" INTEGER,
+          "sort_seq" INTEGER,
+          "real_sender_id" INTEGER,
+          "create_time" INTEGER,
+          "message_content" TEXT,
+          "source" TEXT
+        );
+        CREATE INDEX "${tableName}_SORTSEQ" ON "${tableName}"("sort_seq");
+      `)
+      const stmt = db.prepare(
+        `INSERT INTO "${tableName}" ("local_id", "server_id", "local_type", "sort_seq", "real_sender_id", "create_time", "message_content", "source") VALUES (?, ?, 1, ?, ?, ?, ?, '<msgsource/>')`
+      )
+      for (let i = 0; i < count; i += 1) {
+        const ct = baseSec + i * 10
+        stmt.run(i + 1, `srv-${baseSec}-${i}`, ct * 1000, (i % 2) + 1, ct, `msg-${baseSec}-${i}`)
+      }
+    }
+
+    try {
+      const oldBase = 1_750_000_000
+      const recentBase = 1_760_000_000
+      createIndexedShard(shard0Path, oldBase, 10)
+      createIndexedShard(shard1Path, recentBase, 10)
+
+      const executedSqls: Array<{ dbPath: string; sql: string; plan: string }> = []
+      const execQuery = vi.fn((_kind: string, dbPath: string, sql: string) => {
+        const db = dbs.get(dbPath)
+        if (!db) throw new Error(`unexpected shard: ${dbPath}`)
+        if (sql.includes(`FROM "${tableName}"`) && sql.includes('ORDER BY')) {
+          const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>)
+            .map((row) => row.detail)
+            .join(' | ')
+          executedSqls.push({ dbPath, sql, plan })
+        }
+        return db.prepare(sql).all() as Record<string, unknown>[]
+      })
+
+      const stats = vi.fn(() => [
+        { table_name: tableName, db_path: shard0Path },
+        { table_name: tableName, db_path: shard1Path }
+      ])
+      const cursorSpy = vi.fn(async () => {
+        throw new Error('bounded indexed read must not invoke full-scanning native cursor')
+      })
+
+      const client = Object.assign(Object.create(Wcdb4Client.prototype), {
+        handle: 1,
+        dbStoragePath,
+        accountRoot: path.join(root, 'wxid_self'),
+        wxid: 'wxid_self',
+        displayNameCache: new Map(),
+        avatarCache: new Map(),
+        groupNicknameCache: new Map([[username, new Map()]]),
+        sessionStatusCache: new Map(),
+        wcdbGetMessageTableStats: stats,
+        wcdbExecQuery: execQuery,
+        getMessagesByCursorAsync: cursorSpy,
+        getGroupNicknames: vi.fn(() => new Map()),
+        callJsonAsync: vi.fn(async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+          fn(...args)
+        )
+      }) as Wcdb4Client
+
+      const latest = await client.getMessagesAsync(username, undefined, undefined, { limit: 3 })
+      expect(cursorSpy).not.toHaveBeenCalled()
+      expect(latest.map((item) => item.msgCreateTime)).toEqual([
+        String(recentBase + 70),
+        String(recentBase + 80),
+        String(recentBase + 90)
+      ])
+      expect(latest[0]?.sender).toBe('wxid_fixture_member')
+      expect(latest[1]?.sender).toBe('wxid_self')
+      expect(latest[1]?.mesDes).toBe(0)
+
+      const range = await client.getMessagesAsync(username, recentBase + 50, recentBase + 90, {
+        limit: 5
+      })
+      expect(range.map((item) => item.msgCreateTime)).toEqual([
+        String(recentBase + 50),
+        String(recentBase + 60),
+        String(recentBase + 70),
+        String(recentBase + 80),
+        String(recentBase + 90)
+      ])
+      // 二次读取命中分片目录缓存，不重复扫所有数据库。
+      expect(stats).toHaveBeenCalledOnce()
+
+      const dataQueries = executedSqls.filter((entry) => entry.sql.includes('LEFT JOIN'))
+      expect(dataQueries.length).toBeGreaterThan(0)
+      for (const entry of dataQueries) {
+        expect(entry.sql).toContain('ORDER BY "sort_seq" DESC, "local_id" DESC')
+        expect(entry.plan).toContain('USING INDEX')
+        expect(entry.plan).not.toContain('USE TEMP B-TREE FOR ORDER BY')
+      }
+      const rangeQueries = dataQueries.filter((entry) => entry.sql.includes('"create_time" >='))
+      expect(rangeQueries.length).toBe(2)
+      for (const entry of rangeQueries) {
+        expect(entry.sql).toContain('"sort_seq" >=')
+        expect(entry.sql).toContain('"sort_seq" <=')
+      }
+
+      client.invalidateSessionCache()
+      await client.getMessagesAsync(username, undefined, undefined, { limit: 1 })
+      expect(stats).toHaveBeenCalledTimes(2)
+    } finally {
+      for (const db of dbs.values()) db.close()
+    }
+  })
+
+  it('skips sort_seq range pushdown when sort_seq is not millis-scaled', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wxe-nonmillis-sortseq-'))
+    temporaryDirectories.push(root)
+    const dbStoragePath = path.join(root, 'db_storage')
+    const messageRoot = path.join(dbStoragePath, 'message')
+    fs.ensureDirSync(messageRoot)
+
+    const username = 'fixture-nonmillis@chatroom'
+    const tableName = `Msg_${crypto.createHash('md5').update(username).digest('hex')}`
+    const shardPath = path.join(messageRoot, 'message_0.db')
+    const db = new DatabaseSync(shardPath)
+
+    try {
+      db.exec(`
+        CREATE TABLE "${tableName}" (
+          "local_id" INTEGER PRIMARY KEY,
+          "server_id" TEXT,
+          "local_type" INTEGER,
+          "sort_seq" INTEGER,
+          "real_sender_id" INTEGER,
+          "create_time" INTEGER,
+          "message_content" TEXT,
+          "source" TEXT
+        );
+        CREATE INDEX "${tableName}_SORTSEQ" ON "${tableName}"("sort_seq");
+        INSERT INTO "${tableName}" VALUES (1, 'srv-1', 1, 100, 1, 1760000100, 'older', '<msgsource/>');
+        INSERT INTO "${tableName}" VALUES (2, 'srv-2', 1, 101, 1, 1760000200, 'newer', '<msgsource/>');
+      `)
+
+      const sqls: string[] = []
+      const execQuery = vi.fn((_kind: string, _dbPath: string, sql: string) => {
+        sqls.push(sql)
+        return db.prepare(sql).all() as Record<string, unknown>[]
+      })
+
+      const client = Object.assign(Object.create(Wcdb4Client.prototype), {
+        handle: 1,
+        dbStoragePath,
+        accountRoot: path.join(root, 'wxid_self'),
+        wxid: 'wxid_self',
+        displayNameCache: new Map(),
+        avatarCache: new Map(),
+        groupNicknameCache: new Map([[username, new Map()]]),
+        wcdbGetMessageTableStats: vi.fn(() => [{ table_name: tableName, db_path: shardPath }]),
+        wcdbExecQuery: execQuery,
+        getGroupNicknames: vi.fn(() => new Map()),
+        callJsonAsync: vi.fn(async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+          fn(...args)
+        )
+      }) as Wcdb4Client
+
+      const rows = await client.getMessagesAsync(username, 1_760_000_050, 1_760_000_250, {
+        limit: 10
+      })
+      expect(rows.map((item) => item.serverId)).toEqual(['srv-1', 'srv-2'])
+      const dataSql = sqls.find((sql) => sql.includes('"create_time" >= 1760000050'))
+      expect(dataSql).toBeDefined()
+      expect(dataSql).not.toContain('"sort_seq" >=')
+    } finally {
+      db.close()
+    }
+  })
 })

@@ -1571,6 +1571,11 @@ function App(): React.ReactElement {
       }
       refreshInFlight = true
       try {
+        // 等待同会话首屏预取结束再回读，避免刚打开会话时并发叠发两次 DB 读取。
+        if (messagePrefetchRef.current) {
+          await messagePrefetchRef.current.catch(() => undefined)
+          if (disposed || selectedContactMd5Ref.current !== contactMd5) return
+        }
         const latestMessages = await window.api.getMessages(contactMd5, undefined, undefined, {
           limit: INITIAL_MESSAGE_COUNT
         })
