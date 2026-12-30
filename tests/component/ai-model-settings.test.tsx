@@ -140,15 +140,18 @@ describe('AI model settings', () => {
     await user.click(screen.getByRole('option', { name: 'OpenAI', exact: true }))
 
     expect(screen.getByLabelText('供应商名称')).toHaveValue('OpenAI')
-    expect(screen.getByLabelText('模型名称')).toHaveValue('gpt-4o-mini')
-    const vision = screen.getByRole('checkbox', { name: '图片理解 gpt-4o-mini' })
-    const ocr = screen.getByRole('checkbox', { name: '图片文字识别 gpt-4o-mini' })
+    expect(screen.getByLabelText('模型名称')).toHaveValue('gpt-6-luna')
+    expect(screen.getByRole('combobox', { name: 'OpenAI API 接口' })).toHaveTextContent(
+      'Responses API'
+    )
+    const vision = screen.getByRole('checkbox', { name: '图片理解 gpt-6-luna' })
+    const ocr = screen.getByRole('checkbox', { name: '图片文字识别 gpt-6-luna' })
     expect(vision).not.toBeChecked()
     expect(ocr).not.toBeChecked()
     await user.click(vision)
     expect(vision).toBeChecked()
     expect(ocr).toBeChecked()
-    expect(screen.getByRole('radio', { name: '默认 gpt-4o-mini' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '默认 gpt-6-luna' })).toBeChecked()
   })
 
   it('uses shared button variants for provider card actions', async () => {

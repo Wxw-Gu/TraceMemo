@@ -1015,9 +1015,10 @@ async function requestOpenAIResponses(
           }
         )
       }
-      if (provider.advanced.stream) return parseOpenAIResponsesStream(response, onDelta)
+      if (provider.advanced.stream) return parseOpenAIResponsesStream(response, onDelta, testing)
       const payload = await parseJsonResponse<OpenAIResponsesPayload>(response)
       if (payload.error?.message) throw new Error(payload.error.message)
+      assertOpenAIResponsesFinished(payload, testing)
       return {
         data: extractOpenAIResponsesText(payload),
         finishReason: openAIResponsesFinishReason(payload) || 'unknown',
@@ -1326,7 +1327,8 @@ async function parseOpenAIStream(
 
 async function parseOpenAIResponsesStream(
   response: Response,
-  onDelta?: AIChatDeltaHandler
+  onDelta?: AIChatDeltaHandler,
+  testing = false
 ): Promise<AIRequestResult> {
   let data = ''
   let completedResponse: OpenAIResponsesPayload | undefined
@@ -1348,7 +1350,8 @@ async function parseOpenAIResponsesStream(
     if (payload.type === 'response.completed') completedResponse = payload.response
     if (payload.type === 'response.failed' || payload.type === 'response.incomplete') {
       const reason = payload.response?.incomplete_details?.reason
-      throw new Error(reason ? `模型响应未完成：${reason}` : payload.message || '模型响应未完成')
+      if (testing && reason === 'max_output_tokens') return
+      throw new Error(openAIResponsesUnfinishedMessage(reason, payload.message))
     }
   })
 
@@ -1360,6 +1363,7 @@ async function parseOpenAIResponsesStream(
       throw new Error('模型服务返回了无法解析的 Responses 流式数据')
     }
     if (payload.error?.message) throw new Error(payload.error.message)
+    assertOpenAIResponsesFinished(payload, testing)
     const content = extractOpenAIResponsesText(payload)
     if (content) onDelta?.(content)
     return {
@@ -1455,6 +1459,23 @@ function extractOpenAIResponsesText(payload: OpenAIResponsesPayload): string {
     .filter((item) => item.type === 'output_text')
     .map((item) => item.text || '')
     .join('')
+}
+
+function openAIResponsesUnfinishedMessage(reason?: string, fallback?: string): string {
+  if (reason === 'max_output_tokens') {
+    return '模型响应未完成：max_output_tokens，请在模型高级设置中调高 Max Tokens（推理 Token 也计算在内）'
+  }
+  return reason ? `模型响应未完成：${reason}` : fallback || '模型响应未完成'
+}
+
+/** 截断或失败的响应可能只有部分文本甚至为空，不能当作成功结果返回。 */
+function assertOpenAIResponsesFinished(payload: OpenAIResponsesPayload, testing: boolean): void {
+  const reason = payload.incomplete_details?.reason
+  // 连接测试只给 128 个输出 token，推理模型可能用完，此时连接本身仍是通的。
+  if (testing && reason === 'max_output_tokens') return
+  if (reason || payload.status === 'incomplete' || payload.status === 'failed') {
+    throw new Error(openAIResponsesUnfinishedMessage(reason))
+  }
 }
 
 function openAIResponsesFinishReason(payload: OpenAIResponsesPayload): string | undefined {

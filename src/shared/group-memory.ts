@@ -1250,7 +1250,7 @@ export function inferModelContextWindow(input: {
     return input.explicitContextWindow
   }
   const id = String(input.modelId || '').toLowerCase()
-  if (/(gemini|claude-3|claude-4|gpt-4o|gpt-4\.1|gpt-5|qwen2\.5|qwen3|deepseek-v3|deepseek-chat|deepseek-r1|kimi|moonshot)/.test(id)) {
+  if (/(gemini|claude-3|claude-4|gpt-4o|gpt-4\.1|gpt-5|gpt-6|qwen2\.5|qwen3|deepseek-v3|deepseek-chat|deepseek-r1|kimi|moonshot)/.test(id)) {
     return 65536
   }
   if (/(32k|mixtral|llama-3\.1|llama-3\.2|llama-3\.3)/.test(id)) return 32768

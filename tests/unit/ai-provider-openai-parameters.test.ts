@@ -57,6 +57,18 @@ function requestBody(fetchMock: ReturnType<typeof mockResponse>): Record<string,
   return JSON.parse(fetchMock.mock.calls[0][1]?.body as string)
 }
 
+function unfinishedPayload(reason?: string): Record<string, unknown> {
+  return reason
+    ? { status: 'incomplete', incomplete_details: { reason }, output: [] }
+    : { status: 'failed', output: [] }
+}
+
+function sseResponse(event: Record<string, unknown>): Response {
+  return new Response(`data: ${JSON.stringify(event)}\n\n`, {
+    headers: { 'content-type': 'text/event-stream' }
+  })
+}
+
 describe('OpenAI request parameter compatibility', () => {
   afterEach(() => vi.unstubAllGlobals())
   afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -109,6 +121,74 @@ describe('OpenAI request parameter compatibility', () => {
     expect(requestBody(fetchMock)).not.toHaveProperty('max_tokens')
     expect(requestBody(fetchMock)).not.toHaveProperty('max_completion_tokens')
   })
+
+  it.each([
+    { stream: false, status: 'incomplete', reason: 'max_output_tokens', error: 'Max Tokens' },
+    { stream: true, status: 'incomplete', reason: 'max_output_tokens', error: 'Max Tokens' },
+    { stream: false, status: 'incomplete', reason: 'content_filter', error: 'content_filter' },
+    { stream: false, status: 'failed', reason: undefined, error: '模型响应未完成' }
+  ])(
+    'reports an unfinished Responses reply as an error: $status $reason stream=$stream',
+    async ({ stream, status, reason, error }) => {
+      const service = new AIProviderService()
+      const config = provider('gpt-6-luna')
+      config.advanced = { ...config.advanced, apiProtocol: 'responses', stream }
+      expect(service.save(config).success).toBe(true)
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json({
+            status,
+            ...(reason ? { incomplete_details: { reason } } : {}),
+            output: [{ type: 'reasoning', id: 'rs_fixture', summary: [] }]
+          })
+        )
+      )
+
+      const result = await service.chat([{ role: 'user', content: 'hello' }])
+      expect(result.success).toBe(false)
+      expect(result.error).toContain(error)
+    }
+  )
+
+  it.each([
+    { type: 'response.incomplete', reason: 'max_output_tokens', error: 'Max Tokens' },
+    { type: 'response.failed', reason: undefined, error: '模型响应未完成' }
+  ])('reports a streamed $type event as an error', async ({ type, reason, error }) => {
+    const service = new AIProviderService()
+    const config = provider('gpt-6-luna')
+    config.advanced = { ...config.advanced, apiProtocol: 'responses', stream: true }
+    expect(service.save(config).success).toBe(true)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse({ type, response: unfinishedPayload(reason) }))
+    )
+
+    const result = await service.chat([{ role: 'user', content: 'hello' }])
+    expect(result.success).toBe(false)
+    expect(result.error).toContain(error)
+  })
+
+  it.each(['json', 'json with stream on', 'sse'])(
+    'passes the connection test when reasoning uses up its small token budget: %s',
+    async (kind) => {
+      const service = new AIProviderService()
+      const config = provider('gpt-6-luna')
+      config.advanced = { ...config.advanced, apiProtocol: 'responses', stream: kind !== 'json' }
+      expect(service.save(config).success).toBe(true)
+      const payload = unfinishedPayload('max_output_tokens')
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          kind === 'sse'
+            ? sseResponse({ type: 'response.incomplete', response: payload })
+            : Response.json(payload)
+        )
+      )
+
+      expect((await service.test(config.id)).success).toBe(true)
+    }
+  )
 
   it.each(['gpt-5', 'gpt-4.1'])(
     'uses modern token limits in the tool calling path for %s',

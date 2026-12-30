@@ -719,7 +719,7 @@ test('SETTINGS-05 AI model editor keeps provider and capability semantics', asyn
     await presetSelect.click()
     await fixture.page.getByRole('option', { name: 'OpenAI', exact: true }).click()
     await expect(fixture.page.getByLabel('供应商名称')).toHaveValue('OpenAI')
-    await expect(fixture.page.getByLabel('模型名称')).toHaveValue('gpt-4o-mini')
+    await expect(fixture.page.getByLabel('模型名称')).toHaveValue('gpt-6-luna')
 
     const providerType = fixture.page.getByRole('combobox', { name: '供应商类型' })
     await providerType.click()
@@ -727,12 +727,12 @@ test('SETTINGS-05 AI model editor keeps provider and capability semantics', asyn
     await fixture.page.keyboard.press('Escape')
     await expect(providerType).toBeFocused()
 
-    const vision = fixture.page.getByRole('checkbox', { name: '图片理解 gpt-4o-mini' })
-    const ocr = fixture.page.getByRole('checkbox', { name: '图片文字识别 gpt-4o-mini' })
+    const vision = fixture.page.getByRole('checkbox', { name: '图片理解 gpt-6-luna' })
+    const ocr = fixture.page.getByRole('checkbox', { name: '图片文字识别 gpt-6-luna' })
     await vision.click()
     await expect(vision).toBeChecked()
     await expect(ocr).toBeChecked()
-    await expect(fixture.page.getByRole('radio', { name: '默认 gpt-4o-mini' })).toBeChecked()
+    await expect(fixture.page.getByRole('radio', { name: '默认 gpt-6-luna' })).toBeChecked()
 
     await fixture.page.getByText('高级设置', { exact: true }).click()
     await expect(fixture.page.getByLabel('请求超时（ms）')).toHaveValue('120000')
