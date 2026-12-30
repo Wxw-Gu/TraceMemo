@@ -165,16 +165,6 @@ export function ReportStrategyPromptPanel({
             <input
               type="checkbox"
               className="h-3.5 w-3.5 accent-emerald-600"
-              checked={config.showRepoUrlInFooter !== false}
-              disabled={disabled}
-              onChange={(e) => onConfigChange({ showRepoUrlInFooter: e.target.checked })}
-            />
-            <span>底部显示 TraceMemo 项目地址</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
-            <input
-              type="checkbox"
-              className="h-3.5 w-3.5 accent-emerald-600"
               checked={config.mediaAnalysis?.enableVoiceTranscription !== false}
               disabled={disabled}
               onChange={(e) =>

@@ -301,7 +301,6 @@ export const createDefaultReportGenerationConfig = (
     moduleMode: 'auto',
     modules: buildDefaultModulesForStrategy(strategy.id),
     themeId: strategy.recommendedThemeId,
-    showRepoUrlInFooter: true,
     mediaAnalysis: { ...DEFAULT_MEDIA_ANALYSIS_CONFIG }
   }
 }
@@ -374,7 +373,6 @@ export const normalizeReportGenerationConfig = (
     themeId,
     ...(raw?.presetId ? { presetId: String(raw.presetId) } : {}),
     ...(raw?.presetName ? { presetName: String(raw.presetName) } : {}),
-    showRepoUrlInFooter: raw?.showRepoUrlInFooter !== false,
     mediaAnalysis
   }
 }

@@ -947,12 +947,10 @@ const api = {
   exportReportV2: (payload: {
     document: import('../shared/report-v2').ReportDocumentV2
     themeId?: import('../shared/report-v2').ReportV2ThemeId
-    showRepoUrlInFooter?: boolean
   }) => ipcRenderer.invoke('report:exportV2', payload),
   switchGeneratedReportThemeV2: (payload: {
     reportId: string
     themeId: import('../shared/report-v2').ReportV2ThemeId
-    showRepoUrlInFooter?: boolean
   }) => ipcRenderer.invoke('report:switchThemeV2', payload),
   onReportGenerationProgress: (callback: (progress: ReportEngineProgressEvent) => void) => {
     const listener = (_: Electron.IpcRendererEvent, progress: ReportEngineProgressEvent): void =>

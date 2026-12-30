@@ -266,8 +266,7 @@ export const adaptV1ReportToV2 = (
         effectiveAllowedBlocks: blocks.map((b) => b.type),
         contentPromptSnapshot: defaultCfg.customContentPrompt || '',
         contentPromptHash: hashPromptText(defaultCfg.customContentPrompt || ''),
-        themeId: options.themeId || 'v2-clean',
-        showRepoUrlInFooter: true
+        themeId: options.themeId || 'v2-clean'
       }
     },
     header: {

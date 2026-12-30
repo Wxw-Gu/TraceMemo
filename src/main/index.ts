@@ -4601,13 +4601,9 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       payload: {
         document: import('../shared/report-v2').ReportDocumentV2
         themeId?: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }
     ) => {
-      return exportReportDocumentV2(payload.document, {
-        themeId: payload.themeId,
-        showRepoUrlInFooter: payload.showRepoUrlInFooter
-      })
+      return exportReportDocumentV2(payload.document, { themeId: payload.themeId })
     }
   )
 
@@ -4618,7 +4614,6 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
       payload: {
         reportId: string
         themeId: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }
     ) => {
       return updateGeneratedReportThemeV2(payload)

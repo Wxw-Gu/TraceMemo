@@ -634,12 +634,10 @@ declare global {
       exportReportV2?: (payload: {
         document: import('../shared/report-v2').ReportDocumentV2
         themeId?: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }) => Promise<GroupReportExportResult>
       switchGeneratedReportThemeV2?: (payload: {
         reportId: string
         themeId: import('../shared/report-v2').ReportV2ThemeId
-        showRepoUrlInFooter?: boolean
       }) => Promise<UpdateGeneratedReportTemplateResult>
       onReportGenerationProgress?: (
         callback: (progress: ReportEngineProgressEvent) => void
