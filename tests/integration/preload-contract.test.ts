@@ -3,13 +3,14 @@ import type { AiSearchPipelineRequest } from '../../src/shared/ai-search'
 import type { KnowledgeSearchIpcRequest } from '../../src/shared/knowledge'
 
 const invoke = vi.fn()
+const send = vi.fn()
 const on = vi.fn()
 const removeListener = vi.fn()
 const exposeInMainWorld = vi.fn()
 
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld },
-  ipcRenderer: { invoke, on, removeListener }
+  ipcRenderer: { invoke, on, removeListener, send }
 }))
 vi.mock('@electron-toolkit/preload', () => ({ electronAPI: { fixture: true } }))
 
@@ -28,6 +29,14 @@ describe('preload IPC contract', () => {
     invoke.mockReset()
     on.mockReset()
     removeListener.mockReset()
+  })
+
+  it('exposes update cancellation and readiness without accepting paths from the renderer', async () => {
+    const api = await loadApi()
+    await api.cancelAppUpdate()
+    expect(invoke).toHaveBeenCalledWith('app-update:cancel')
+    api.confirmAppUpdateStartup()
+    expect(send).toHaveBeenCalledWith('app-update:ready')
   })
 
   it('forwards message and media parameters to the exact main channels', async () => {

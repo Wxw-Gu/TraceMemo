@@ -50,29 +50,24 @@ describe('AppUpdateService', () => {
     mocks.listeners.clear()
   })
 
-  it.each(['darwin', 'win32'] as const)(
-    'selects only the target release announcement on %s',
-    (platform) => {
-      const { applyVersionNotes } = createRequire(import.meta.url)(
-        '../../scripts/version-notes.cjs'
-      )
-      const packager = {
-        appInfo: { version: '2.8.0' },
-        config: {},
-        platformSpecificBuildOptions: { releaseInfo: {} as { releaseNotes?: string } }
-      }
-      const notes = '### 新增\n- 群记忆\n### 修复\n- 结果展示'
-      const md = '# 公告\n## v2.8.0-beta.1\n- 预览\n## 2.8.0\n' + notes + '\n## v2.7.5\n- 旧版'
-      applyVersionNotes(packager, md.replaceAll('\n', '\r\n'))
-      const info = { ...packager.appInfo, ...packager.platformSpecificBuildOptions.releaseInfo }
-      expect(info.releaseNotes).toBe('## v2.8.0\n' + notes)
-      const service = new AppUpdateService({ platform })
-      mocks.emit('update-available', info)
-      expect(service.getState().releaseNotes).toBe(notes)
-      mocks.emit('update-available', { ...info, version: '2.8.1' })
-      expect(service.getState().releaseNotes).toBeUndefined()
+  it('selects only the target release announcement on Windows', () => {
+    const { applyVersionNotes } = createRequire(import.meta.url)('../../scripts/version-notes.cjs')
+    const packager = {
+      appInfo: { version: '2.8.0' },
+      config: {},
+      platformSpecificBuildOptions: { releaseInfo: {} as { releaseNotes?: string } }
     }
-  )
+    const notes = '### 新增\n- 群记忆\n### 修复\n- 结果展示'
+    const md = '# 公告\n## v2.8.0-beta.1\n- 预览\n## 2.8.0\n' + notes + '\n## v2.7.5\n- 旧版'
+    applyVersionNotes(packager, md.replaceAll('\n', '\r\n'))
+    const info = { ...packager.appInfo, ...packager.platformSpecificBuildOptions.releaseInfo }
+    expect(info.releaseNotes).toBe('## v2.8.0\n' + notes)
+    const service = new AppUpdateService({ platform: 'win32' })
+    mocks.emit('update-available', info)
+    expect(service.getState().releaseNotes).toBe(notes)
+    mocks.emit('update-available', { ...info, version: '2.8.1' })
+    expect(service.getState().releaseNotes).toBeUndefined()
+  })
 
   it('keeps update-not-available as the final state when checkForUpdates returns metadata', async () => {
     const service = new AppUpdateService({ packagedRuntime: () => true, platform: 'win32' })
@@ -143,13 +138,13 @@ describe('AppUpdateService', () => {
       platform: 'darwin',
       packagedRuntime: () => true,
       currentVersion: () => '2.2.2',
-      macAutoUpdateEnabled: false
+      macBackend: {
+        check: async () => ({ version: '2.2.3' }),
+        download: vi.fn(),
+        install: vi.fn()
+      }
     })
-    mocks.updater.checkForUpdates.mockImplementationOnce(async () => {
-      mocks.emit('checking-for-update')
-      mocks.emit('update-available', { version: '2.2.3' })
-      return { updateInfo: { version: '2.2.3' } }
-    })
+    expect(mocks.updater.on).not.toHaveBeenCalled()
 
     const result = await service.check('manual')
     expect(result.state).toMatchObject({
@@ -168,6 +163,48 @@ describe('AppUpdateService', () => {
     mocks.shell.openExternal.mockResolvedValue(undefined)
     await expect(service.openDownloadPage()).resolves.toEqual({ success: true })
     expect(mocks.shell.openExternal).toHaveBeenCalledWith(APP_UPDATE_RELEASES_URL)
+  })
+
+  it('cancels and resumes macOS downloads without racing another check or install', async () => {
+    const offer = {
+      version: '2.8.0',
+      releaseNotes: '更新内容',
+      download: {
+        url: '',
+        envelope: {},
+        asset: { version: '2.8.0', size: 20, sha256: '', cdhash: '', filename: '' }
+      }
+    }
+    const check = vi.fn(async () => offer)
+    const download = vi.fn(async (signal: AbortSignal) => {
+      if (download.mock.calls.length === 1) {
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
+      }
+    })
+    const install = vi.fn(async (cleanup: () => void) => cleanup())
+    const beforeQuitAndInstall = vi.fn()
+    const service = new AppUpdateService({
+      platform: 'darwin',
+      packagedRuntime: () => true,
+      beforeQuitAndInstall,
+      macBackend: { check, download, install }
+    })
+    expect((await service.check()).state.releaseNotes).toBe('更新内容')
+    const pending = service.download()
+    expect(service.download()).toBe(pending)
+    expect((await service.check()).success).toBe(false)
+    expect(service.getState().canCancel).toBe(true)
+    service.cancelDownload()
+    expect((await pending).state.status).toBe('available')
+    expect((await service.download()).state.status).toBe('downloaded')
+    expect(service.install().success).toBe(true)
+    expect(service.install().success).toBe(false)
+    expect((await service.check()).success).toBe(false)
+    expect(check).toHaveBeenCalledOnce()
+    expect(install).toHaveBeenCalledOnce()
+    expect(beforeQuitAndInstall).toHaveBeenCalledOnce()
+    expect(mocks.updater.on).not.toHaveBeenCalled()
+    expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled()
   })
 
   it('keeps automatic download and quitAndInstall on Windows', async () => {

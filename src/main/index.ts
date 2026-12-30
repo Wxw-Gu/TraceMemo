@@ -650,6 +650,7 @@ function nextGetMessagesRequestId(): string {
 }
 import type { AppLogEntry } from '../shared/app-log'
 import { appUpdateService } from './services/app-update-service'
+import { startupConfirmation } from './services/mac-update/installation'
 import { clearCache, getCacheSummary, openKnowledgeDirectory } from './services/cache-service'
 import { imageTextIndexService } from './services/image-text-index-service'
 import {
@@ -1191,6 +1192,7 @@ async function rebindActiveDatabaseServices(
 }
 let isQuitting = false
 const BUILD_MARK = 'wechat4-local-http-api-2026-07-03'
+const confirmUpdate = startupConfirmation()
 const TRAY_MODE =
   process.argv.includes('--tray') || (process.env['WXE_TRAY'] || '').toString() === '1'
 
@@ -2084,7 +2086,7 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   })
   createWindow()
   app.on('activate', () => showMainWindow(false))
-  void initExtensionSystem({
+  const extensionStartup = initExtensionSystem({
     readMemory: (id,account,req)=>{
       const contact=chat.listContacts().find(c=>c.m_nsUsrName===req.conversationId)
       if(!contact||!groupMemoryService) throw new Error('无法读取群记忆')
@@ -2129,11 +2131,26 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
   ipcMain.handle('app-log:getPath', () => appLogger.logPath)
   ipcMain.handle('app-log:reveal', () => appLogger.reveal())
   ipcMain.handle('app-update:getState', () => appUpdateService.getState())
+  ipcMain.on('app-update:ready', (event) => {
+    if (
+      event.sender === primaryWindow?.webContents &&
+      event.senderFrame === event.sender.mainFrame
+    ) {
+      confirmUpdate('renderer')
+    }
+  })
+  ipcMain.handle('app-update:cancel', () => appUpdateService.cancelDownload())
   ipcMain.handle('app-update:check', () => appUpdateService.check())
   ipcMain.handle('app-update:download', () => appUpdateService.download())
-  appUpdateService.setBeforeQuitAndInstall(() =>
-    runQuitCleanup({ dbDrainTimeoutMs: 2_000, totalTimeoutMs: 4_000 })
-  )
+  appUpdateService.setBeforeQuitAndInstall(async () => {
+    if (process.platform !== 'darwin') {
+      return runQuitCleanup({ dbDrainTimeoutMs: 2_000, totalTimeoutMs: 4_000 })
+    }
+    await runQuitCleanup({ dbDrainTimeoutMs: 5_000, totalTimeoutMs: 15_000 })
+    if (!quitCleanupSucceeded) {
+      throw new Error('部分服务未能安全退出，已停止安装。请退出并重新打开 TraceMemo 后重试')
+    }
+  })
   ipcMain.handle('app-update:install', () => appUpdateService.install())
   ipcMain.handle('app-update:openDownloadPage', () => appUpdateService.openDownloadPage())
   ipcMain.handle('app-update:getIgnoredVersion', () => loadSettings().skippedUpdateVersion)
@@ -5593,6 +5610,10 @@ app.whenReady().then(async () => {  if (isLegacyMigrationHelper) {
 
   setupTray()
   if (TRAY_MODE) app.dock?.hide()
+  void Promise.all([extensionStartup, wcdbBootstrapPromise]).then(
+    () => confirmUpdate('services'),
+    () => console.warn('[Startup] 后台组件初始化未完成')
+  )
 })
 
 // 除 macOS 外，所有窗口关闭时退出应用。在 macOS 上，
@@ -5609,6 +5630,7 @@ app.on('window-all-closed', () => {
 
 let quitCleanupPromise: Promise<void> | null = null
 let quitCleanupComplete = false
+let quitCleanupSucceeded = false
 
 function runQuitCleanup(options?: {
   dbDrainTimeoutMs?: number
@@ -5640,8 +5662,8 @@ function runQuitCleanup(options?: {
     let timedOut = false
     let nativeCallsDrained = true
     const cleanupAll = Promise.allSettled([
-      disposeExtensionSystem().catch(() => undefined),
-      apiServer.stop().catch(() => undefined),
+      disposeExtensionSystem(),
+      apiServer.stop(),
       chat.closeChatDbForQuit(dbDrainTimeoutMs).then(
         (drained) => {
           nativeCallsDrained = drained
@@ -5650,8 +5672,8 @@ function runQuitCleanup(options?: {
           nativeCallsDrained = false
         }
       ),
-      voiceRecognition?.dispose().catch(() => undefined),
-      knowledgeSearchService?.dispose().catch(() => undefined)
+      voiceRecognition?.dispose(),
+      knowledgeSearchService?.dispose()
       /*
        * Deliberately do NOT stop the macOS native runtime here.
        *
@@ -5670,7 +5692,7 @@ function runQuitCleanup(options?: {
 
     let timer: ReturnType<typeof setTimeout> | null = null
     try {
-      await Promise.race([
+      const results = await Promise.race([
         cleanupAll,
         new Promise<void>((resolve) => {
           timer = setTimeout(() => {
@@ -5679,6 +5701,8 @@ function runQuitCleanup(options?: {
           }, totalTimeoutMs)
         })
       ])
+      quitCleanupSucceeded =
+        !!results && nativeCallsDrained && results.every((result) => result.status === 'fulfilled')
     } finally {
       if (timer) clearTimeout(timer)
     }
@@ -5687,6 +5711,8 @@ function runQuitCleanup(options?: {
       console.warn(`[Shutdown] cleanup timed out after ${totalTimeoutMs}ms`)
     } else if (!nativeCallsDrained) {
       console.warn('[Shutdown] WCDB async calls did not fully drain before quit')
+    } else if (!quitCleanupSucceeded) {
+      console.warn('[Shutdown] one or more services failed to stop')
     }
     console.log('[Shutdown] cleanup completed')
   })()

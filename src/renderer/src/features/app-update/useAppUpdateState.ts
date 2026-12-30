@@ -12,11 +12,13 @@ export function useAppUpdateState(): AppUpdateState {
 
   useEffect(() => {
     let active = true
-    void window.api.getAppUpdateState().then((nextState) => {
+    let receivedEvent = false
+    const unsubscribe = window.api.onAppUpdateState((nextState) => {
+      receivedEvent = true
       if (active) setState(nextState)
     })
-    const unsubscribe = window.api.onAppUpdateState((nextState) => {
-      if (active) setState(nextState)
+    void window.api.getAppUpdateState().then((nextState) => {
+      if (active && !receivedEvent) setState(nextState)
     })
     return () => {
       active = false

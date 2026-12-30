@@ -14,7 +14,9 @@ const REQUIRED_RUNTIME_PACKAGES = [
   'ffmpeg-static',
   'fs-extra',
   'jsonrepair',
-  'koffi'
+  'koffi',
+  'semver',
+  'unzipper'
 ]
 
 // electron-builder 26 skips macOS signing entirely when no Developer ID
@@ -900,6 +902,7 @@ exports.default = async function afterPack(context) {
       stdio: 'ignore'
     })
     signMacosHelpers(runtimeResources)
+    require('./build-mac-update.cjs').buildMacUpdate(runtimeResources, arch, sendRuntime)
     const productName = context.packager.appInfo.productFilename
     signMacosAppBundle(path.join(context.appOutDir, productName + '.app'))
   }

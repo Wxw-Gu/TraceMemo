@@ -75,6 +75,7 @@ specifiers:
   react: ^19.2.1
   react-dom: ^19.2.1
   sass: ^1.102.0
+  semver: 7.7.3
   sherpa-onnx-darwin-x64: 1.13.3
   sherpa-onnx-node: 1.13.3
   sherpa-onnx-win-x64: 1.13.4
@@ -128,6 +129,7 @@ dependencies:
   parse5: 8.0.1
   pinyin-pro: 3.29.3
   qrcode: 1.5.4
+  semver: 7.7.3
   sherpa-onnx-darwin-x64: 1.13.3
   sherpa-onnx-node: 1.13.3
   sherpa-onnx-win-x64: 1.13.4

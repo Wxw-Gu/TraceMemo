@@ -3,12 +3,12 @@ import { autoUpdater, type ProgressInfo } from 'electron-updater'
 import type {
   AppUpdateCheckResult,
   AppUpdateCheckSource,
-  AppUpdateDelivery,
   AppUpdateInstallResult,
   AppUpdateOpenDownloadPageResult,
   AppUpdateState
 } from '../../shared/app-update'
 import { APP_UPDATE_RELEASES_URL } from '../../shared/app-update'
+import { MacUpdater, type MacBackend } from './mac-update/backend'
 import { isPackagedRuntime } from '../runtime-mode'
 
 const SIMULATION_VERSION = '2.0.0'
@@ -16,8 +16,6 @@ const SIMULATION_TOTAL_BYTES = 60 * 1024 * 1024
 const SIMULATION_PROGRESS = [0, 5, 12, 21, 33, 46, 58, 69, 78, 86, 93, 97, 100]
 const DEFAULT_SIMULATION_DURATION_MS = 8_000
 const STARTUP_CHECK_DELAY_MS = 1_500
-// Enable only after macOS packages use Developer ID Application signing and notarization.
-const MAC_AUTO_UPDATE_ENABLED = false
 
 interface AppUpdateServiceOptions {
   currentVersion?: () => string
@@ -25,7 +23,7 @@ interface AppUpdateServiceOptions {
   simulationEnabled?: boolean
   simulationDurationMs?: number
   platform?: NodeJS.Platform
-  macAutoUpdateEnabled?: boolean
+  macBackend?: MacBackend
   broadcast?: (state: AppUpdateState) => void
   beforeQuitAndInstall?: () => Promise<void> | void
 }
@@ -35,7 +33,8 @@ export class AppUpdateService {
   private readonly packagedRuntime: () => boolean
   private readonly simulationEnabled: boolean
   private readonly simulationDurationMs: number
-  private readonly delivery: AppUpdateDelivery
+  private readonly mac?: MacBackend
+  private abortDownload?: AbortController
   private readonly broadcast?: (state: AppUpdateState) => void
   private beforeQuitAndInstall?: () => Promise<void> | void
   private state: AppUpdateState
@@ -58,22 +57,21 @@ export class AppUpdateService {
       ? Math.max(1_000, configuredDuration)
       : DEFAULT_SIMULATION_DURATION_MS
     const platform = options.platform || process.platform
-    const macAutoUpdateEnabled = options.macAutoUpdateEnabled ?? MAC_AUTO_UPDATE_ENABLED
-    this.delivery =
-      !this.simulationEnabled && platform === 'darwin' && !macAutoUpdateEnabled
-        ? 'release-page'
-        : 'automatic'
+    if (platform === 'darwin' && !this.simulationEnabled) {
+      this.mac = options.macBackend ?? new MacUpdater()
+    }
     this.broadcast = options.broadcast
     this.beforeQuitAndInstall = options.beforeQuitAndInstall
     this.state = {
       status: 'idle',
       currentVersion: this.currentVersion(),
-      delivery: this.delivery,
+      delivery: 'automatic',
       isSimulation: this.simulationEnabled
     }
 
+    if (this.mac || this.simulationEnabled) return
     autoUpdater.autoDownload = false
-    autoUpdater.autoInstallOnAppQuit = this.delivery === 'automatic'
+    autoUpdater.autoInstallOnAppQuit = true
     autoUpdater.on('checking-for-update', () =>
       this.setState({
         status: 'checking',
@@ -111,7 +109,6 @@ export class AppUpdateService {
       })
     )
     autoUpdater.on('download-progress', (progress: ProgressInfo) => {
-      if (this.delivery !== 'automatic') return
       this.setState({
         status: 'downloading',
         percent: progress.percent,
@@ -121,7 +118,6 @@ export class AppUpdateService {
       })
     })
     autoUpdater.on('update-downloaded', (info) => {
-      if (this.delivery !== 'automatic') return
       this.setState({
         status: 'downloaded',
         version: info.version || this.state.version,
@@ -152,6 +148,9 @@ export class AppUpdateService {
 
   check(source: AppUpdateCheckSource = 'manual'): Promise<AppUpdateCheckResult> {
     if (this.checkInFlight) return this.checkInFlight
+    if (this.mac && (this.downloadInFlight || this.state.status === 'installing')) {
+      return Promise.resolve({ success: false, state: this.getState() })
+    }
     this.checkInFlight = this.runCheck(source).finally(() => {
       this.checkInFlight = undefined
     })
@@ -195,9 +194,36 @@ export class AppUpdateService {
       return { success: false, state }
     }
     try {
+      if (this.mac) {
+        this.setState({
+          status: 'checking',
+          source,
+          message: '正在检查更新',
+          version: undefined,
+          releaseNotes: undefined,
+          percent: undefined,
+          transferred: undefined,
+          total: undefined,
+          bytesPerSecond: undefined,
+          error: undefined,
+          delivery: 'automatic'
+        })
+        const offer = await this.mac.check(this.currentVersion())
+        const state = offer
+          ? this.setState({
+              status: 'available',
+              version: offer.version,
+              releaseNotes: offer.releaseNotes,
+              message: '发现新版本',
+              delivery: offer.download ? 'automatic' : 'release-page'
+            })
+          : this.setState({ status: 'up-to-date', message: '已是最新版本' })
+        return { success: true, state }
+      }
       await autoUpdater.checkForUpdates()
       return { success: true, state: this.getState() }
     } catch (error) {
+      if (this.mac) return this.macError('检查更新失败', error)
       const state = this.setState({
         status: 'error',
         message: '检查更新失败',
@@ -209,6 +235,9 @@ export class AppUpdateService {
 
   download(): Promise<AppUpdateCheckResult> {
     if (this.downloadInFlight) return this.downloadInFlight
+    if (this.mac && (this.state.status !== 'available' || this.checkInFlight)) {
+      return Promise.resolve({ success: false, state: this.getState() })
+    }
     this.downloadInFlight = this.runDownload().finally(() => {
       this.downloadInFlight = undefined
     })
@@ -218,7 +247,7 @@ export class AppUpdateService {
   private async runDownload(): Promise<AppUpdateCheckResult> {
     if (this.simulationEnabled) return this.simulateDownload()
 
-    if (this.delivery === 'release-page') {
+    if (this.state.delivery === 'release-page') {
       const state = this.setState({
         status: 'available',
         message: '有新版本可用，前往 GitHub 下载最新版本。'
@@ -234,6 +263,42 @@ export class AppUpdateService {
       })
       return { success: false, state }
     }
+    if (this.mac) {
+      const controller = new AbortController()
+      this.abortDownload = controller
+      try {
+        this.setState({
+          status: 'downloading',
+          percent: 0,
+          error: undefined,
+          canCancel: true,
+          transferred: 0,
+          bytesPerSecond: 0
+        })
+        await this.mac.download(controller.signal, (progress) => this.setState(progress))
+        controller.signal.throwIfAborted()
+        const state = this.setState({
+          status: 'downloaded',
+          message: '更新已下载',
+          percent: 100,
+          canCancel: false
+        })
+        return { success: true, state }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          const state = this.setState({
+            status: 'available',
+            source: 'manual',
+            message: '下载已取消，可继续下载',
+            canCancel: false
+          })
+          return { success: false, state }
+        }
+        return this.macError('下载更新失败', error)
+      } finally {
+        this.abortDownload = undefined
+      }
+    }
     try {
       this.setState({ status: 'downloading', percent: 0, error: undefined })
       await autoUpdater.downloadUpdate()
@@ -248,12 +313,32 @@ export class AppUpdateService {
     }
   }
 
+  cancelDownload(): void {
+    this.abortDownload?.abort()
+  }
+
+  private macError(message: string, error: unknown): AppUpdateCheckResult {
+    const detail =
+      error instanceof Error && !error.message.includes('/') && /[一-龥]/.test(error.message)
+        ? error.message
+        : '请检查安装位置、磁盘空间和网络，或前往 GitHub 手动下载'
+    console.error('[mac-update]', message, detail)
+    const state = this.setState({
+      status: 'error',
+      message,
+      error: detail,
+      delivery: 'release-page',
+      canCancel: false
+    })
+    return { success: false, state }
+  }
+
   setBeforeQuitAndInstall(hook?: () => Promise<void> | void): void {
     this.beforeQuitAndInstall = hook
   }
 
   install(): AppUpdateInstallResult {
-    if (this.delivery !== 'automatic') {
+    if (this.state.delivery !== 'automatic') {
       return { success: false, error: '当前 macOS 版本不支持自动安装，请前往 GitHub 下载更新。' }
     }
     if (this.state.status !== 'downloaded') {
@@ -266,6 +351,14 @@ export class AppUpdateService {
     }
     this.setState({ status: 'installing', message: '正在重启并安装更新' })
     const beforeHook = this.beforeQuitAndInstall
+    if (this.mac) {
+      void this.mac
+        .install(() => beforeHook?.())
+        .catch((error) => {
+          this.macError('安装更新失败', error)
+        })
+      return { success: true }
+    }
     if (beforeHook) {
       // 先释放子进程与文件句柄再拉起安装器，避免 NSIS 检测到残留同名进程或目录锁。
       void Promise.resolve()
@@ -282,7 +375,11 @@ export class AppUpdateService {
 
   async openDownloadPage(): Promise<AppUpdateOpenDownloadPageResult> {
     try {
-      await shell.openExternal(APP_UPDATE_RELEASES_URL)
+      const url =
+        this.mac && this.currentVersion().includes('-')
+          ? APP_UPDATE_RELEASES_URL.replace(/\/latest$/, '')
+          : APP_UPDATE_RELEASES_URL
+      await shell.openExternal(url)
       return { success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }

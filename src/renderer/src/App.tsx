@@ -2504,6 +2504,15 @@ function App(): React.ReactElement {
     }
   }, [resize, stopResizing])
 
+  React.useEffect(() => {
+    if (
+      runtimePlatform === 'darwin' &&
+      (isAuthenticated ? isDatabaseConnected : bootState === 'login')
+    ) {
+      window.api.confirmAppUpdateStartup()
+    }
+  }, [isAuthenticated, isDatabaseConnected, bootState])
+
   if (!isAuthenticated && bootState !== 'login') {
     const title =
       startupProgress?.title ||

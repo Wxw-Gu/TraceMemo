@@ -28,6 +28,7 @@ export interface AppUpdateState {
   error?: string
   source?: AppUpdateCheckSource
   isSimulation?: boolean
+  canCancel?: boolean
 }
 
 export interface AppUpdateCheckResult {

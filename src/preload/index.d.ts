@@ -321,6 +321,8 @@ declare global {
       revealAppLog: () => Promise<void>
       getAppUpdateState: () => Promise<AppUpdateState>
       checkAppUpdate: () => Promise<AppUpdateCheckResult>
+      confirmAppUpdateStartup: () => void
+      cancelAppUpdate: () => Promise<void>
       downloadAppUpdate: () => Promise<AppUpdateCheckResult>
       installAppUpdate: () => Promise<AppUpdateInstallResult>
       openAppUpdateDownloadPage: () => Promise<AppUpdateOpenDownloadPageResult>

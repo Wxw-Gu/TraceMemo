@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Progress } from '../../../components/ui'
+import { isMac } from '../../../utils/runtime-environment'
 import { useAppUpdateState } from '../../app-update/useAppUpdateState'
 
 const REPOSITORY_URL = 'https://github.com/Wxw-Gu/TraceMemo'
@@ -55,11 +56,11 @@ export function AboutPage({
     return '检查更新'
   }, [update.delivery, update.status])
 
-  const runUpdate = async (): Promise<void> => {
+  const runUpdate = async (manualDownload = false): Promise<void> => {
     setBusy(true)
     try {
       const result =
-        update.status === 'available' && update.delivery === 'release-page'
+        manualDownload || (update.status === 'available' && update.delivery === 'release-page')
           ? await window.api.openAppUpdateDownloadPage()
           : update.status === 'available'
             ? await window.api.downloadAppUpdate()
@@ -121,17 +122,30 @@ export function AboutPage({
                 <div className="grid gap-2 pt-1">
                   <span className="text-sm font-semibold text-foreground">{percent}%</span>
                   <Progress value={percent} aria-label={`更新下载进度 ${percent}%`} />
-                  <div className="flex justify-between gap-4 text-xs">
+                  <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs">
                     <span>
                       {formatDataSize(update.transferred)} / {formatDataSize(update.total)}
                     </span>
+                    {update.canCancel && update.total !== undefined && (
+                      <span>
+                        剩余 {formatDataSize(Math.max(0, update.total - (update.transferred ?? 0)))}
+                      </span>
+                    )}
                     <span>{formatDataSize(update.bytesPerSecond)}/s</span>
                   </div>
                 </div>
               ) : (
                 <span>
-                  {update.status === 'downloaded' ? (
-                    `更新将在重启 TraceMemo 后生效。${update.isSimulation ? ' 当前为开发模拟模式。' : ''}`
+                  {update.status === 'error' &&
+                  update.delivery === 'release-page' &&
+                  update.error ? (
+                    update.error
+                  ) : update.status === 'downloaded' ? (
+                    isMac && !update.isSimulation ? (
+                      '请先保存当前工作，再点「立即重启更新」安装新版本。'
+                    ) : (
+                      `更新将在重启 TraceMemo 后生效。${update.isSimulation ? ' 当前为开发模拟模式。' : ''}`
+                    )
                   ) : update.status === 'available' && update.delivery === 'release-page' ? (
                     <span className="grid gap-1">
                       <span>当前版本：v{update.currentVersion}</span>
@@ -144,7 +158,25 @@ export function AboutPage({
               )}
             </div>
             <div className="flex flex-wrap justify-end gap-2">
-              {update.status === 'downloaded' ? (
+              {update.status === 'error' && update.delivery === 'release-page' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void runUpdate(true)}
+                >
+                  手动下载
+                </Button>
+              )}
+              {update.status === 'downloading' && update.canCancel ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void window.api.cancelAppUpdate()}
+                >
+                  取消下载
+                </Button>
+              ) : update.status === 'downloaded' ? (
                 <>
                   <Button
                     variant="outline"
