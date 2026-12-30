@@ -508,11 +508,13 @@ export class GroupMemoryExtractor {
     const memberDirectory = new Map(currentMembers.map((m) => [m.senderId, m]))
     const access = this.messageAccess(ctx.accountKey, request.conversationKey)
     const excludedMemberIds = access.excluded
+    const scanTarget = { accountKey: ctx.accountKey, targetSenderId: senderId }
+    const selfScope = senderId === ctx.accountKey ? '|self' : ''
     const cacheKey = buildPreflightCacheKey({
       accountKey: ctx.accountKey,
       conversationKey: request.conversationKey,
       scopeMode,
-      subjectId: subjectKeyId + '|atlas-' + Boolean(effective.atlas?.slang),
+      subjectId: subjectKeyId + '|atlas-' + Boolean(effective.atlas?.slang) + selfScope,
       rangePreset: effective.rangePreset,
       startMs,
       endMs
@@ -551,7 +553,7 @@ export class GroupMemoryExtractor {
                 conversationKey: request.conversationKey,
                 startMs,
                 endMs,
-                targetSenderId: senderId,
+                ...scanTarget,
                 excludedSenderIds: excludedMemberIds,
                 signal: options?.signal
               })
@@ -561,7 +563,7 @@ export class GroupMemoryExtractor {
                 conversationKey: request.conversationKey,
                 startMs: tailProbeStartMs,
                 endMs,
-                targetSenderId: senderId,
+                ...scanTarget,
                 excludedSenderIds: excludedMemberIds,
                 signal: options?.signal
               })
@@ -725,7 +727,7 @@ export class GroupMemoryExtractor {
         conversationKey: request.conversationKey,
         startMs,
         endMs,
-        targetSenderId: senderId,
+        ...scanTarget,
         allowedSenderIds: whitelistSet,
         excludedSenderIds: combinedExcluded,
         signal: options?.signal,

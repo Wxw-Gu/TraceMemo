@@ -363,6 +363,77 @@ function createSyntheticHarness(options: HarnessOptions = {}): SyntheticHarness 
 }
 
 describe('GroupMemory 验收 01-12 完整闭环测试', () => {
+  it.each(['stream_fallback', 'knowledge_index'])(
+    '选中本人时可提炼自己的发言并核验原文（%s）',
+    async (sourcePath) => {
+      const h = createSyntheticHarness({
+        aiHandler: async () => ({
+          success: true,
+          data: JSON.stringify({
+            items: [
+              {
+                kind: 'communication',
+                summary: '排查问题时先看复现步骤，需要时再补日志。',
+                evidence: ['m1'],
+                claim: 'self_statement'
+              }
+            ]
+          })
+        })
+      })
+      const conversationKey = 'md5-group-a'
+      const senderId = 'wxid_acct_a'
+      const subject = { type: 'member' as const, senderId }
+      const request = { conversationKey, subject }
+      const messages = h.messagesByConv[conversationKey]
+      const mine = { ...messages[2], senderId, name: '我', isSender: true, from: 'assistant' }
+      const recalled = { ...mine, id: '109', recoveredFromRecallJournal: true }
+      h.messagesByConv[conversationKey] = [messages[0], mine, recalled]
+      h.service.saveSettings({ scopeType: 'group', conversationKey, patch: { enabled: true } })
+      try {
+        const group = await h.service.preflightExtract({
+          conversationKey,
+          subject: { type: 'group' }
+        })
+        expect(group.memberTotalMessages).toBe(1)
+        if (sourcePath === 'knowledge_index') {
+          h.reader.queryIndexedMemberMessagesPage = async ({ endMs }) => ({
+            conversationId: conversationKey,
+            totalConversationMessages: 3,
+            totalMatchedMessages: 2,
+            messages: [mine, recalled].map((m) => ({
+              messageId: m.id,
+              createTime: m.createTime! * 1000,
+              senderId,
+              senderName: m.name,
+              searchableText: m.content,
+              contentHash: 'fixture-hash',
+              kind: 'text'
+            })),
+            hasMore: false,
+            nextCursor: null,
+            indexLatestAt: endMs
+          })
+        }
+        const plan = await h.service.preflightExtract(request)
+        expect(plan).toMatchObject({ sourcePath, memberTotalMessages: 1, selectedForAiCount: 1 })
+        expect(h.aiCalls).toHaveLength(0)
+        const result = await h.service.runExtract(request)
+        expect(result.createdCount).toBe(1)
+        const [entry] = h.store.listEntries({ ...request, accountKey: senderId })
+        expect(await h.service.resolveEntryEvidence(conversationKey, entry.id)).toMatchObject([
+          {
+            status: 'verified',
+            text: mine.content,
+            evidence: { senderId, anchorMessageId: mine.id }
+          }
+        ])
+      } finally {
+        h.service.close()
+      }
+    }
+  )
+
   it('验收 01 & 02：默认关闭且零模型/发送调用；普通群/私聊/企业群范围严格隔离', async () => {
     const h = createSyntheticHarness()
     expect(isStandardWechatGroupSession('group_alpha@chatroom')).toBe(true)

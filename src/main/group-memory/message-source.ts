@@ -73,11 +73,15 @@ export interface ScanProgressSnapshot {
   matchedMessages: number
 }
 
-export interface ScanFullHistoryInput {
+interface ScanTarget {
+  accountKey?: string
+  targetSenderId?: string
+}
+
+export interface ScanFullHistoryInput extends ScanTarget {
   conversationKey: string
   startMs: number
   endMs: number
-  targetSenderId?: string
   allowedSenderIds?: Set<string>
   excludedSenderIds?: Set<string>
   signal?: AbortSignal
@@ -126,11 +130,10 @@ function clusterNarrowTimestampWindows(
   return windows
 }
 
-export interface ScanEligibleMessagesInput {
+export interface ScanEligibleMessagesInput extends ScanTarget {
   conversationKey: string
   startMs: number
   endMs: number
-  targetSenderId?: string
   excludedSenderIds?: Set<string>
   maxMessages?: number
   signal?: AbortSignal
@@ -159,16 +162,18 @@ function isRecalledOrRecovered(msg: FormattedMessage): boolean {
   return Boolean(extended.recalled || extended.recoveredFromRecallJournal)
 }
 
-export function isEligiblePlainTextMessage(msg: FormattedMessage): boolean {
+export function isEligiblePlainTextMessage(msg: FormattedMessage, target: ScanTarget = {}): boolean {
   if (!msg) return false
   if (msg.from === 'system' || msg.type === '系统消息') return false
   if (isRecalledOrRecovered(msg)) return false
   if (msg.type !== '普通文本') return false
   if (msg.contentData && msg.contentData.type !== 'text') return false
-  // 跳过机器人回声与自身发出的非成员归属消息。
-  if (msg.isSender || msg.from === 'assistant') return false
   const senderId = String(msg.senderId || '').trim()
   if (!senderId || senderId === 'system') return false
+  // 聊天记录用 assistant 标记本人发言，只有明确选中当前账号时才纳入。
+  if (msg.isSender || msg.from === 'assistant' || senderId === target.accountKey) {
+    if (senderId !== target.accountKey || senderId !== target.targetSenderId) return false
+  }
   const text = extractCleanMessageText(msg, senderId)
   if (!text) return false
   return true
@@ -222,7 +227,7 @@ export async function scanEligibleGroupMessages(
       const sentAtMs = Math.round(createTimeSec * 1000)
       if (sentAtMs < input.startMs || sentAtMs > input.endMs) continue
 
-      if (!isEligiblePlainTextMessage(msg)) continue
+      if (!isEligiblePlainTextMessage(msg, input)) continue
       const senderId = String(msg.senderId || '').trim()
       if (input.excludedSenderIds?.has(senderId)) continue
       if (input.targetSenderId && senderId !== input.targetSenderId) continue
@@ -255,7 +260,7 @@ export async function scanEligibleGroupMessages(
         senderName: String(msg.name || senderId).trim(),
         text,
         sourceFingerprint: computeMessageFingerprint(senderId, text),
-        isSelf: false
+        isSelf: senderId === input.accountKey
       })
     }
   }
@@ -381,7 +386,7 @@ export async function scanAllMemberHistory(
             rawById.get(anchorMessageId.split(':').pop() || '')
           let verifiedText = stripGroupSenderPrefix(row.searchableText, true, senderId).trim()
           if (rawMatch) {
-            if (!isEligiblePlainTextMessage(rawMatch)) continue
+            if (!isEligiblePlainTextMessage(rawMatch, input)) continue
             if (String(rawMatch.senderId || '').trim() !== senderId) continue
             verifiedText = extractCleanMessageText(rawMatch, senderId)
           } else if (anyRawWindowLoaded) {
@@ -403,7 +408,7 @@ export async function scanAllMemberHistory(
             senderName: row.senderName || senderId,
             text: verifiedText,
             sourceFingerprint: computeMessageFingerprint(senderId, verifiedText),
-            isSelf: false
+            isSelf: senderId === input.accountKey
           })
         }
         reportProgress(true)
@@ -440,7 +445,7 @@ export async function scanAllMemberHistory(
         rawInWindowCount += 1
         highWaterMs = Math.max(highWaterMs, sentAtMs)
 
-        if (!isEligiblePlainTextMessage(msg)) continue
+        if (!isEligiblePlainTextMessage(msg, input)) continue
         const senderId = String(msg.senderId || '').trim()
         messageCountBySender.set(senderId, (messageCountBySender.get(senderId) ?? 0) + 1)
         participants.add(senderId)
@@ -466,7 +471,7 @@ export async function scanAllMemberHistory(
           senderName: String(msg.name || senderId).trim(),
           text,
           sourceFingerprint: computeMessageFingerprint(senderId, text),
-          isSelf: false
+          isSelf: senderId === input.accountKey
         })
       }
 
